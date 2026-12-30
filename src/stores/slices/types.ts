@@ -14,6 +14,7 @@ import type {
   ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
+  AttachIntegrationThreadInput_Deserialize,
   AudioInputDeviceView,
   BackgroundProcessLogsView_Serialize,
   BackgroundProcessSummary_Serialize,
@@ -133,6 +134,7 @@ import type {
   UpdateCheckResult_Serialize,
   UpdateConnectorAccountCmdInput_Deserialize,
   UpdateInstallResult_Serialize,
+  UpdateIntegrationThreadCmdInput_Deserialize,
   UpdateLocalEndpointInput_Deserialize,
   UpdateProgressEvent,
   UpdateProjectInput_Deserialize,
@@ -457,6 +459,7 @@ export interface AppState {
   connectorBindings: ConnectorBindingRecord[];
   connectorsLoading: boolean;
   connectorAuthProgress: ConnectorAuthProgressEvent_Deserialize | null;
+  attachIntegrationModalParentId: string | null;
 }
 
 export interface BootstrapOptions {
@@ -965,6 +968,15 @@ export interface AppActions {
     senderId: string,
     projectId: string | null,
   ) => Promise<ConnectorBindingRecord>;
+  openAttachIntegrationModal: (parentSessionId: string) => void;
+  closeAttachIntegrationModal: () => void;
+  attachIntegrationThread: (
+    input: AttachIntegrationThreadInput_Deserialize,
+  ) => Promise<SessionSummary_Serialize | null>;
+  updateIntegrationThread: (
+    input: UpdateIntegrationThreadCmdInput_Deserialize,
+  ) => Promise<SessionSummary_Serialize | null>;
+  markIntegrationThreadRead: (sessionId: string) => Promise<SessionSummary_Serialize | null>;
   handleConnectorStatusChanged: (event: ConnectorStatusChangedEvent_Deserialize) => void;
   handleConnectorAuthProgress: (event: ConnectorAuthProgressEvent_Deserialize) => void;
   clearConnectorAuthProgress: () => void;
@@ -1434,6 +1446,7 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     connectorBindings: [],
     connectorsLoading: false,
     connectorAuthProgress: null,
+    attachIntegrationModalParentId: null,
   };
 }
 
@@ -1821,6 +1834,11 @@ export type ConnectorsSlice = Pick<
   | "startConnectorPairing"
   | "listPendingPairings"
   | "confirmConnectorPairing"
+  | "openAttachIntegrationModal"
+  | "closeAttachIntegrationModal"
+  | "attachIntegrationThread"
+  | "updateIntegrationThread"
+  | "markIntegrationThreadRead"
   | "handleConnectorStatusChanged"
   | "handleConnectorAuthProgress"
   | "clearConnectorAuthProgress"

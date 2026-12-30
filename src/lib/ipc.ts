@@ -15,6 +15,7 @@ import {
   type ArenaDefaultsConfig_Serialize,
   type ArenaRunView_Serialize,
   type AttachedImageView,
+  type AttachIntegrationThreadInput_Deserialize,
   type AudioInputDeviceView,
   type BackgroundProcessLogsView_Serialize,
   type BackgroundProcessSummary_Serialize,
@@ -133,6 +134,7 @@ import {
   type UpdateCheckResult_Serialize,
   type UpdateConnectorAccountCmdInput_Deserialize,
   type UpdateInstallResult_Serialize,
+  type UpdateIntegrationThreadCmdInput_Deserialize,
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
@@ -534,6 +536,13 @@ export interface DesktopClient {
     senderId: string,
     projectId: string | null,
   ): Promise<ConnectorBindingRecord>;
+  attachIntegrationThread(
+    input: AttachIntegrationThreadInput_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
+  updateIntegrationThread(
+    input: UpdateIntegrationThreadCmdInput_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
+  markIntegrationThreadRead(sessionId: string): Promise<SessionSummary_Serialize>;
   subscribeConnectorStatusEvents(
     listener: (event: ConnectorStatusChangedEvent_Deserialize) => void,
   ): () => void;
@@ -901,6 +910,9 @@ export function createTauriClient(): DesktopClient {
     listPendingPairings: () => commands.listPendingPairings(),
     confirmConnectorPairing: (accountId, senderId, projectId) =>
       commands.confirmConnectorPairing(accountId, senderId, projectId),
+    attachIntegrationThread: (input) => commands.attachIntegrationThread(input),
+    updateIntegrationThread: (input) => commands.updateIntegrationThread(input),
+    markIntegrationThreadRead: (sessionId) => commands.markIntegrationThreadRead(sessionId),
     subscribeConnectorStatusEvents: (listener) =>
       subscribeTauriEvent<ConnectorStatusChangedEvent_Deserialize>(
         "seri:connector-status-changed",

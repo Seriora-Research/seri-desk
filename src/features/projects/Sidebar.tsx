@@ -27,6 +27,11 @@ import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { RelativeTime } from "../../lib/relativeTime";
 import { useTheme } from "../../lib/theme";
 import { useAppSelector } from "../../stores/appStore";
+import {
+  ConnectorIcon,
+  getConnectorBrandTheme,
+  SeriThreadGlyph,
+} from "../connectors/ConnectorIcon";
 
 const EMPTY_SESSIONS: readonly SessionSummary[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -82,11 +87,16 @@ interface SidebarSessionRowProps {
   session: SessionSummary;
   indented: boolean;
   selected: boolean;
+  isBranchActive?: boolean;
   isPinnedSplit: boolean;
   isWorking: boolean;
   isWaitingApproval: boolean;
   isError: boolean;
   unreadMail: number;
+  integrationChildren?: readonly SessionSummary[];
+  integrationExpanded?: boolean;
+  onToggleIntegrationExpand?: (sessionId: string) => void;
+  onAttachIntegration?: (sessionId: string) => void;
   onSelect: (sessionId: string, projectId: string) => Promise<void>;
   onSetSplit: (sessionId: string | null) => Promise<void>;
   onRequestDelete: (target: PendingSessionDelete) => void;
@@ -96,11 +106,16 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
   session,
   indented,
   selected,
+  isBranchActive = false,
   isPinnedSplit,
   isWorking,
   isWaitingApproval,
   isError,
   unreadMail,
+  integrationChildren,
+  integrationExpanded = false,
+  onToggleIntegrationExpand,
+  onAttachIntegration,
   onSelect,
   onSetSplit,
   onRequestDelete,
@@ -108,45 +123,81 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
   const isArenaSession = session.title.startsWith("Arena · ");
   const isPersistentSession = session.title.startsWith("Persistent · ");
   const isSwarmSession = session.title.startsWith("Swarm · ");
+  const integrationMeta = session.integrationThread ?? null;
+  const hasIntegrationChildren = Boolean(integrationChildren && integrationChildren.length > 0);
+  const childUnreadTotal = integrationChildren
+    ? integrationChildren.reduce((sum, ch) => sum + (ch.integrationThread?.unreadCount ?? 0), 0)
+    : 0;
+  const isRegularParent =
+    !integrationMeta && !isArenaSession && !isPersistentSession && !isSwarmSession;
 
   return (
     <li className="group relative flex items-center">
+      {integrationMeta && selected && (
+        <span
+          aria-hidden="true"
+          data-testid={`integration-rail-active-${session.id}`}
+          className="pointer-events-none absolute top-1 bottom-1 -left-[11.5px] w-[2px] rounded-full bg-[var(--ds-accent)]"
+        />
+      )}
       <button
         type="button"
         aria-label={session.title}
         data-testid={`session-item-${session.id}`}
         onClick={() => void onSelect(session.id, session.projectId)}
-        className={`ds-focus-ring flex w-full min-w-0 items-center justify-between gap-2 rounded-[6px] py-1.5 pr-2.5 text-left text-[12.5px] transition-colors duration-150 ${
-          indented ? "pl-6" : "pl-2.5"
+        className={`ds-focus-ring flex w-full min-w-0 items-center justify-between gap-2 rounded-[6px] pr-2 text-left transition-colors duration-150 ${
+          integrationMeta
+            ? "h-[26px] pl-1.5 text-[12px]"
+            : indented
+              ? "py-1.5 pl-4 text-[12.5px]"
+              : "py-1.5 pl-2 text-[12.5px]"
         } ${
           selected
-            ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
-            : isPinnedSplit
-              ? "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]"
-              : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            ? integrationMeta
+              ? "bg-[var(--ds-bg-hover)] font-semibold text-[var(--ds-text-primary)]"
+              : "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)] shadow-[inset_0_0_0_1px_var(--ds-border-color)]"
+            : isBranchActive
+              ? "font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
+              : isPinnedSplit
+                ? "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]"
+                : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         }`}
       >
         <span className="flex min-w-0 items-center gap-1.5 truncate">
-          {isArenaSession && (
+          {integrationMeta ? (
+            <ConnectorIcon
+              iconKey={integrationMeta.connectorId}
+              variant="brand"
+              className="h-3.5 w-3.5 shrink-0"
+            />
+          ) : isArenaSession ? (
             <Swords
               aria-label="Arena session"
               className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
               strokeWidth={1.65}
             />
-          )}
-          {isPersistentSession && (
+          ) : isPersistentSession ? (
             <InfinityIcon
               aria-label="Persistent session"
               className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
               strokeWidth={1.65}
             />
-          )}
-          {isSwarmSession && (
+          ) : isSwarmSession ? (
             <Network
               aria-label="Swarm session"
               className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
               strokeWidth={1.65}
             />
+          ) : (
+            isRegularParent && (
+              <SeriThreadGlyph
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  selected || isBranchActive
+                    ? "text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-muted)]"
+                }`}
+              />
+            )
           )}
           {session.agentName && (
             <span
@@ -161,6 +212,31 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
           </span>
         </span>
         <span className="flex shrink-0 items-center gap-1.5 transition-opacity duration-150 group-focus-within:opacity-0 group-hover:opacity-0">
+          {hasIntegrationChildren && !integrationExpanded && (
+            <span
+              data-testid={`integration-collapsed-dots-${session.id}`}
+              className="inline-flex items-center gap-0.5"
+            >
+              {integrationChildren?.slice(0, 4).map((ch) => (
+                <span
+                  key={ch.id}
+                  className="h-[4.5px] w-[4.5px] rounded-full opacity-80"
+                  style={{
+                    backgroundColor: getConnectorBrandTheme(ch.integrationThread?.connectorId ?? "")
+                      .fg,
+                  }}
+                />
+              ))}
+            </span>
+          )}
+          {hasIntegrationChildren && !integrationExpanded && childUnreadTotal > 0 && (
+            <span
+              data-testid={`integration-parent-unread-${session.id}`}
+              className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1 font-mono text-[9.5px] leading-4 font-semibold text-[var(--ds-accent)]"
+            >
+              {childUnreadTotal}
+            </span>
+          )}
           {session.runtimeKind === "acp" && (
             <span
               data-testid={`session-acp-${session.id}`}
@@ -187,7 +263,15 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
               {unreadMail}
             </span>
           )}
-          {isWaitingApproval ? (
+          {integrationMeta && integrationMeta.unreadCount > 0 ? (
+            <span
+              data-testid={`integration-unread-${session.id}`}
+              title={`${integrationMeta.unreadCount} unread integration update(s)`}
+              className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1 font-mono text-[9.5px] leading-4 font-semibold text-[var(--ds-accent)]"
+            >
+              {integrationMeta.unreadCount}
+            </span>
+          ) : isWaitingApproval ? (
             <span
               data-testid={`session-waiting-${session.id}`}
               title="Waiting for human approval"
@@ -209,6 +293,32 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
               title="Last background run failed"
               className="h-2 w-2 rounded-full bg-[var(--ds-status-red)]"
             />
+          ) : integrationMeta ? (
+            <span className="inline-flex items-center gap-1.5">
+              {integrationMeta.watchIntervalMins ? (
+                <span className="rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9.5px] leading-none text-[var(--ds-status-purple)]">
+                  {integrationMeta.watchIntervalMins}m
+                </span>
+              ) : integrationMeta.readOnly ? (
+                <span className="rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9.5px] leading-none text-[var(--ds-text-muted)]">
+                  RO
+                </span>
+              ) : (
+                <RelativeTime
+                  timestampMs={session.updatedAtMs}
+                  variant="compact"
+                  data-testid={`session-age-${session.id}`}
+                  className="text-[10px] tabular-nums text-[var(--ds-text-muted)]"
+                />
+              )}
+              {integrationMeta.kind === "bridge" && (
+                <span
+                  aria-hidden="true"
+                  title="Live chat bridge"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+                />
+              )}
+            </span>
           ) : (
             <RelativeTime
               timestampMs={session.updatedAtMs}
@@ -224,6 +334,45 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
           selected ? "bg-[var(--ds-bg-hover)]" : "bg-[var(--ds-bg-hover)]"
         }`}
       >
+        {hasIntegrationChildren && onToggleIntegrationExpand && (
+          <button
+            type="button"
+            data-testid={`integration-tree-toggle-${session.id}`}
+            aria-expanded={integrationExpanded}
+            aria-label={
+              integrationExpanded
+                ? `Collapse integrations for ${session.title}`
+                : `Expand integrations for ${session.title}`
+            }
+            title={integrationExpanded ? "Collapse integrations" : "Expand integrations"}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleIntegrationExpand(session.id);
+            }}
+            className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)]"
+          >
+            {integrationExpanded ? (
+              <ChevronDown className="h-3 w-3" strokeWidth={1.75} />
+            ) : (
+              <ChevronRight className="h-3 w-3" strokeWidth={1.75} />
+            )}
+          </button>
+        )}
+        {!integrationMeta && !isSwarmSession && onAttachIntegration && (
+          <button
+            type="button"
+            data-testid={`session-attach-integration-${session.id}`}
+            aria-label={`Attach integration to ${session.title}`}
+            title={`Attach integration to ${session.title}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onAttachIntegration(session.id);
+            }}
+            className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)]"
+          >
+            <Plus className="h-3 w-3" strokeWidth={1.75} />
+          </button>
+        )}
         {!selected && (
           <button
             type="button"
@@ -323,38 +472,62 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
   });
 
   const [expandedSwarms, setExpandedSwarms] = useState<Record<string, boolean>>({});
+  const [collapsedIntegrationParents, setCollapsedIntegrationParents] = useState<
+    Record<string, boolean>
+  >({});
+  const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
 
   const streamingSet = useMemo(() => parseIdKeySet(projectStreamingKey), [projectStreamingKey]);
   const waitingSet = useMemo(() => parseIdKeySet(projectWaitingKey), [projectWaitingKey]);
 
-  const { topLevel, childrenBySwarm } = useMemo(() => {
+  const handleToggleIntegrationExpand = useCallback((parentId: string) => {
+    setCollapsedIntegrationParents((prev) => ({
+      ...prev,
+      [parentId]: !prev[parentId],
+    }));
+  }, []);
+
+  const { topLevel, childrenBySwarm, integrationChildrenByParent } = useMemo(() => {
     if (sessions.length === 0) {
-      return { topLevel: EMPTY_SESSIONS, childrenBySwarm: new Map<string, SessionSummary[]>() };
+      return {
+        topLevel: EMPTY_SESSIONS,
+        childrenBySwarm: new Map<string, SessionSummary[]>(),
+        integrationChildrenByParent: new Map<string, SessionSummary[]>(),
+      };
     }
+    const sessionIds = new Set<string>();
     const swarmParentIds = new Set<string>();
     for (const session of sessions) {
+      sessionIds.add(session.id);
       if (session.title.startsWith("Swarm · ")) {
         swarmParentIds.add(session.id);
       }
     }
-    if (swarmParentIds.size === 0) {
-      return { topLevel: sessions, childrenBySwarm: new Map<string, SessionSummary[]>() };
-    }
-    const children = new Map<string, SessionSummary[]>();
+    const swarmChildren = new Map<string, SessionSummary[]>();
+    const integrationChildren = new Map<string, SessionSummary[]>();
     const roots: SessionSummary[] = [];
     for (const session of sessions) {
       if (session.parentSessionId && swarmParentIds.has(session.parentSessionId)) {
-        const list = children.get(session.parentSessionId);
-        if (list) {
-          list.push(session);
-        } else {
-          children.set(session.parentSessionId, [session]);
-        }
+        const list = swarmChildren.get(session.parentSessionId);
+        if (list) list.push(session);
+        else swarmChildren.set(session.parentSessionId, [session]);
+      } else if (
+        session.integrationThread &&
+        session.parentSessionId &&
+        sessionIds.has(session.parentSessionId)
+      ) {
+        const list = integrationChildren.get(session.parentSessionId);
+        if (list) list.push(session);
+        else integrationChildren.set(session.parentSessionId, [session]);
       } else {
         roots.push(session);
       }
     }
-    return { topLevel: roots, childrenBySwarm: children };
+    return {
+      topLevel: roots,
+      childrenBySwarm: swarmChildren,
+      integrationChildrenByParent: integrationChildren,
+    };
   }, [sessions]);
 
   if (sessions.length === 0) {
@@ -368,17 +541,30 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
     return null;
   }
 
-  const renderRow = (session: SessionSummary, rowIndented: boolean) => (
+  const renderRow = (
+    session: SessionSummary,
+    rowIndented: boolean,
+    opts?: {
+      isBranchActive?: boolean;
+      integrationChildren?: readonly SessionSummary[];
+      integrationExpanded?: boolean;
+    },
+  ) => (
     <SidebarSessionRow
       key={session.id}
       session={session}
       indented={rowIndented}
       selected={session.id === projectActiveSessionId}
+      isBranchActive={opts?.isBranchActive ?? false}
       isPinnedSplit={session.id === projectSplitSessionId}
       isWorking={session.agentState === "working" || streamingSet.has(session.id)}
       isWaitingApproval={session.agentState === "waiting-human" || waitingSet.has(session.id)}
       isError={session.agentState === "error"}
       unreadMail={session.unreadMailCount ?? 0}
+      integrationChildren={opts?.integrationChildren}
+      integrationExpanded={opts?.integrationExpanded}
+      onToggleIntegrationExpand={handleToggleIntegrationExpand}
+      onAttachIntegration={openAttachIntegrationModal}
       onSelect={onSelect}
       onSetSplit={onSetSplit}
       onRequestDelete={onRequestDelete}
@@ -388,8 +574,35 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
   return (
     <ul data-testid={testId} className="flex flex-col gap-0.5">
       {topLevel.map((session) => {
-        const children = childrenBySwarm.get(session.id);
-        if (!children || children.length === 0) {
+        const swarmKids = childrenBySwarm.get(session.id);
+        const integrationKids = integrationChildrenByParent.get(session.id);
+
+        if (integrationKids && integrationKids.length > 0) {
+          const hasActiveChild = integrationKids.some((c) => c.id === projectActiveSessionId);
+          const isBranchActive = session.id === projectActiveSessionId || hasActiveChild;
+          const isExpanded = !collapsedIntegrationParents[session.id];
+          return (
+            <div key={session.id} className="flex flex-col">
+              {renderRow(session, indented, {
+                isBranchActive,
+                integrationChildren: integrationKids,
+                integrationExpanded: isExpanded,
+              })}
+              {isExpanded && (
+                <ul
+                  data-testid={`integration-children-rail-${session.id}`}
+                  className={`mt-0.5 mb-1 flex flex-col gap-0.5 border-l-[1.5px] border-[var(--ds-border-color)] pl-2.5 ${
+                    indented ? "ml-[22px]" : "ml-[14px]"
+                  }`}
+                >
+                  {integrationKids.map((child) => renderRow(child, false))}
+                </ul>
+              )}
+            </div>
+          );
+        }
+
+        if (!swarmKids || swarmKids.length === 0) {
           return renderRow(session, indented);
         }
         const isExpanded = Boolean(expandedSwarms[session.id]);
@@ -412,7 +625,7 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
                   <ChevronRight className="h-2.5 w-2.5" strokeWidth={1.8} />
                 )}
                 <span>
-                  {children.length} worker{children.length === 1 ? "" : "s"}
+                  {swarmKids.length} worker{swarmKids.length === 1 ? "" : "s"}
                 </span>
               </button>
               {isExpanded && (
@@ -420,7 +633,7 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
                   data-testid={`swarm-workers-list-${session.id}`}
                   className="mt-0.5 ml-1.5 flex flex-col gap-0.5 border-l border-[var(--ds-border-color)] pl-2"
                 >
-                  {children.map((child) => renderRow(child, false))}
+                  {swarmKids.map((child) => renderRow(child, false))}
                 </ul>
               )}
             </div>
