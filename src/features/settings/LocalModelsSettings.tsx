@@ -172,7 +172,7 @@ function ModelOverrideEditor({
   return (
     <div
       data-testid={`local-override-editor-${endpointId}-${model.modelId}`}
-      className="ds-border mt-2 flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-3"
+      className="mt-2 flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-3"
     >
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <Input
@@ -613,7 +613,7 @@ export function LocalModelsSettings() {
       {customFormOpen && (
         <div
           data-testid="local-custom-form"
-          className="ds-border flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4"
+          className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
         >
           <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
             Add Custom OpenAI-Compatible Endpoint
@@ -681,7 +681,7 @@ export function LocalModelsSettings() {
         </div>
       )}
 
-      <div className="border-t border-[var(--ds-border-color)] pt-4">
+      <div className="pt-2">
         {localDiscoveries.length === 0 ? (
           <p className="py-2 text-xs text-[var(--ds-text-muted)]">No local endpoints configured.</p>
         ) : (

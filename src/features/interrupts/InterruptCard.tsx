@@ -401,9 +401,9 @@ function AskUserCard({
               disabled={submitting}
               aria-pressed={active}
               onClick={() => toggleOption(option)}
-              className={`ds-border ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-xs transition-colors ${
+              className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-xs transition-colors ${
                 active
-                  ? "bg-[var(--ds-accent-soft)] font-medium text-[var(--ds-accent)]"
+                  ? "bg-[var(--ds-bg-selected)] font-medium text-[var(--ds-text-primary)]"
                   : "bg-[var(--ds-bg-canvas)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               }`}
             >
@@ -565,7 +565,7 @@ function PlanQuestionsCard({
             <div
               key={prompt.id}
               data-testid={`plan-question-${prompt.id}`}
-              className="ds-border rounded-[12px] bg-[var(--ds-bg-canvas)] p-3"
+              className="rounded-[12px] bg-[var(--ds-bg-surface)] p-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-medium text-[var(--ds-text-primary)]">
@@ -584,9 +584,9 @@ function PlanQuestionsCard({
                       disabled={submitting}
                       aria-pressed={active}
                       onClick={() => toggleOption(prompt, option)}
-                      className={`ds-border ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-xs transition-colors ${
+                      className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-xs transition-colors ${
                         active
-                          ? "bg-[var(--ds-accent-soft)] font-medium text-[var(--ds-accent)]"
+                          ? "bg-[var(--ds-bg-selected)] font-medium text-[var(--ds-text-primary)]"
                           : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                       }`}
                     >

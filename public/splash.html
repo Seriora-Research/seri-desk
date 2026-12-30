@@ -9,21 +9,21 @@
       :root,
       [data-theme="dark"] {
         color-scheme: dark;
-        --bg: #0a0a0a;
-        --fg: #ededed;
-        --muted: #73737a;
-        --track: rgba(255, 255, 255, 0.08);
-        --bar: rgba(237, 237, 237, 0.82);
-        --border: rgba(255, 255, 255, 0.08);
+        --bg: #060605;
+        --surface: #0e0e0c;
+        --fg: #f4f1ea;
+        --muted: #6a665d;
+        --track: rgba(244, 241, 234, 0.08);
+        --bar: #e46030;
       }
       [data-theme="light"] {
         color-scheme: light;
-        --bg: #fafafa;
-        --fg: #141416;
-        --muted: #71717a;
-        --track: rgba(0, 0, 0, 0.07);
-        --bar: rgba(20, 20, 22, 0.78);
-        --border: rgba(0, 0, 0, 0.08);
+        --bg: #f4f1ea;
+        --surface: #ebe7de;
+        --fg: #181715;
+        --muted: #827d72;
+        --track: rgba(24, 23, 21, 0.08);
+        --bar: #c84318;
       }
       * {
         box-sizing: border-box;
@@ -49,7 +49,7 @@
         align-items: center;
         justify-content: center;
         gap: 14px;
-        border: 1px solid var(--border);
+        background: var(--surface);
         border-radius: 12px;
       }
       .mark {
@@ -63,8 +63,8 @@
         color: var(--fg);
       }
       .track {
-        width: 104px;
-        height: 2px;
+        width: 108px;
+        height: 2.5px;
         border-radius: 9999px;
         background: var(--track);
         overflow: hidden;

@@ -326,8 +326,8 @@ export function DiagnosticsSettings() {
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-6 border-t border-[var(--ds-border-color)] pt-6 sm:grid-cols-2">
-        <div className="ds-border flex flex-col justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div className="flex flex-col justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4">
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center gap-2">
               <HardDrive className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
@@ -382,7 +382,7 @@ export function DiagnosticsSettings() {
           </Button>
         </div>
 
-        <div className="ds-border flex flex-col justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4">
+        <div className="flex flex-col justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4">
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -450,7 +450,7 @@ export function DiagnosticsSettings() {
 
       <div
         data-testid="trajectory-telemetry-section"
-        className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
+        className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">

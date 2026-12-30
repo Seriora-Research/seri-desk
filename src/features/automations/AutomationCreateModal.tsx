@@ -11,6 +11,7 @@ import {
   Folder,
   Globe,
   Loader2,
+  Pencil,
   Plug,
   Search,
   Shield,
@@ -123,6 +124,7 @@ export function AutomationCreateModal() {
   const [selectedDeliveryAccountIds, setSelectedDeliveryAccountIds] = useState<string[]>([]);
 
   const [integrationSearch, setIntegrationSearch] = useState("");
+  const [visibleUnconnectedLimit, setVisibleUnconnectedLimit] = useState(8);
   const [mcpSectionOpen, setMcpSectionOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -134,6 +136,7 @@ export function AutomationCreateModal() {
     setError(null);
     setDraft(null);
     setIntegrationSearch("");
+    setVisibleUnconnectedLimit(8);
 
     if (editingSchedule) {
       setTab("custom");
@@ -399,9 +402,10 @@ export function AutomationCreateModal() {
     setSaving(true);
     setError(null);
     try {
+      const resolvedName = draft.name.trim() || "Untitled Automation";
       const created = await createSchedule({
         projectId: draft.projectId || projectId,
-        name: draft.name,
+        name: resolvedName,
         prompt: draft.prompt,
         targetKind: "prompt",
         cadenceKind: draft.cadenceKind,
@@ -537,7 +541,7 @@ export function AutomationCreateModal() {
       className="max-w-[660px]"
       testId="automation-create-modal"
     >
-      <div className="flex items-center justify-between border-b border-[var(--ds-border-color)] px-5 py-3.5">
+      <div className="flex items-center justify-between px-5 pt-4 pb-3">
         <h2
           id="automation-create-modal-title"
           className="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]"
@@ -599,7 +603,7 @@ export function AutomationCreateModal() {
                 htmlFor="automation-magic-textarea"
                 className="text-[12.5px] font-medium text-[var(--ds-text-primary)]"
               >
-                Tell Seri what you want automated — in English or Spanish
+                Tell Seri what you want automated
               </label>
               <textarea
                 id="automation-magic-textarea"
@@ -643,9 +647,12 @@ export function AutomationCreateModal() {
                       type="button"
                       onClick={() => {
                         setMagicInput(example);
+                        setDrafting(true);
+                        setError(null);
                         void draftAutomationFromPrompt(example, projectId)
                           .then(setDraft)
-                          .catch((err) => setError(formatError(err)));
+                          .catch((err) => setError(formatError(err)))
+                          .finally(() => setDrafting(false));
                       }}
                       className="ds-focus-ring flex items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-left text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                     >
@@ -660,14 +667,29 @@ export function AutomationCreateModal() {
             {draft && (
               <div
                 data-testid="automation-draft-preview"
-                className="flex flex-col gap-3 rounded-[12px] border border-[var(--ds-border-strong)] bg-[var(--ds-bg-recessed)] p-4"
+                className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-[14px] font-semibold text-[var(--ds-text-primary)]">
-                      {draft.name}
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="group flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={draft.name}
+                        aria-label="Automation title"
+                        data-testid="automation-draft-title-input"
+                        placeholder="Automation title"
+                        onChange={(e) =>
+                          setDraft((prev) => (prev ? { ...prev, name: e.target.value } : prev))
+                        }
+                        className="ds-focus-ring min-w-0 flex-1 rounded-[6px] border-0 bg-transparent px-1.5 py-0.5 -ml-1.5 text-[14px] font-semibold text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] focus:bg-[var(--ds-bg-elevated)] focus:outline-none"
+                      />
+                      <Pencil
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)] opacity-60 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+                        strokeWidth={1.6}
+                        aria-hidden="true"
+                      />
                     </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-[var(--ds-text-secondary)]">
+                    <div className="mt-1 flex items-center gap-1.5 text-[12px] text-[var(--ds-text-secondary)]">
                       <Clock
                         className="h-3.5 w-3.5 text-[var(--ds-text-muted)]"
                         strokeWidth={1.6}
@@ -1010,7 +1032,7 @@ export function AutomationCreateModal() {
                           onClick={() => applyPresetChange("weekly", timeHHMM, day.value, onceIso)}
                           className={`rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors ${
                             weekday === day.value
-                              ? "bg-[var(--ds-accent)] text-white"
+                              ? "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)]"
                               : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
                           }`}
                         >
@@ -1062,8 +1084,8 @@ export function AutomationCreateModal() {
                   onClick={() => setAllowWebTools((prev) => !prev)}
                   className={`ds-focus-ring flex items-center justify-between rounded-[10px] px-3 py-2 text-left transition-colors ${
                     allowWebTools
-                      ? "bg-[var(--ds-accent-soft)] text-[var(--ds-text-primary)]"
-                      : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
+                      ? "bg-[var(--ds-bg-selected)] text-[var(--ds-text-primary)]"
+                      : "bg-[var(--ds-bg-surface)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
                   }`}
                 >
                   <span className="flex items-center gap-2 text-[12px] font-medium">
@@ -1091,65 +1113,102 @@ export function AutomationCreateModal() {
                         />
                       </div>
                     )}
-                    <div className="flex max-h-[140px] flex-wrap gap-1.5 overflow-y-auto">
-                      {filteredReadIntegrations.map((cap) => {
-                        const connectedAccounts = cap.accounts.filter((a) => a.enabled);
-                        if (connectedAccounts.length === 0) {
-                          return (
-                            <button
-                              key={cap.connectorId}
-                              type="button"
-                              onClick={() => {
-                                closeCreateAutomationModal();
-                                openIntegrations({ tab: "catalog", connectorId: cap.connectorId });
-                              }}
-                              title={`Connect ${cap.displayName} in Integrations`}
-                              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--ds-text-muted)] opacity-75 transition-opacity hover:opacity-100"
-                            >
-                              <ConnectorIcon
-                                iconKey={cap.connectorId}
-                                variant="brand"
-                                className="h-3 w-3 opacity-70"
-                              />
-                              <span>{cap.displayName}</span>
-                              <span className="text-[10px] text-[var(--ds-accent)]">Connect</span>
-                            </button>
-                          );
-                        }
-                        return connectedAccounts.map((acc) => {
-                          const selected = selectedConnectorAccountIds.includes(acc.accountId);
-                          return (
-                            <button
-                              key={acc.accountId}
-                              type="button"
-                              aria-pressed={selected}
-                              data-testid={`automation-grant-connector-${acc.accountId}`}
-                              onClick={() =>
-                                setSelectedConnectorAccountIds((prev) =>
-                                  toggleId(prev, acc.accountId),
-                                )
-                              }
-                              className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                                selected
-                                  ? "bg-[var(--ds-accent)] text-white"
-                                  : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
-                              }`}
-                            >
-                              <ConnectorIcon
-                                iconKey={cap.connectorId}
-                                variant="brand"
-                                className="h-3 w-3 shrink-0"
-                              />
-                              <span>
-                                {connectedAccounts.length > 1
-                                  ? `${cap.displayName} · ${acc.label}`
-                                  : cap.displayName}
-                              </span>
-                              {selected && <Check className="h-3 w-3" strokeWidth={2.2} />}
-                            </button>
-                          );
-                        });
-                      })}
+                    <div className="flex max-h-[160px] flex-wrap gap-1.5 overflow-y-auto">
+                      {(() => {
+                        const hasSearch = integrationSearch.trim().length > 0;
+                        const connectedCaps = filteredReadIntegrations.filter((cap) =>
+                          cap.accounts.some((a) => a.enabled),
+                        );
+                        const unconnectedCaps = filteredReadIntegrations.filter(
+                          (cap) => !cap.accounts.some((a) => a.enabled),
+                        );
+                        const visibleUnconnected = hasSearch
+                          ? unconnectedCaps
+                          : unconnectedCaps.slice(0, visibleUnconnectedLimit);
+                        const remainingUnconnected =
+                          unconnectedCaps.length - visibleUnconnected.length;
+
+                        return (
+                          <>
+                            {connectedCaps.flatMap((cap) => {
+                              const connectedAccounts = cap.accounts.filter((a) => a.enabled);
+                              return connectedAccounts.map((acc) => {
+                                const selected = selectedConnectorAccountIds.includes(
+                                  acc.accountId,
+                                );
+                                return (
+                                  <button
+                                    key={acc.accountId}
+                                    type="button"
+                                    aria-pressed={selected}
+                                    data-testid={`automation-grant-connector-${acc.accountId}`}
+                                    onClick={() =>
+                                      setSelectedConnectorAccountIds((prev) =>
+                                        toggleId(prev, acc.accountId),
+                                      )
+                                    }
+                                    className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                                      selected
+                                        ? "bg-[var(--ds-bg-selected)] text-[var(--ds-text-primary)]"
+                                        : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
+                                    }`}
+                                  >
+                                    <ConnectorIcon
+                                      iconKey={cap.connectorId}
+                                      variant="brand"
+                                      className="h-3 w-3 shrink-0"
+                                    />
+                                    <span>
+                                      {connectedAccounts.length > 1
+                                        ? `${cap.displayName} · ${acc.label}`
+                                        : cap.displayName}
+                                    </span>
+                                    {selected && (
+                                      <Check
+                                        className="h-3 w-3 text-[var(--ds-accent)]"
+                                        strokeWidth={2.2}
+                                      />
+                                    )}
+                                  </button>
+                                );
+                              });
+                            })}
+                            {visibleUnconnected.map((cap) => (
+                              <button
+                                key={cap.connectorId}
+                                type="button"
+                                onClick={() => {
+                                  closeCreateAutomationModal();
+                                  openIntegrations({
+                                    tab: "catalog",
+                                    connectorId: cap.connectorId,
+                                  });
+                                }}
+                                title={`Connect ${cap.displayName} in Integrations`}
+                                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--ds-text-muted)] opacity-75 transition-opacity hover:opacity-100"
+                              >
+                                <ConnectorIcon
+                                  iconKey={cap.connectorId}
+                                  variant="brand"
+                                  className="h-3 w-3 opacity-70"
+                                />
+                                <span>{cap.displayName}</span>
+                                <span className="text-[10px] text-[var(--ds-accent)]">Connect</span>
+                              </button>
+                            ))}
+                            {remainingUnconnected > 0 && (
+                              <button
+                                type="button"
+                                data-testid="automation-integrations-more-btn"
+                                onClick={() => setVisibleUnconnectedLimit((prev) => prev + 12)}
+                                className="ds-focus-ring inline-flex cursor-pointer items-center rounded-full bg-[var(--ds-bg-hover)] px-2.5 py-1 text-[11px] font-medium text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                              >
+                                +{remainingUnconnected} more
+                              </button>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
                 )}
@@ -1213,7 +1272,7 @@ export function AutomationCreateModal() {
                                 }
                                 className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors disabled:opacity-45 ${
                                   selected
-                                    ? "bg-[var(--ds-accent)] text-white"
+                                    ? "bg-[var(--ds-bg-selected)] text-[var(--ds-text-primary)]"
                                     : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
                                 }`}
                               >
@@ -1222,7 +1281,12 @@ export function AutomationCreateModal() {
                                 {!mcp.approved && (
                                   <span className="text-[10px] opacity-75">(unapproved)</span>
                                 )}
-                                {selected && <Check className="h-3 w-3" strokeWidth={2.2} />}
+                                {selected && (
+                                  <Check
+                                    className="h-3 w-3 text-[var(--ds-accent)]"
+                                    strokeWidth={2.2}
+                                  />
+                                )}
                               </button>
                             );
                           })}
@@ -1292,7 +1356,7 @@ export function AutomationCreateModal() {
                         }
                         className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
                           selected
-                            ? "bg-[var(--ds-accent)] text-white"
+                            ? "bg-[var(--ds-bg-selected)] text-[var(--ds-text-primary)]"
                             : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
                         }`}
                       >
@@ -1306,7 +1370,9 @@ export function AutomationCreateModal() {
                             ? `${cap.displayName} · ${acc.label}`
                             : cap.displayName}
                         </span>
-                        {selected && <Check className="h-3 w-3" strokeWidth={2.2} />}
+                        {selected && (
+                          <Check className="h-3 w-3 text-[var(--ds-accent)]" strokeWidth={2.2} />
+                        )}
                       </button>
                     );
                   });
@@ -1342,7 +1408,7 @@ export function AutomationCreateModal() {
               </button>
 
               {advancedOpen && (
-                <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--ds-border-color)] pt-3 sm:grid-cols-2">
+                <div className="mt-3 grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
                   {!editingSchedule && (
                     <label className="flex flex-col gap-1">
                       <span className="text-[11px] text-[var(--ds-text-muted)]">Project scope</span>
@@ -1538,7 +1604,7 @@ export function AutomationCreateModal() {
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-[var(--ds-border-color)] pt-3">
+            <div className="flex items-center justify-end gap-2 pt-3">
               <Button type="button" variant="ghost" size="sm" onClick={closeCreateAutomationModal}>
                 Cancel
               </Button>

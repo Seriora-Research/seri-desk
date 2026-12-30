@@ -294,7 +294,7 @@ export function EvolveModal() {
         {preview && (
           <div
             data-testid="evolve-preview-stats"
-            className="ds-border grid grid-cols-3 gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] px-3.5 py-3 text-xs"
+            className="grid grid-cols-3 gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] px-3.5 py-3 text-xs"
           >
             <div>
               <div className="text-[10.5px] text-[var(--ds-text-muted)]">Eligible sessions</div>
@@ -379,7 +379,7 @@ export function EvolveModal() {
         {running && progress ? (
           <div
             data-testid="evolve-progress"
-            className="ds-border flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3.5"
+            className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] px-4 py-3.5"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">

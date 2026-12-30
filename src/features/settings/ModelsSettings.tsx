@@ -184,7 +184,7 @@ export function ModelsSettings() {
   return (
     <div className="flex h-full flex-col gap-4">
       {curatableModels.length === 0 ? (
-        <div className="ds-border flex flex-col items-start gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-5">
+        <div className="flex flex-col items-start gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-5">
           <p className="text-xs leading-relaxed text-[var(--ds-text-secondary)]">
             Connect a provider, subscription, or local endpoint first.
           </p>
@@ -394,7 +394,7 @@ export function ModelsSettings() {
                             >
                               <span
                                 aria-hidden="true"
-                                className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+                                className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                                   entry.enabled ? "translate-x-[16px]" : "translate-x-[2px]"
                                 }`}
                               />

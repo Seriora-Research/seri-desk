@@ -127,7 +127,7 @@ export function AutomationsView() {
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ds-bg-canvas)]"
     >
       {/* Top Bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--ds-border-color)] px-6 py-3.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-6 py-3.5">
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
             <Clock className="h-4 w-4 text-[var(--ds-text-secondary)]" strokeWidth={1.7} />
@@ -173,7 +173,7 @@ export function AutomationsView() {
       {showTrayNotice && (
         <div
           data-testid="automations-tray-warning"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-border-color)] bg-[var(--ds-warning-bg)] px-6 py-2 text-[12px] text-[var(--ds-warning-text)]"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-[var(--ds-warning-bg)] px-6 py-2 text-[12px] text-[var(--ds-warning-text)]"
         >
           <span>
             Background tray is off — automations will pause when you close the Seri window.
@@ -204,8 +204,8 @@ export function AutomationsView() {
               What should Seri handle automatically?
             </h2>
             <p className="mt-1.5 max-w-[460px] text-[13px] leading-relaxed text-[var(--ds-text-secondary)]">
-              Describe a routine in plain English or Spanish — daily news briefs, issue checks, or
-              alerts sent straight to Telegram, Slack, or WhatsApp.
+              Describe a routine in plain language — daily news briefs, issue checks, or alerts sent
+              straight to Telegram, Slack, or WhatsApp.
             </p>
 
             <form
@@ -304,8 +304,8 @@ export function AutomationsView() {
         /* Master-Detail Workspace */
         <div className="flex min-h-0 flex-1 overflow-hidden">
           {/* Left Master List */}
-          <aside className="flex w-[320px] shrink-0 flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)]">
-            <div className="flex flex-col gap-2 border-b border-[var(--ds-border-color)] p-3">
+          <aside className="flex w-[320px] shrink-0 flex-col bg-[var(--ds-bg-surface)]">
+            <div className="flex flex-col gap-2 p-3">
               {schedules.length > 3 && (
                 <div className="relative">
                   <Search
@@ -487,7 +487,7 @@ export function AutomationsView() {
                         }`}
                       >
                         <span
-                          className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                          className={`inline-block h-3.5 w-3.5 rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                             item.enabled ? "translate-x-4" : "translate-x-0.5"
                           }`}
                         />

@@ -44,6 +44,11 @@ b {
   border-color: var(--ds-border-color);
 }
 
+::selection {
+  background-color: var(--ds-accent-soft);
+  color: var(--ds-text-primary);
+}
+
 /* Vercel Shadow-as-Border & Elevation Utilities */
 .ds-border {
   box-shadow: var(--ds-shadow-border);

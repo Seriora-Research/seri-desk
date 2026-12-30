@@ -778,4 +778,55 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     fireEvent.click(await screen.findByTestId("new-agent-session-menu-btn"));
     expect(store.getState().newAgentModalOpen).toBe(true);
   });
+
+  it("filters AttachIntegrationModal by integration name, keywords, and custom MCP servers, and auto-dismisses the Sidebar new-conversation menu on view navigation", async () => {
+    const client = createPreviewClient();
+    const project = await client.createProject({
+      name: "Searchable Workspace",
+      roots: ["/workspace/searchable"],
+    });
+    const parent = await client.createSession({
+      projectId: project.id,
+      title: "Ops Room",
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    // Open Sidebar new-conversation menu, then switch main view via synthetic click (no mousedown).
+    fireEvent.click(await screen.findByTestId("new-conversation-menu-btn"));
+    expect(await screen.findByTestId("new-conversation-menu")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("sidebar-automations-btn"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("new-conversation-menu")).not.toBeInTheDocument();
+    });
+
+    // Return to parent session and open AttachIntegrationModal.
+    fireEvent.click(await screen.findByTestId(`session-item-${parent.id}`));
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(parent.id);
+    });
+    fireEvent.click(screen.getByTestId("connected-threads-attach-pill"));
+    const modal = await screen.findByTestId("attach-integration-modal");
+    const searchInput = within(modal).getByTestId("attach-integration-search");
+
+    // Search by Spanish keyword alias ("errores" -> Sentry).
+    fireEvent.change(searchInput, { target: { value: "errores" } });
+    expect(within(modal).getByTestId("attach-connector-option-sentry")).toBeInTheDocument();
+    expect(within(modal).queryByTestId("attach-connector-option-linear")).not.toBeInTheDocument();
+    expect(within(modal).queryByTestId("attach-connector-option-telegram")).not.toBeInTheDocument();
+
+    // Search by chat bridge keyword alias ("wsp" -> WhatsApp).
+    fireEvent.change(searchInput, { target: { value: "wsp" } });
+    expect(within(modal).getByTestId("attach-connector-option-whatsapp")).toBeInTheDocument();
+    expect(within(modal).queryByTestId("attach-connector-option-sentry")).not.toBeInTheDocument();
+
+    // Non-matching search shows clean empty state with clear control.
+    fireEvent.change(searchInput, { target: { value: "zzzz-no-match" } });
+    expect(within(modal).getByTestId("attach-integration-search-empty")).toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByTestId("attach-integration-search-clear"));
+    expect(within(modal).getByTestId("attach-connector-option-linear")).toBeInTheDocument();
+    expect(within(modal).getByTestId("attach-connector-option-sentry")).toBeInTheDocument();
+  });
 });

@@ -900,7 +900,7 @@ export const ChatHeader = memo(function ChatHeader() {
                           <div
                             key={proc.id}
                             data-testid={`bg-proc-${proc.id}`}
-                            className="ds-border rounded-[8px] bg-[var(--ds-bg-recessed)] px-2.5 py-2"
+                            className="rounded-[8px] bg-[var(--ds-bg-surface)] px-2.5 py-2"
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0 flex-1">
@@ -1042,7 +1042,7 @@ export const ChatHeader = memo(function ChatHeader() {
                       <div
                         key={task.id}
                         data-testid={`recovery-task-${task.id}`}
-                        className="ds-border rounded-[8px] bg-[var(--ds-bg-recessed)] px-2.5 py-2"
+                        className="rounded-[8px] bg-[var(--ds-bg-surface)] px-2.5 py-2"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0 flex-1">
@@ -1487,7 +1487,7 @@ export const ChatHeader = memo(function ChatHeader() {
           data-testid="window-close-btn"
           aria-label="Close window"
           onClick={() => void handleClose()}
-          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-status-red)] hover:text-white"
+          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-danger-solid)] hover:text-[var(--ds-on-danger)]"
         >
           <X className="h-3.5 w-3.5" strokeWidth={1.6} />
         </button>

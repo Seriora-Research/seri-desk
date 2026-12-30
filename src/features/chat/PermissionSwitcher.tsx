@@ -203,7 +203,7 @@ export const PermissionSwitcher = memo(function PermissionSwitcher({
             })}
           </div>
 
-          <div className="flex items-center justify-between border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] px-3 py-1.5">
+          <div className="flex items-center justify-between bg-[var(--ds-bg-surface)] px-3 py-1.5">
             <button
               type="button"
               data-testid="perm-switcher-settings-btn"
