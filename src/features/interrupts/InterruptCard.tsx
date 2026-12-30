@@ -1,4 +1,14 @@
-import { Check, Globe, Hand, HelpCircle, ListChecks, Settings, ShieldAlert } from "lucide-react";
+import {
+  Check,
+  Clock,
+  Globe,
+  Hand,
+  HelpCircle,
+  ListChecks,
+  Settings,
+  Shield,
+  ShieldAlert,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   BrowserHandoffAction,
@@ -89,6 +99,98 @@ function PermissionApprovalCard({
   const trimmedDetail = request.detail.trim();
   const showDetail = trimmedDetail.length > 0 && !request.summary.includes(trimmedDetail);
   const isShellDetail = request.toolName === "shell" || request.category === "shell";
+  const isAutomationProposal =
+    request.category === "automation" ||
+    request.toolName === "create_automation" ||
+    request.toolName === "update_automation" ||
+    request.toolName === "delete_automation";
+
+  if (isAutomationProposal) {
+    const isDelete = request.toolName === "delete_automation";
+    const isUpdate = request.toolName === "update_automation";
+    const detailLines = trimmedDetail
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const primaryLabel = isDelete
+      ? "Delete Automation"
+      : isUpdate
+        ? "Save Changes"
+        : "Create & Turn On";
+
+    return (
+      <section
+        data-testid="automation-proposal-card"
+        aria-label="Automation confirmation"
+        className="ds-border w-full rounded-[12px] border-l-2 border-l-[var(--ds-accent)] bg-[var(--ds-bg-elevated)] px-4 py-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Clock className="h-4 w-4 shrink-0 text-[var(--ds-accent)]" strokeWidth={1.7} />
+            <span className="truncate text-[13.5px] font-semibold text-[var(--ds-text-primary)]">
+              {request.summary}
+            </span>
+          </div>
+          {!isDelete && (
+            <Badge dotColor="var(--ds-status-green-mid)">
+              <Shield className="h-2.5 w-2.5" strokeWidth={1.8} />
+              <span>Read-only safe</span>
+            </Badge>
+          )}
+        </div>
+
+        {detailLines.length > 0 && (
+          <div className="mt-2.5 flex flex-col gap-1.5 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-[12px] text-[var(--ds-text-secondary)]">
+            {detailLines.map((line) => {
+              const colonIdx = line.indexOf(":");
+              if (colonIdx > 0 && colonIdx < 24) {
+                const label = line.slice(0, colonIdx);
+                const val = line.slice(colonIdx + 1).trim();
+                return (
+                  <div key={line} className="flex flex-wrap items-baseline gap-1.5">
+                    <span className="text-[11px] font-medium text-[var(--ds-text-muted)]">
+                      {label}:
+                    </span>
+                    <span className="text-[var(--ds-text-primary)]">{val}</span>
+                  </div>
+                );
+              }
+              return (
+                <p key={line} className="leading-relaxed text-[var(--ds-text-primary)]">
+                  {line}
+                </p>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button
+            variant={isDelete ? "danger" : "primary"}
+            size="sm"
+            data-testid="interrupt-allow-once"
+            disabled={submitting}
+            onClick={() => void submitDecision("allow-once")}
+          >
+            <Check className="h-3.5 w-3.5" strokeWidth={1.9} />
+            <span>{primaryLabel}</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="interrupt-deny"
+            disabled={submitting}
+            onClick={() => void submitDecision("deny")}
+          >
+            Decline
+          </Button>
+          <span className="ml-auto font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+            Enter · Esc
+          </span>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section

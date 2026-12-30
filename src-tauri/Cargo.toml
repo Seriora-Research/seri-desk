@@ -43,6 +43,7 @@ specta-typescript = "0.0.15"
 tar = "0.4"
 tauri = { version = "2", features = ["specta", "tray-icon"] }
 tauri-build = { version = "2", features = [] }
+tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
@@ -79,6 +80,7 @@ tauri-build.workspace = true
 
 [dependencies]
 base64.workspace = true
+blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-core = { path = "crates/seri-core" }
@@ -91,6 +93,7 @@ seri-voice = { path = "crates/seri-voice" }
 specta.workspace = true
 specta-typescript.workspace = true
 tauri.workspace = true
+tauri-plugin-autostart.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-global-shortcut.workspace = true
 tauri-plugin-notification.workspace = true

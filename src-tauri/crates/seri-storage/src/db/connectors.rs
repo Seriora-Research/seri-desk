@@ -857,6 +857,62 @@ impl Database {
         self.get_session(session_id)?
             .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}' not found")))
     }
+
+    pub fn list_due_integration_watchers(
+        &self,
+        now_epoch_ms: i64,
+    ) -> Result<Vec<crate::models::DueIntegrationWatcher>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT t.session_id, s.project_id, t.connector_id, t.account_id,
+                    t.scope_label, t.read_only, t.watch_interval_mins,
+                    t.digest_summary, t.digest_updated_at_ms
+             FROM session_integration_threads t
+             JOIN sessions s ON s.id = t.session_id
+             WHERE s.archived = 0
+               AND t.watch_interval_mins IS NOT NULL
+               AND t.watch_interval_mins > 0
+               AND (t.digest_updated_at_ms = 0
+                    OR (?1 - t.digest_updated_at_ms) >= (t.watch_interval_mins * 60000))
+             ORDER BY t.digest_updated_at_ms ASC",
+        )?;
+        let rows = stmt.query_map(params![now_epoch_ms], |row| {
+            let read_only_int: i64 = row.get(5)?;
+            let interval_raw: i64 = row.get(6)?;
+            Ok(crate::models::DueIntegrationWatcher {
+                session_id: row.get(0)?,
+                project_id: row.get(1)?,
+                connector_id: row.get(2)?,
+                account_id: row.get(3)?,
+                scope_label: row.get(4)?,
+                read_only: read_only_int != 0,
+                watch_interval_mins: u32::try_from(interval_raw.max(1)).unwrap_or(1),
+                digest_summary: row.get(7)?,
+                digest_updated_at_ms: row.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn touch_integration_thread_checked(
+        &self,
+        session_id: &str,
+        checked_at_ms: i64,
+    ) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE session_integration_threads
+             SET digest_updated_at_ms = ?2,
+                 updated_at_ms = ?2
+             WHERE session_id = ?1",
+            params![session_id, checked_at_ms],
+        )?;
+        Ok(changed > 0)
+    }
 }
 
 fn sanitize_scope_label(raw: &str) -> String {

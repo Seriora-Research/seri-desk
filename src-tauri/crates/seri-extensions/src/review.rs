@@ -137,6 +137,35 @@ fn proposal_contents_equivalent(kind: ReviewProposalKind, a: &str, b: &str) -> b
 }
 
 pub const REFLEX_TARGET_PREFIX: &str = "reflex:";
+pub const CONNECTOR_ACTION_TARGET_PREFIX: &str = "connector-action:";
+pub const CONNECTOR_ACTION_TTL_MS: i64 = 24 * 60 * 60 * 1_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedConnectorActionPayload {
+    pub kind: String,
+    pub schedule_id: String,
+    pub schedule_name: String,
+    pub account_id: Option<String>,
+    pub connector_id: Option<String>,
+    pub server_name: Option<String>,
+    pub tool_name: String,
+    pub qualified_tool_name: String,
+    pub tool_fingerprint: Option<String>,
+    pub arguments: serde_json::Value,
+    pub expires_at_ms: i64,
+}
+
+pub fn connector_action_target_path(schedule_id: &str, qualified_tool_name: &str) -> String {
+    format!("{CONNECTOR_ACTION_TARGET_PREFIX}{schedule_id}:{qualified_tool_name}")
+}
+
+fn current_epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
 
 pub fn reflex_target_path(reflex_id: &str) -> String {
     format!("{REFLEX_TARGET_PREFIX}{reflex_id}")
@@ -162,6 +191,41 @@ pub fn list_pending_views(db: &Database) -> Result<Vec<ReviewProposalView>, Exte
     let mut views = Vec::with_capacity(pending.len());
 
     for proposal in pending {
+        if proposal.kind == ReviewProposalKind::ConnectorAction {
+            let now = current_epoch_ms();
+            let parsed =
+                serde_json::from_str::<StagedConnectorActionPayload>(&proposal.proposed_content)
+                    .ok();
+            let stale_on_disk = parsed
+                .as_ref()
+                .map(|p| p.expires_at_ms < now)
+                .unwrap_or(false);
+            let display_path = parsed
+                .as_ref()
+                .map(|p| {
+                    let target = p
+                        .connector_id
+                        .as_deref()
+                        .or(p.server_name.as_deref())
+                        .unwrap_or("automation");
+                    format!("{target}/{}", p.tool_name)
+                })
+                .unwrap_or_else(|| proposal.target_path.clone());
+            let diff = compute_file_diff(
+                &display_path,
+                "",
+                &proposal.proposed_content,
+                DEFAULT_DIFF_CONTEXT_LINES,
+            );
+            views.push(ReviewProposalView {
+                proposal,
+                current_content: String::new(),
+                diff,
+                stale_on_disk,
+            });
+            continue;
+        }
+
         if proposal.kind == ReviewProposalKind::ReflexPatch {
             let reflex_id = parse_reflex_target_id(&proposal.target_path);
             let existing_reflex = match reflex_id {
@@ -228,6 +292,13 @@ pub fn approve_proposal(
             "review proposal '{id}' is already {}",
             proposal.status.as_str()
         )));
+    }
+
+    if proposal.kind == ReviewProposalKind::ConnectorAction {
+        return Err(ExtensionError::InvalidInput(
+            "connector-action proposals must be approved through the async connector executor"
+                .to_string(),
+        ));
     }
 
     let final_content = normalize_lf(edited_content.unwrap_or(&proposal.proposed_content));

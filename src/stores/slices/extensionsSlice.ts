@@ -1,4 +1,7 @@
-import type { VoiceDownloadProgressEvent_Serialize } from "../../bindings/tauri";
+import type {
+  ScheduleRecord_Serialize,
+  VoiceDownloadProgressEvent_Serialize,
+} from "../../bindings/tauri";
 import { formatError } from "../../lib/ipc";
 import type { ExtensionsSlice, SliceCreator } from "./types";
 
@@ -783,11 +786,21 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
     },
 
     async loadSchedules(projectId) {
-      const pid = projectId !== undefined ? projectId : get().activeProjectId;
+      const pid = projectId !== undefined ? projectId : null;
       set({ schedulesLoading: true });
       try {
         const schedules = await client.listSchedules(pid);
-        set({ schedules, schedulesLoading: false });
+        set((state) => {
+          const nextSelected =
+            state.selectedAutomationId && schedules.some((s) => s.id === state.selectedAutomationId)
+              ? state.selectedAutomationId
+              : (schedules[0]?.id ?? null);
+          return {
+            schedules,
+            schedulesLoading: false,
+            selectedAutomationId: nextSelected,
+          };
+        });
         return schedules;
       } catch (err) {
         set({ schedulesLoading: false, error: formatError(err) });
@@ -800,6 +813,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       const created = await client.createSchedule(input);
       set((state) => ({
         schedules: [created, ...state.schedules.filter((s) => s.id !== created.id)],
+        selectedAutomationId: created.id,
       }));
       return created;
     },
@@ -819,9 +833,15 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       if (deleted) {
         set((state) => {
           const { [id]: _removed, ...restRuns } = state.scheduleRunsById;
+          const nextSchedules = state.schedules.filter((s) => s.id !== id);
+          const nextSelected =
+            state.selectedAutomationId === id
+              ? (nextSchedules[0]?.id ?? null)
+              : state.selectedAutomationId;
           return {
-            schedules: state.schedules.filter((s) => s.id !== id),
+            schedules: nextSchedules,
             scheduleRunsById: restRuns,
+            selectedAutomationId: nextSelected,
           };
         });
       }
@@ -851,15 +871,215 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       const run = await client.runScheduleNow(id);
       set((state) => {
         const prev = state.scheduleRunsById[id] ?? [];
+        const runTs = run.finishedAtMs ?? run.startedAtMs;
         return {
           scheduleRunsById: {
             ...state.scheduleRunsById,
             [id]: [run, ...prev.filter((r) => r.id !== run.id)],
           },
+          seenAutomationRunAtById: {
+            ...state.seenAutomationRunAtById,
+            [id]: runTs,
+          },
         };
       });
-      await get().loadSchedules(get().activeProjectId);
+      await get().loadSchedules(null);
       return run;
+    },
+
+    async runSchedulePreview(id) {
+      set({ error: null });
+      const res = await client.runSchedulePreview(id);
+      return {
+        scheduleId: res.scheduleId,
+        status: res.status,
+        summary: res.summary,
+        error: res.error ?? null,
+        wasQuiet: res.wasQuiet,
+        wouldDeliverTo: res.wouldDeliverTo,
+        sessionId: res.sessionId ?? null,
+      };
+    },
+
+    async cancelScheduleRun(scheduleId) {
+      set({ error: null });
+      const cancelled = await client.cancelScheduleRun(scheduleId);
+      if (cancelled) {
+        void get().loadSchedules(null);
+      }
+      return cancelled;
+    },
+
+    async promoteAutomationSession(sessionId) {
+      set({ error: null });
+      try {
+        const promoted = await client.promoteAutomationSession(sessionId);
+        const sessions = await client.listSessions(promoted.projectId).catch(() => null);
+        set((state) => ({
+          activeMainView: "chat",
+          activeProjectId: promoted.projectId,
+          sessionsByProject: sessions
+            ? { ...state.sessionsByProject, [promoted.projectId]: sessions }
+            : {
+                ...state.sessionsByProject,
+                [promoted.projectId]: [
+                  promoted,
+                  ...(state.sessionsByProject[promoted.projectId] ?? []).filter(
+                    (s) => s.id !== promoted.id,
+                  ),
+                ],
+              },
+        }));
+        await get().selectSession(promoted.id, promoted.projectId);
+        return promoted;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async loadAutomationCapabilities(projectId) {
+      const pid = projectId !== undefined ? projectId : get().activeProjectId;
+      set({ automationCapabilitiesLoading: true });
+      try {
+        const automationCapabilities = await client.listAutomationCapabilities(pid);
+        set({ automationCapabilities, automationCapabilitiesLoading: false });
+        return automationCapabilities;
+      } catch (err) {
+        set({ automationCapabilitiesLoading: false, error: formatError(err) });
+        return get().automationCapabilities;
+      }
+    },
+
+    async draftAutomationFromPrompt(naturalLanguage, activeProjectId) {
+      set({ error: null });
+      const pid = activeProjectId !== undefined ? activeProjectId : get().activeProjectId;
+      return client.draftAutomationFromPrompt(naturalLanguage, pid);
+    },
+
+    setActiveMainView(view) {
+      set({ activeMainView: view });
+    },
+
+    openAutomationsHub(scheduleId) {
+      set((state) => {
+        const targetId =
+          scheduleId !== undefined
+            ? scheduleId
+            : (state.selectedAutomationId ?? state.schedules[0]?.id ?? null);
+        const targetSchedule = targetId
+          ? state.schedules.find((s) => s.id === targetId)
+          : undefined;
+        const nextSeen =
+          targetSchedule?.lastRunAtMs != null
+            ? {
+                ...state.seenAutomationRunAtById,
+                [targetSchedule.id]: targetSchedule.lastRunAtMs,
+              }
+            : state.seenAutomationRunAtById;
+        return {
+          activeMainView: "automations",
+          settingsOpen: false,
+          selectedAutomationId: targetId,
+          seenAutomationRunAtById: nextSeen,
+        };
+      });
+      void get().loadSchedules(null);
+      void get().loadAutomationCapabilities(get().activeProjectId);
+      void get()
+        .loadDesktopPreferences()
+        .catch(() => {});
+    },
+
+    selectAutomation(scheduleId) {
+      set((state) => {
+        const target = scheduleId ? state.schedules.find((s) => s.id === scheduleId) : undefined;
+        const nextSeen =
+          target?.lastRunAtMs != null
+            ? { ...state.seenAutomationRunAtById, [target.id]: target.lastRunAtMs }
+            : state.seenAutomationRunAtById;
+        return {
+          selectedAutomationId: scheduleId,
+          seenAutomationRunAtById: nextSeen,
+        };
+      });
+      if (scheduleId) {
+        void get().loadScheduleRuns(scheduleId, 30);
+      }
+    },
+
+    openCreateAutomationModal(options) {
+      set({
+        automationsCreateModalOpen: true,
+        automationsCreateModalInitialPrompt: options?.initialPrompt ?? "",
+        automationsEditingId: options?.editScheduleId ?? null,
+      });
+      void get().loadAutomationCapabilities(get().activeProjectId);
+      void get().loadReflexes(get().activeProjectId);
+    },
+
+    closeCreateAutomationModal() {
+      set({
+        automationsCreateModalOpen: false,
+        automationsCreateModalInitialPrompt: "",
+        automationsEditingId: null,
+      });
+    },
+
+    handleScheduleUpdated(payload) {
+      if ("deleted" in payload && payload.deleted) {
+        set((state) => {
+          const nextSchedules = state.schedules.filter((s) => s.id !== payload.id);
+          const { [payload.id]: _removed, ...restRuns } = state.scheduleRunsById;
+          return {
+            schedules: nextSchedules,
+            scheduleRunsById: restRuns,
+            selectedAutomationId:
+              state.selectedAutomationId === payload.id
+                ? (nextSchedules[0]?.id ?? null)
+                : state.selectedAutomationId,
+          };
+        });
+        return;
+      }
+      const schedule = payload as ScheduleRecord_Serialize;
+      set((state) => {
+        const exists = state.schedules.some((s) => s.id === schedule.id);
+        const nextSchedules = exists
+          ? state.schedules.map((s) => (s.id === schedule.id ? schedule : s))
+          : [schedule, ...state.schedules];
+        const viewingThis =
+          state.activeMainView === "automations" && state.selectedAutomationId === schedule.id;
+        const nextSeen =
+          viewingThis && schedule.lastRunAtMs != null
+            ? { ...state.seenAutomationRunAtById, [schedule.id]: schedule.lastRunAtMs }
+            : state.seenAutomationRunAtById;
+        return {
+          schedules: nextSchedules,
+          selectedAutomationId: state.selectedAutomationId ?? schedule.id,
+          seenAutomationRunAtById: nextSeen,
+        };
+      });
+    },
+
+    handleScheduleRunUpdated(payload) {
+      const { scheduleId, run } = payload;
+      set((state) => {
+        const prev = state.scheduleRunsById[scheduleId] ?? [];
+        const viewingThis =
+          state.activeMainView === "automations" && state.selectedAutomationId === scheduleId;
+        const runTs = run.finishedAtMs ?? run.startedAtMs;
+        const nextSeen = viewingThis
+          ? { ...state.seenAutomationRunAtById, [scheduleId]: runTs }
+          : state.seenAutomationRunAtById;
+        return {
+          scheduleRunsById: {
+            ...state.scheduleRunsById,
+            [scheduleId]: [run, ...prev.filter((r) => r.id !== run.id)],
+          },
+          seenAutomationRunAtById: nextSeen,
+        };
+      });
     },
 
     async loadScheduleRuns(scheduleId, limit = 50) {
@@ -976,7 +1196,9 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
         error: null,
         desktopPreferences: {
           notificationsEnabled: preferences.notificationsEnabled,
-          trayEnabled: preferences.trayEnabled,
+          trayEnabled: preferences.trayEnabled ?? get().desktopPreferences?.trayEnabled ?? true,
+          autostartEnabled:
+            preferences.autostartEnabled ?? get().desktopPreferences?.autostartEnabled ?? true,
           quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
           autoUpdateOnStartup:
             preferences.autoUpdateOnStartup ??

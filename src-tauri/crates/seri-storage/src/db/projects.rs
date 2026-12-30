@@ -44,7 +44,7 @@ macro_rules! session_select_sql {
 
 const LIST_SESSIONS_SQL: &str = concat!(
     session_select_sql!(),
-    " WHERE s.project_id = ?1
+    " WHERE s.project_id = ?1 AND s.session_origin = 'user'
       ORDER BY s.pinned DESC, s.updated_at_ms DESC, s.created_at_ms DESC"
 );
 
@@ -380,6 +380,81 @@ impl Database {
             created_at_ms: now,
             updated_at_ms: now,
         })
+    }
+
+    pub fn create_automation_session(
+        &self,
+        project_id: &str,
+        title: Option<&str>,
+    ) -> Result<SessionSummary, StorageError> {
+        let conn = self.lock()?;
+        if get_project_tx(&conn, project_id)?.is_none() {
+            return Err(StorageError::NotFound(format!("project '{project_id}'")));
+        }
+
+        let resolved_title = title
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(DEFAULT_SESSION_TITLE)
+            .to_string();
+        let id = Uuid::new_v4().to_string();
+        let now = now_ms();
+
+        conn.execute(
+            "INSERT INTO sessions (id, project_id, title, session_origin, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, 'automation', ?4, ?4)",
+            params![id, project_id, resolved_title, now],
+        )?;
+
+        Ok(SessionSummary {
+            id,
+            project_id: project_id.to_string(),
+            parent_session_id: None,
+            fork_from_seq: None,
+            title: resolved_title,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            reasoning_effort: None,
+            agent_name: None,
+            system_prompt_override: None,
+            credential_id: None,
+            workspace_mode: SessionWorkspaceMode::Inherit,
+            worktree_path: None,
+            worktree_branch: None,
+            agent_state: SessionAgentState::Idle,
+            unread_mail_count: 0,
+            runtime_kind: SessionRuntimeKind::Native,
+            acp_agent_id: None,
+            acp_session_id: None,
+            integration_thread: None,
+            pinned: false,
+            archived: false,
+            marked_unread: false,
+            sort_order: None,
+            last_message_at_ms: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn promote_session_to_user(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionSummary, StorageError> {
+        let conn = self.lock()?;
+        let now = now_ms();
+        let changed = conn.execute(
+            "UPDATE sessions
+             SET session_origin = 'user', updated_at_ms = ?1
+             WHERE id = ?2",
+            params![now, session_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("session '{session_id}'")));
+        }
+        get_session_tx(&conn, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))
     }
 
     pub fn update_session_metadata(
