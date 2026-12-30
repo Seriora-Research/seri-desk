@@ -73,18 +73,26 @@ mod tests {
             "granola",
             "dropbox",
             "box",
-            // Business & Support (5)
+            // Business & Support (10)
             "stripe",
             "hubspot",
             "intercom",
             "zapier",
             "calendly",
-            // Design & Creative (4)
+            "calcom",
+            "paypal",
+            "square",
+            "klaviyo",
+            "mailchimp",
+            // Design & Creative (7)
             "figma",
             "canva",
             "miro",
             "webflow",
-            // Developer & Cloud (12)
+            "framer",
+            "elevenlabs",
+            "mux",
+            // Developer & Cloud (26)
             "github",
             "sentry",
             "vercel",
@@ -97,10 +105,27 @@ mod tests {
             "gitlab",
             "datadog",
             "honeycomb",
-            // Research & Docs (3)
+            "railway",
+            "clerk",
+            "resend",
+            "upstash",
+            "grafana",
+            "digitalocean",
+            "prisma",
+            "turso",
+            "planetscale",
+            "convex",
+            "mongodb",
+            "sanity",
+            "amplitude",
+            "mixpanel",
+            // Research & Docs (6)
             "context7",
             "firecrawl",
             "exa",
+            "huggingface",
+            "tavily",
+            "deepwiki",
         ];
         assert_eq!(descs.len(), expected_ids.len());
         let unique: std::collections::HashSet<&str> = descs.iter().map(|d| d.id.as_str()).collect();
@@ -108,6 +133,15 @@ mod tests {
         for id in expected_ids {
             assert!(reg.get(id).is_some(), "missing builtin connector '{id}'");
         }
+        assert!(matches!(
+            reg.get("deepwiki")
+                .unwrap()
+                .descriptor()
+                .auth_modes
+                .first()
+                .map(|m| &m.flow),
+            Some(crate::descriptor::AuthFlowSpec::PublicMcp { .. })
+        ));
         assert!(reg.get("telegram").unwrap().as_channel().is_some());
         assert!(reg.get("slack").unwrap().as_channel().is_some());
         assert!(reg.get("discord").unwrap().as_channel().is_some());

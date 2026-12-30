@@ -2,7 +2,7 @@
 
 Seri es una aplicación de escritorio **local-first** para conversar con modelos de IA y trabajar con proyectos locales. Está construida con **Tauri v2, Rust, React y TypeScript**. No requiere una cuenta de Seri ni un servicio alojado: la aplicación guarda sus datos localmente y usa el almacén seguro del sistema operativo para las API keys y los tokens OAuth.
 
-Versión actual **`v0.7.0`** (pre-1.0 en desarrollo activo). Algunas funciones necesitan un proveedor, un modelo local o una herramienta externa configurada por el usuario.
+Versión actual **`v0.8.0`** (pre-1.0 en desarrollo activo). Algunas funciones necesitan un proveedor, un modelo local o una herramienta externa configurada por el usuario.
 
 ## Descarga (Beta)
 
@@ -15,12 +15,13 @@ Los instaladores precompilados para Windows (`.exe`), macOS (`.dmg`) y Linux (`.
 - **Proyectos, sesiones e hilos integrados (Rail × Spine):** organiza conversaciones y carpetas raíz por proyecto (más `General`), adjunta integraciones o servidores MCP custom como sub-hilos con delegación activa, guarda **Blueprints** reutilizables de árboles de agentes, personaliza el Sidebar (agrupación, orden, filtros, menú contextual y tarjeta de estado) y conserva borradores por conversación.
 - **Diseño global borderless (`Obsidian Deep` & `Paper Exact`):** paleta cálida unificada en modo oscuro (`#060605`) y modo papel claro (`#f4f1ea`) sin bordes decorativos en toda la aplicación, incluyendo la ventana de arranque/updater, Settings, modales, Sidebar y hubs.
 - **Chat:** streaming, cambio de modelo, imágenes cuando el proveedor las admite, búsqueda de historial, compactación, fork de sesiones y cola de mensajes con steering cooperativo.
-- **Trabajo con código:** lectura, búsqueda, creación y edición de archivos con diffs; ejecución controlada de shell; checkpoints y `/undo`.
+- **Trabajo con código y terminal nativa integrada (``Ctrl+` `` / `⌘J`):** lectura, búsqueda, creación y edición de archivos con diffs; ejecución controlada de shell; panel dividido derecho `@xterm/xterm` con carga diferida (0 KB al inicio), detección de shells del SO (`pwsh`, PowerShell, Git Bash, `cmd`, WSL, `zsh`, `bash`, `fish` y perfiles custom), 8 herramientas `terminal_*` unificadas con `bg_*`, handoff zero-knowledge para contraseñas/2FA, contención OS (Windows Job Objects, macOS Seatbelt SBPL y Linux Landlock), checkpoints y `/undo`.
+- **Acceso móvil, sincronización E2EE y daemon 24/7 (`Settings → Devices`):** Companion Host opcional (0 puertos abiertos por defecto) con PWA móvil por QR + código de confirmación de 6 caracteres, sincronización E2EE (`XChaCha20-Poly1305`) entre computadoras vía carpeta sincronizada, Google Drive `appDataFolder`, S3/R2, WebDAV o P2P directo (`iroh`), conexión en vivo a un host siempre encendido y binario headless `seri-daemon` (bóveda cifrada Argon2id + XChaCha20-Poly1305 y plantillas `systemd`/`launchd`).
 - **Permisos:** modos `Read-Only`, `Ask`, `Auto` y `Turbo` (con presets por conversación), y reglas separadas para archivos, shell, red, MCP y conectores (`Connector Read` / `Connector Write`).
 - **Modelos:** API keys, agregadores, suscripciones OAuth y endpoints locales compatibles con OpenAI.
 - **Voz y dictado:** dictado local con Whisper o remoto BYOK (OpenAI, Groq, Gemini o endpoint compatible), reutilizado también para transcribir notas de voz entrantes desde mensajería.
-- **Workspace de Integraciones (`Sidebar → Integrations`, 40 conectores nativos y Remote MCP):**
-  - **35 apps SaaS/Dev/Data/Design/Research en 1 click (OAuth 2.1 CIMD + DCR):** catálogo paginado por categorías con búsqueda por nombre y palabras clave cubriendo **Developer & Cloud** (GitHub, GitLab, Sentry, Vercel, Cloudflare, Supabase, Neon, Netlify, Render, PostHog, Datadog, Honeycomb), **Productivity & Knowledge** (Linear, Notion, Atlassian Jira/Confluence, Asana, ClickUp, Monday.com, Airtable, Todoist, Granola, Dropbox, Box), **Business & Support** (Stripe, HubSpot, Intercom, Zapier, Calendly), **Design & Creative** (Figma, Canva, Miro, Webflow) y **Research & Docs** (Context7, Firecrawl, Exa) — sin backend alojado.
+- **Workspace de Integraciones (`Sidebar → Integrations`, 65 conectores nativos, Remote MCP y Public MCP):**
+  - **60 apps SaaS/Dev/Data/Design/Research en 1 click (OAuth 2.1 CIMD + DCR y Public MCP sin auth):** catálogo paginado por categorías con búsqueda por nombre y palabras clave cubriendo **Developer & Cloud (26)** (GitHub, GitLab, Sentry, Vercel, Cloudflare, Supabase, Neon, Netlify, Render, Railway, DigitalOcean, Upstash, Clerk, Resend, Prisma, Turso, PlanetScale, Convex, MongoDB Atlas, Sanity, Grafana, Datadog, Honeycomb, PostHog, Amplitude, Mixpanel), **Productivity & Knowledge (11)** (Linear, Notion, Atlassian Jira/Confluence, Asana, ClickUp, monday.com, Airtable, Todoist, Granola, Dropbox, Box), **Business & Support (10)** (Stripe, PayPal, Square, HubSpot, Intercom, Zapier, Calendly, Cal.com, Klaviyo, Mailchimp), **Design & Creative (7)** (Figma, Canva, Miro, Webflow, Framer, ElevenLabs, Mux) y **Research & Docs (6)** (Context7, Firecrawl, Exa, Hugging Face, Tavily y **DeepWiki** por Public MCP sin credenciales) — sin backend alojado.
   - **Google Workspace (`Gmail`, `Calendar`, `Drive`, `Tasks`):** OAuth 2.0 PKCE local en 1 click (con toggle Read-Only, importación local desde `gws`/`gcloud` y override BYO), borradores seguros en Gmail (nunca auto-envía) y refresh automático en el llavero del SO.
   - **Chat Bridges bidireccionales:** **Telegram** *(long-polling outbound)*, **Slack** *(Socket Mode + App Manifest 1-click + Block Kit o Slack MCP)*, **Discord** *(Gateway WSS v10 + botones nativos)* y **WhatsApp** *(WhatsApp Agent Platform oficial)* — con vinculación 2-way a sub-hilos, enrutamiento por proyecto y switchboard de 1 bot, todos outbound sin webhooks ni puertos abiertos.
   - **Aprobaciones remotas, notas de voz y cero duplicación MCP:** chatea desde el móvil, envía notas de voz y resuelve aprobaciones puntuales (`Allow Once` / `Deny`) en DM; `Plugins & Custom MCP` detecta automáticamente endpoints ya cubiertos por `Integrations` (incluyendo subdominios `*.mcp.*` y los 8 endpoints oficiales `*.googleapis.com/mcp/v1`) para evitar duplicar herramientas.
@@ -51,7 +52,9 @@ Para las funciones opcionales, instala además solo lo que vayas a usar:
 | LSP | Instala el servidor del lenguaje que quieras analizar y configúralo en `Settings → LSP`. La compatibilidad incluye Rust, TypeScript, Python, Go y C/C++. |
 | Navegador CDP | Instala Chrome, Edge, Brave o Chromium y configura el navegador en `Settings → Browser`. Seri se conecta al navegador instalado; no descarga otro. |
 | Búsqueda web | Configura el proveedor disponible en `Settings → Models & Accounts` (por ejemplo, Tavily, Brave o una instancia SearXNG). |
-| Integraciones SaaS (35 apps Remote MCP) | Conéctalas en `Sidebar → Integrations` con OAuth 2.1 en el navegador (o `gh auth token` para GitHub / API Key donde aplique). Los tokens se guardan en el llavero del SO. |
+| Integraciones SaaS (60 apps Remote & Public MCP) | Conéctalas en `Sidebar → Integrations` con OAuth 2.1 en el navegador, Public MCP sin credenciales (DeepWiki) o `gh auth token` / API Key donde aplique. Los tokens se guardan en el llavero del SO. |
+| Terminal nativa integrada | Detección automática de shells del SO (`pwsh`, PowerShell, Git Bash, `cmd`, WSL, `zsh`, `bash`, `fish`) o perfil custom en `Settings → Extensions & Tools → Terminal`. |
+| Acceso móvil, sync E2EE y `seri-daemon` 24/7 | Opt-in en `Settings → Devices` (QR para PWA móvil, carpeta sincronizada, Google Drive `appDataFolder`, S3/R2, WebDAV o P2P `iroh`) o compila `seri-daemon` con `cargo build --release --bin seri-daemon` (ver `deploy/`). |
 | Google Workspace (Gmail, Calendar, Drive, Tasks) | Conéctalo en `Sidebar → Integrations` con *Sign in with Google* (OAuth 2.0 PKCE local) o importa tu sesión de `gws` / `gcloud` CLI en 1 click. |
 | Chat Bridges (Telegram, Slack, Discord, WhatsApp) | Configúralos en `Sidebar → Integrations` sin abrir puertos ni webhooks: token de `@BotFather` (Telegram), App Manifest + Socket Mode (Slack), Bot Token sobre Gateway WSS (Discord) o API key de *WhatsApp → Settings → Agents* (beta oficial de Meta). |
 | Voz y notas de voz | Configura Whisper local o STT BYOK (OpenAI, Groq, Gemini o Custom) en `Settings → Extensions & Tools → Voice`. |
@@ -129,10 +132,10 @@ pnpm build
 
 ## Seguridad y datos locales
 
-- Las credenciales y tokens OAuth se guardan exclusivamente en el almacén seguro del sistema operativo; SQLite recibe datos redactados.
-- Outbound DLP bloquea o redacta secretos antes de enviar argumentos a conectores externos o respuestas hacia chats.
+- Las credenciales y tokens OAuth se guardan exclusivamente en el almacén seguro del sistema operativo (o en `secrets.vault.enc` cifrado con Argon2id + XChaCha20-Poly1305 en servidores headless con `seri-daemon`); SQLite recibe datos redactados.
+- Outbound DLP bloquea o redacta secretos antes de enviar argumentos a conectores externos, respuestas hacia chats o RPCs remotos.
 - Los Chat Bridges aplican `default-deny` por ID inmutable de plataforma (con confirmación local en Desktop), aislamiento contra prompt injection y aprobaciones remotas limitadas a DM 1:1 (`Allow Once` / `Deny` con nonce de un solo uso).
-- Los permisos de shell no conceden una aprobación global e ilimitada por defecto.
+- Los permisos de shell y terminal nativa no conceden una aprobación global e ilimitada por defecto; las terminales del agente aplican contención a nivel de SO (Windows Job Objects, macOS Seatbelt SBPL y Linux Landlock) y cuarentena zero-knowledge en prompts de contraseñas.
 - Los rails contra borrados destructivos, escape del proyecto, túneles inversos y acceso a metadatos de nube permanecen activos también en `Auto`.
 - `/undo` usa checkpoints y un Write Ledger para evitar borrar cambios externos al registro de Seri.
 - Revisa las solicitudes de permisos, las propuestas de memoria/skills, los hooks, plugins, integraciones y servidores MCP antes de aprobarlos.
@@ -140,7 +143,7 @@ pnpm build
 ## Estructura del proyecto
 
 - `src/`: interfaz React/TypeScript y tipos generados en `src/bindings/tauri.ts`.
-- `src-tauri/`: aplicación Tauri y crates Rust (`seri-core`, `seri-providers`, `seri-tools`, `seri-storage`, `seri-extensions`, `seri-voice` y `seri-connectors`).
+- `src-tauri/`: aplicación Tauri (`seri-desk`), binario headless (`seri-daemon`) y crates Rust (`seri-core`, `seri-providers`, `seri-tools`, `seri-terminal`, `seri-storage`, `seri-extensions`, `seri-voice`, `seri-connectors`, `seri-remote` y `seri-sync`).
 
 Los bindings de `src/bindings/tauri.ts` son generados desde Rust; no deben editarse manualmente.
 

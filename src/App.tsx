@@ -1,4 +1,3 @@
-import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, X } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
 import type {
@@ -9,6 +8,7 @@ import type {
   ScheduleRecord_Serialize,
   ScheduleRunRecord_Serialize,
   SessionQueueChangedPayload,
+  TerminalMeta_Serialize,
   UpdateProgressEvent,
   WakeLockChangedPayload,
 } from "./bindings/tauri";
@@ -49,6 +49,9 @@ const BrowserSplitPane = lazy(() =>
 );
 const CodeSplitPane = lazy(() =>
   import("./features/chat/CodeSplitPane").then((m) => ({ default: m.CodeSplitPane })),
+);
+const TerminalSplitPane = lazy(() =>
+  import("./features/terminal/TerminalSplitPane").then((m) => ({ default: m.TerminalSplitPane })),
 );
 const EvolveModal = lazy(() =>
   import("./features/settings/EvolveModal").then((m) => ({ default: m.EvolveModal })),
@@ -120,10 +123,13 @@ function ErrorBanner() {
 
 function DesktopShell() {
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
+  const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const openSettings = useAppSelector((s) => s.openSettings);
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const toggleTerminalSplit = useAppSelector((s) => s.toggleTerminalSplit);
+  const createUserTerminal = useAppSelector((s) => s.createUserTerminal);
   const activeMainView = useAppSelector((s) => s.activeMainView);
   const newProjectModalOpen = useAppSelector((s) => s.newProjectModalOpen);
   const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
@@ -132,6 +138,7 @@ function DesktopShell() {
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
   const activeCodeFilePath = useAppSelector((s) => s.activeCodeFilePath);
   const browserSplitOpen = useAppSelector((s) => s.browserSplitOpen);
+  const terminalSplitOpen = useAppSelector((s) => s.terminalSplitOpen);
   const activeBrowserUrl = useAppSelector((s) =>
     s.activeSessionId ? (s.activeBrowserUrlBySession[s.activeSessionId] ?? null) : null,
   );
@@ -170,19 +177,45 @@ function DesktopShell() {
       } else if (!event.shiftKey && event.key.toLowerCase() === "n") {
         event.preventDefault();
         void startNewConversation();
+      } else if (event.ctrlKey && !event.metaKey && event.shiftKey && event.key === "`") {
+        event.preventDefault();
+        void createUserTerminal();
+      } else if (
+        (event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === "`") ||
+        (event.metaKey && !event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "j")
+      ) {
+        event.preventDefault();
+        toggleTerminalSplit();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [openSettings, startNewConversation, toggleCommandPalette, togglePlanMode, toggleSidebar]);
+  }, [
+    createUserTerminal,
+    openSettings,
+    startNewConversation,
+    toggleCommandPalette,
+    togglePlanMode,
+    toggleSidebar,
+    toggleTerminalSplit,
+  ]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--ds-bg-canvas)] text-[var(--ds-text-primary)]">
+    <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--ds-bg-canvas)] text-[var(--ds-text-primary)]">
       <ChatHeader />
       <ErrorBanner />
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {sidebarOpen && (
+          <button
+            type="button"
+            aria-label="Close sidebar"
+            tabIndex={-1}
+            onClick={toggleSidebar}
+            className="fixed inset-0 z-30 bg-[var(--ds-backdrop)] md:hidden"
+          />
+        )}
         <Sidebar />
         {activeMainView === "integrations" ? (
           <Suspense fallback={null}>
@@ -198,6 +231,10 @@ function DesktopShell() {
             {showBrowserSplit && activeSessionId ? (
               <Suspense fallback={null}>
                 <BrowserSplitPane sessionId={activeSessionId} />
+              </Suspense>
+            ) : terminalSplitOpen ? (
+              <Suspense fallback={null}>
+                <TerminalSplitPane />
               </Suspense>
             ) : activeCodeFilePath ? (
               <Suspense fallback={null}>
@@ -267,82 +304,95 @@ export function App({ store = useAppStore }: AppProps) {
   }, [store]);
 
   useEffect(() => {
-    if (!isTauriRuntime()) {
+    const runtime = store.getState().runtime;
+    if (runtime === "preview") {
       return;
     }
-    let disposed = false;
-    const unlisteners: Array<() => void> = [];
-    void Promise.all([
-      listen<SessionStateChangedEvent>("session-state-changed", (event) => {
-        store.getState().handleSessionStateChanged(event.payload);
+    const sub = store.getState().subscribeAppEvent;
+    const unlisteners = [
+      sub<SessionStateChangedEvent>("session-state-changed", (payload) => {
+        store.getState().handleSessionStateChanged(payload);
       }),
-      listen<BackgroundTurnEvent>("background-turn-event", (event) => {
-        store.getState().handleBackgroundTurnEvent(event.payload);
+      sub<BackgroundTurnEvent>("background-turn-event", (payload) => {
+        store.getState().handleBackgroundTurnEvent(payload);
       }),
-      listen<MailboxUpdatedEvent>("mailbox-updated", (event) => {
-        store.getState().handleMailboxUpdated(event.payload);
+      sub<MailboxUpdatedEvent>("mailbox-updated", (payload) => {
+        store.getState().handleMailboxUpdated(payload);
       }),
-      listen<SessionInterruptEvent>("session-interrupt-requested", (event) => {
-        store.getState().handleSessionInterruptRequested(event.payload);
+      sub<SessionInterruptEvent>("session-interrupt-requested", (payload) => {
+        store.getState().handleSessionInterruptRequested(payload);
       }),
-      listen<BrowserStateChangedEvent>("browser-state-changed", (event) => {
-        store.getState().handleBrowserStateChanged(event.payload);
+      sub<BrowserStateChangedEvent>("browser-state-changed", (payload) => {
+        store.getState().handleBrowserStateChanged(payload);
       }),
-      listen<ReflexRunEvent_Deserialize>("reflex-run-event", (event) => {
-        store.getState().handleReflexRunEvent(event.payload);
+      sub<ReflexRunEvent_Deserialize>("reflex-run-event", (payload) => {
+        store.getState().handleReflexRunEvent(payload);
       }),
-      listen<ModeProgressEvent_Deserialize>("mode-progress-event", (event) => {
-        store.getState().handleModeProgressEvent(event.payload);
+      sub<ModeProgressEvent_Deserialize>("mode-progress-event", (payload) => {
+        store.getState().handleModeProgressEvent(payload);
       }),
-      listen<MemoryUpdatedEvent>("memory-updated", (event) => {
-        store.getState().handleMemoryUpdated(event.payload);
+      sub<MemoryUpdatedEvent>("memory-updated", (payload) => {
+        store.getState().handleMemoryUpdated(payload);
       }),
-      listen<unknown>("seri:catalog-updated", (event) => {
-        void store.getState().handleCatalogUpdated(event.payload);
+      sub<unknown>("seri:catalog-updated", (payload) => {
+        void store.getState().handleCatalogUpdated(payload);
       }),
-      listen<UpdateProgressEvent>("seri:update-progress", (event) => {
-        store.getState().handleUpdateProgressEvent(event.payload);
+      sub<UpdateProgressEvent>("seri:update-progress", (payload) => {
+        store.getState().handleUpdateProgressEvent(payload);
       }),
-      listen<unknown>("seri:tray-check-updates", () => {
+      sub<unknown>("seri:tray-check-updates", () => {
         handleTrayCheckForUpdates(store);
       }),
-      listen<RecoveryStateSnapshot_Serialize>("seri:recovery-updated", (event) => {
-        store.getState().handleRecoveryUpdated(event.payload);
+      sub<RecoveryStateSnapshot_Serialize>("seri:recovery-updated", (payload) => {
+        store.getState().handleRecoveryUpdated(payload);
       }),
-      listen<WakeLockChangedPayload>("seri:wake-lock-changed", (event) => {
-        store.getState().handleWakeLockChanged(event.payload);
+      sub<WakeLockChangedPayload>("seri:wake-lock-changed", (payload) => {
+        store.getState().handleWakeLockChanged(payload);
       }),
-      listen<BackgroundProcessSummary_Serialize[]>("seri:bg-processes-updated", (event) => {
-        store.getState().handleBackgroundProcessesUpdated(event.payload);
+      sub<BackgroundProcessSummary_Serialize[]>("seri:bg-processes-updated", (payload) => {
+        store.getState().handleBackgroundProcessesUpdated(payload);
       }),
-      listen<SessionQueueChangedPayload>("seri:session-queue-changed", (event) => {
-        store.getState().handleSessionQueueChanged(event.payload);
+      sub<TerminalMeta_Serialize[]>("seri:terminals-updated", (payload) => {
+        store.getState().handleTerminalsUpdated(payload);
       }),
-      listen<ScheduleRecord_Serialize | { id: string; deleted: true }>(
+      sub<SessionQueueChangedPayload>("seri:session-queue-changed", (payload) => {
+        store.getState().handleSessionQueueChanged(payload);
+      }),
+      sub<ScheduleRecord_Serialize | { id: string; deleted: true }>(
         "seri:schedule-updated",
-        (event) => {
-          store.getState().handleScheduleUpdated(event.payload);
+        (payload) => {
+          store.getState().handleScheduleUpdated(payload);
         },
       ),
-      listen<{ scheduleId: string; run: ScheduleRunRecord_Serialize }>(
+      sub<{ scheduleId: string; run: ScheduleRunRecord_Serialize }>(
         "seri:schedule-run-updated",
-        (event) => {
-          store.getState().handleScheduleRunUpdated(event.payload);
+        (payload) => {
+          store.getState().handleScheduleRunUpdated(payload);
         },
       ),
-    ])
-      .then((fns) => {
-        if (disposed) {
-          for (const unlisten of fns) unlisten();
-        } else {
-          unlisteners.push(...fns);
-        }
-      })
-      .catch(() => {});
+      sub<unknown>("seri:sync-data-pulled", () => {
+        void store.getState().refreshSyncedWorkspaceData();
+      }),
+    ];
+
+    const unsubRemote =
+      runtime === "desktop"
+        ? store.getState().subscribeRemoteStatusEvents((status) => {
+            store.getState().handleRemoteHostStatusChanged(status);
+          })
+        : () => {};
+
+    const unsubSync =
+      runtime === "desktop"
+        ? store.getState().subscribeSyncStatusEvents((status) => {
+            store.getState().handleSyncStatusChanged(status);
+          })
+        : () => {};
 
     return () => {
-      disposed = true;
       for (const unlisten of unlisteners) unlisten();
+      unsubRemote();
+      unsubSync();
     };
   }, [store]);
 
@@ -368,6 +418,7 @@ export function App({ store = useAppStore }: AppProps) {
   useEffect(() => {
     void store.getState().loadRecoveryState();
     void store.getState().loadBackgroundProcesses();
+    void store.getState().loadTerminals();
     void store.getState().loadConnectorsOverview();
     void store.getState().loadSchedules(null);
     void store

@@ -7,19 +7,25 @@ members = [
   "crates/seri-tools",
   "crates/seri-extensions",
   "crates/seri-core",
+  "crates/seri-terminal",
   "crates/seri-voice",
   "crates/seri-connectors",
+  "crates/seri-remote",
+  "crates/seri-sync",
 ]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 authors = ["Seriora Research"]
 
 [workspace.dependencies]
+argon2 = "0.5"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22"
 blake3 = "1"
+chacha20poly1305 = "0.10"
 chrono = "0.4"
 cron = "0.17"
 flate2 = "1.1"
@@ -29,7 +35,11 @@ getrandom = "0.3"
 globset = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
+hkdf = "0.12"
+hmac = "0.12"
 ignore = "0.4"
+iroh = "1"
+qrcode = { version = "0.14", default-features = false }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
 rusqlite = { version = "0.35", features = ["bundled"] }
@@ -52,11 +62,13 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["r
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
-tokio-tungstenite = "0.26"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tokio-util = "0.7"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+vt100 = "0.18"
+vte = "0.15"
 zstd = "0.13"
 
 [package]
@@ -75,6 +87,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "seri-desk"
 path = "src/main.rs"
 
+[[bin]]
+name = "seri-daemon"
+path = "src/bin/seri-daemon.rs"
+
 [build-dependencies]
 tauri-build.workspace = true
 
@@ -83,13 +99,18 @@ base64.workspace = true
 blake3.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+qrcode.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-core = { path = "crates/seri-core" }
 seri-connectors = { path = "crates/seri-connectors" }
 seri-extensions = { path = "crates/seri-extensions" }
 seri-providers = { path = "crates/seri-providers" }
+seri-remote = { path = "crates/seri-remote" }
 seri-storage = { path = "crates/seri-storage" }
+seri-sync = { path = "crates/seri-sync" }
+seri-terminal = { path = "crates/seri-terminal" }
 seri-tools = { path = "crates/seri-tools" }
 seri-voice = { path = "crates/seri-voice" }
 specta.workspace = true
@@ -107,6 +128,9 @@ tokio-util.workspace = true
 url.workspace = true
 uuid.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Power"] }
 
@@ -116,7 +140,7 @@ tempfile.workspace = true
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 strip = true
 panic = "abort"
 opt-level = 3

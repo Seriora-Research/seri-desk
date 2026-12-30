@@ -20,6 +20,8 @@ import type {
   CheckpointRecord,
   CodexOAuthConfig,
   CompiledReflexDraft_Serialize,
+  ComputerPairingInvite,
+  ConfigureSyncResult_Serialize,
   ConnectorAccountView_Serialize,
   ConnectorAuthProgressEvent_Deserialize,
   ConnectorAuthProgressEvent_Serialize,
@@ -36,6 +38,7 @@ import type {
   GenerateSessionTitleInput_Deserialize,
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
+  InitSyncVaultResult,
   InstantiateTreeBlueprintResult_Serialize,
   InterruptResponse_Deserialize,
   KeyValidationResult_Serialize,
@@ -55,6 +58,7 @@ import type {
   MessagePartView_Serialize,
   MessageSearchHit,
   ModelTier,
+  PairedDeviceRecord_Serialize,
   PairingChallengeView_Serialize,
   PendingPairingCandidate_Serialize,
   PermissionMode,
@@ -78,6 +82,9 @@ import type {
   ReflexRecord_Serialize,
   ReflexRunRecord_Serialize,
   ReflexSuggestion,
+  RemoteHostConfig_Serialize,
+  RemoteHostStatus_Serialize,
+  RemotePairingChallenge,
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
@@ -91,6 +98,7 @@ import type {
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
+  ShellProfile_Serialize,
   SkillSummaryView_Serialize,
   StorageGcReport,
   SubagentRoleRoutesView,
@@ -98,10 +106,19 @@ import type {
   SubscriptionStatus_Serialize,
   SwarmDefaultsConfig_Serialize,
   SwarmRunView_Serialize,
+  SyncFolderProbe_Serialize,
+  SyncRunReport,
+  SyncStatusView_Serialize,
+  TerminalCreateInput_Deserialize,
+  TerminalMeta_Serialize,
+  TerminalStreamEvent_Deserialize,
+  TerminalToolConfig_Deserialize,
+  TerminalToolConfig_Serialize,
   TodoItem,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
   TreeBlueprint_Serialize,
+  TrustedPeerRecord_Serialize,
   TurnEvent_Deserialize,
   UpdateCheckResult_Serialize,
   UpdateInstallResult_Serialize,
@@ -281,6 +298,9 @@ export interface PreviewSeed {
   desktopPreferences?: DesktopPreferences_Serialize;
   recoveryTasks?: RecoveryTaskView_Serialize[];
   backgroundProcesses?: BackgroundProcessSummary_Serialize[];
+  terminals?: TerminalMeta_Serialize[];
+  terminalShells?: ShellProfile_Serialize[];
+  terminalConfig?: TerminalToolConfig_Serialize;
   wakeLockActive?: boolean;
   updateCheckResult?: UpdateCheckResult_Serialize;
   webSearchConfig?: WebSearchConfigView_Serialize;
@@ -896,6 +916,71 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   let backgroundProcesses: BackgroundProcessSummary_Serialize[] = seed.backgroundProcesses
     ? seed.backgroundProcesses.map((proc) => ({ ...proc }))
     : [];
+  const previewShells: ShellProfile_Serialize[] = seed.terminalShells
+    ? seed.terminalShells.map((s) => ({ ...s, defaultArgs: [...s.defaultArgs] }))
+    : [
+        {
+          id: "pwsh",
+          label: "PowerShell 7",
+          family: "power-shell",
+          executable: "pwsh.exe",
+          defaultArgs: [],
+          isOsDefault: true,
+          supportsOsc133: true,
+          supportsCleanMode: true,
+          agentEligible: true,
+        },
+        {
+          id: "git-bash",
+          label: "Git Bash",
+          family: "bash",
+          executable: "bash.exe",
+          defaultArgs: ["--login"],
+          isOsDefault: false,
+          supportsOsc133: true,
+          supportsCleanMode: true,
+          agentEligible: true,
+        },
+        {
+          id: "cmd",
+          label: "Command Prompt",
+          family: "cmd",
+          executable: "cmd.exe",
+          defaultArgs: [],
+          isOsDefault: false,
+          supportsOsc133: false,
+          supportsCleanMode: false,
+          agentEligible: false,
+        },
+      ];
+  let previewTerminalConfig: TerminalToolConfig_Serialize = seed.terminalConfig
+    ? {
+        ...seed.terminalConfig,
+        customShell: seed.terminalConfig.customShell
+          ? {
+              ...seed.terminalConfig.customShell,
+              args: [...seed.terminalConfig.customShell.args],
+            }
+          : null,
+      }
+    : {
+        enabled: true,
+        defaultShellId: null,
+        loadUserProfileForAgent: false,
+        allowWslForAgent: false,
+        osContainmentEnabled: true,
+        customShell: null,
+      };
+  const previewTerminals = new Map<string, TerminalMeta_Serialize>();
+  const previewTerminalBuffers = new Map<string, string>();
+  const previewTerminalStreams = new Map<
+    string,
+    { seq: number; onEvent: (ev: TerminalStreamEvent_Deserialize) => void }
+  >();
+  for (const term of seed.terminals ?? []) {
+    previewTerminals.set(term.id, { ...term, size: { ...term.size }, lease: { ...term.lease } });
+    previewTerminalBuffers.set(term.id, term.tailPreview || `${term.shellLabel}> `);
+  }
   const wakeLockActive = seed.wakeLockActive ?? false;
   let webSearchConfig: WebSearchConfigView_Serialize = seed.webSearchConfig
     ? { ...seed.webSearchConfig }
@@ -1659,6 +1744,29 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     (event: ConnectorStatusChangedEvent_Deserialize) => void
   >();
   const connectorAuthListeners = new Set<(event: ConnectorAuthProgressEvent_Deserialize) => void>();
+  const remoteStatusListeners = new Set<(status: RemoteHostStatus_Serialize) => void>();
+  const syncStatusListeners = new Set<(status: SyncStatusView_Serialize) => void>();
+  let previewSyncStatus: SyncStatusView_Serialize = {
+    configured: false,
+    deviceId: "dev-preview-local",
+    deviceName: "This computer",
+    vaultId: null,
+    transportKind: "none",
+    transportLabel: null,
+    lastSyncAtMs: null,
+    lastError: null,
+  };
+  let previewSyncRecoveryCode: string | null = null;
+  let previewP2pPeers: TrustedPeerRecord_Serialize[] = [];
+  let previewRemoteConfig: RemoteHostConfig_Serialize = {
+    enabled: false,
+    bindMode: "lan",
+    port: 47892,
+    hostName: "This computer",
+    publicBaseUrl: null,
+  };
+  const previewPairedDevices: PairedDeviceRecord_Serialize[] = [];
+  let previewActivePairing: RemotePairingChallenge | null = null;
 
   const defaultConnectorToolsCaps = {
     chatChannel: false,
@@ -1846,7 +1954,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             ],
             numberedHints: [
               "Create an Application in Discord Developer Portal -> Bot and enable 'Message Content Intent'.",
-              "Reset & copy the Bot Token, and invite the bot to your server via OAuth2 -> URL Generator (bot scope).",
+              "Reset & copy the Bot Token, then invite the bot to a server (even a private server of your own) via OAuth2 -> URL Generator -> Guild Install -> bot scope (View Channels, Send Messages, Send Messages in Threads, Read Message History).",
               "Paste the Bot Token below (stored in OS Keychain), then use Pair Owner to bind your Discord user ID.",
             ],
             fields: [
@@ -2469,6 +2577,51 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           [],
         ],
         [
+          "calcom",
+          "Cal.com",
+          "Inspect availability, event types, and bookings via Cal.com MCP.",
+          "business",
+          "https://mcp.cal.com/mcp",
+          "https://cal.com/docs",
+          [],
+        ],
+        [
+          "paypal",
+          "PayPal",
+          "Query invoices, transactions, orders, and disputes via PayPal MCP.",
+          "business",
+          "https://mcp.paypal.com/mcp",
+          "https://developer.paypal.com/ai-tools/mcp-server",
+          [],
+        ],
+        [
+          "square",
+          "Square",
+          "Inspect catalog items, orders, payments, and customers via Square MCP.",
+          "business",
+          "https://mcp.squareup.com/mcp",
+          "https://developer.squareup.com/docs/mcp",
+          [],
+        ],
+        [
+          "klaviyo",
+          "Klaviyo",
+          "Analyze email campaigns, flows, segments, and profiles via Klaviyo MCP.",
+          "business",
+          "https://mcp.klaviyo.com/mcp",
+          "https://developers.klaviyo.com/en/docs/klaviyo_mcp_server",
+          [],
+        ],
+        [
+          "mailchimp",
+          "Mailchimp",
+          "Inspect audiences, campaigns, reports, and segments via Mailchimp MCP.",
+          "business",
+          "https://mcp.mailchimp.com/mcp",
+          "https://mailchimp.com/developer/mcp/",
+          [],
+        ],
+        [
           "canva",
           "Canva",
           "Search brand kits, generate presentations, and manage visual designs via Canva MCP.",
@@ -2494,6 +2647,33 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           "https://mcp.webflow.com/mcp",
           "https://developers.webflow.com/mcp",
           ["https://mcp.eu.webflow.com/mcp"],
+        ],
+        [
+          "framer",
+          "Framer",
+          "Inspect Framer projects, pages, styles, and CMS collections via Framer MCP.",
+          "design",
+          "https://mcp.framer.com/mcp",
+          "https://www.framer.com/mcp/",
+          [],
+        ],
+        [
+          "elevenlabs",
+          "ElevenLabs",
+          "Generate speech, sound effects, voices, and manage voice agents via ElevenLabs MCP.",
+          "design",
+          "https://api.elevenlabs.io/v1/mcp",
+          "https://elevenlabs.io/docs/eleven-agents/customization/tools/mcp",
+          [],
+        ],
+        [
+          "mux",
+          "Mux",
+          "Inspect video assets, live streams, playback IDs, and viewer metrics via Mux MCP.",
+          "design",
+          "https://mcp.mux.com",
+          "https://www.mux.com/docs",
+          ["https://mcp.mux.com/mcp"],
         ],
         [
           "neon",
@@ -2553,6 +2733,132 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           ["https://mcp.eu1.honeycomb.io/mcp"],
         ],
         [
+          "railway",
+          "Railway",
+          "Inspect projects, services, deployments, variables, and logs via Railway MCP.",
+          "dev-ops",
+          "https://mcp.railway.com/mcp",
+          "https://docs.railway.com/ai/mcp-server",
+          ["https://mcp.railway.com"],
+        ],
+        [
+          "clerk",
+          "Clerk",
+          "Inspect applications, users, organizations, domains, and logs via Clerk MCP.",
+          "dev-ops",
+          "https://mcp.clerk.com/mcp",
+          "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server",
+          [],
+        ],
+        [
+          "resend",
+          "Resend",
+          "Inspect domains, audiences, emails, and send transactional mail via Resend MCP.",
+          "dev-ops",
+          "https://mcp.resend.com/mcp",
+          "https://resend.com/docs/mcp-server",
+          [],
+        ],
+        [
+          "upstash",
+          "Upstash",
+          "Inspect serverless Redis, QStash queues, and Vector indexes via Upstash MCP.",
+          "dev-ops",
+          "https://mcp.upstash.com/mcp",
+          "https://upstash.com/docs",
+          [],
+        ],
+        [
+          "grafana",
+          "Grafana",
+          "Query Prometheus metrics, Loki logs, dashboards, and alerts via Grafana MCP.",
+          "dev-ops",
+          "https://mcp.grafana.com/mcp",
+          "https://grafana.com/docs/grafana-cloud/",
+          ["https://mcp.grafana.com"],
+        ],
+        [
+          "digitalocean",
+          "DigitalOcean",
+          "Inspect Droplets, App Platform deploys, databases, and domains via DigitalOcean MCP.",
+          "dev-ops",
+          "https://mcp.digitalocean.com/mcp",
+          "https://docs.digitalocean.com/reference/mcp/",
+          [],
+        ],
+        [
+          "prisma",
+          "Prisma",
+          "Inspect Prisma Postgres databases, schemas, and query insights via Prisma MCP.",
+          "dev-ops",
+          "https://mcp.prisma.io/mcp",
+          "https://www.prisma.io/docs/ai/tools/mcp-server",
+          [],
+        ],
+        [
+          "turso",
+          "Turso",
+          "Query edge libSQL/SQLite databases, groups, and schemas via Turso MCP.",
+          "dev-ops",
+          "https://mcp.turso.ai/mcp",
+          "https://docs.turso.tech",
+          [],
+        ],
+        [
+          "planetscale",
+          "PlanetScale",
+          "Inspect Vitess/Postgres databases, branches, deploy requests, and insights via PlanetScale MCP.",
+          "dev-ops",
+          "https://mcp.pscale.dev/mcp/planetscale",
+          "https://planetscale.com/docs/mcp-server",
+          ["https://mcp.pscale.dev"],
+        ],
+        [
+          "convex",
+          "Convex",
+          "Inspect Convex deployments, tables, functions, and live logs via Convex MCP.",
+          "dev-ops",
+          "https://mcp.convex.dev/mcp",
+          "https://docs.convex.dev",
+          [],
+        ],
+        [
+          "mongodb",
+          "MongoDB Atlas",
+          "Inspect Atlas clusters, collections, indexes, and aggregations via MongoDB MCP.",
+          "dev-ops",
+          "https://mcp.mongodb.com/mcp",
+          "https://www.mongodb.com/docs/mcp-server/",
+          [],
+        ],
+        [
+          "sanity",
+          "Sanity",
+          "Query GROQ documents, inspect schemas, and manage content via Sanity MCP.",
+          "dev-ops",
+          "https://mcp.sanity.io",
+          "https://www.sanity.io/docs/ai/mcp-server",
+          ["https://mcp.sanity.io/mcp"],
+        ],
+        [
+          "amplitude",
+          "Amplitude",
+          "Query product analytics charts, funnels, cohorts, and experiments via Amplitude MCP.",
+          "dev-ops",
+          "https://mcp.amplitude.com/mcp",
+          "https://amplitude.com/docs/amplitude-ai/amplitude-mcp",
+          ["https://mcp.eu.amplitude.com/mcp"],
+        ],
+        [
+          "mixpanel",
+          "Mixpanel",
+          "Analyze funnels, retention, segmentation, and product events via Mixpanel MCP.",
+          "dev-ops",
+          "https://mcp.mixpanel.com/mcp",
+          "https://docs.mixpanel.com/docs/mcp",
+          ["https://mcp-eu.mixpanel.com/mcp"],
+        ],
+        [
           "context7",
           "Context7",
           "Fetch up-to-date library documentation and code examples via Context7 MCP.",
@@ -2578,6 +2884,24 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           "https://mcp.exa.ai/mcp",
           "https://docs.exa.ai/reference/exa-mcp",
           [],
+        ],
+        [
+          "huggingface",
+          "Hugging Face",
+          "Search ML models, datasets, research papers, and Spaces via Hugging Face MCP.",
+          "research",
+          "https://huggingface.co/mcp",
+          "https://huggingface.co/docs",
+          [],
+        ],
+        [
+          "tavily",
+          "Tavily",
+          "Run real-time AI web search, page extraction, and site mapping via Tavily MCP.",
+          "research",
+          "https://mcp.tavily.com/mcp",
+          "https://docs.tavily.com/documentation/mcp",
+          ["https://mcp.tavily.com"],
         ],
       ] as const
     ).map(
@@ -2619,6 +2943,38 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         bindingConfigSchema: [],
       }),
     ),
+    {
+      id: "deepwiki",
+      displayName: "DeepWiki",
+      tagline:
+        "Ask architecture questions and read auto-generated wikis for any public GitHub repo.",
+      category: "research",
+      backend: "mcp-remote",
+      iconKey: "deepwiki",
+      docsUrl: "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
+      capabilities: defaultConnectorToolsCaps,
+      authModes: [
+        {
+          id: "public-mcp",
+          label: "1-Click Connect",
+          badge: "No Login",
+          description:
+            "Connect directly to DeepWiki's public MCP server — no account or API key required.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "public-mcp",
+            mcpEndpointUrl: "https://mcp.deepwiki.com/mcp",
+            scopesSummary: [
+              "Read wiki structure and architecture docs for any public GitHub repository",
+              "Ask codebase questions grounded in DeepWiki's indexed documentation",
+            ],
+          },
+        },
+      ],
+      mcpEndpointAliases: ["https://mcp.deepwiki.com/sse"],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
   ];
   const connectorAccounts = new Map<string, ConnectorAccountView_Serialize>();
   const connectorBindings = new Map<string, ConnectorBindingRecord>();
@@ -7649,13 +8005,23 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       });
       const now = Date.now();
       const id = `conn-acc-${connectorSeq++}`;
-      const authKind = input.authModeId === "oauth-pkce" ? "oauth-pkce" : "mcp-oauth";
+      const authKind =
+        input.authModeId === "public-mcp"
+          ? "public-mcp"
+          : input.authModeId === "oauth-pkce"
+            ? "oauth-pkce"
+            : "mcp-oauth";
       const account: ConnectorAccountView_Serialize = {
         id,
         connectorId: input.connectorId,
         label: input.label?.trim() || desc.displayName,
         authKind,
-        maskedHint: authKind === "oauth-pkce" ? "OAuth 2.0 PKCE" : "OAuth 2.1 (CIMD)",
+        maskedHint:
+          authKind === "public-mcp"
+            ? "Public MCP"
+            : authKind === "oauth-pkce"
+              ? "OAuth 2.0 PKCE"
+              : "OAuth 2.1 (CIMD)",
         externalIdentityJson: JSON.stringify({
           displayName: `${desc.displayName} (3 tools)`,
           workspaceName: input.label?.trim() || desc.displayName,
@@ -8363,6 +8729,608 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       connectorAuthListeners.add(listener);
       return () => {
         connectorAuthListeners.delete(listener);
+      };
+    },
+    subscribeAppEvent() {
+      return () => {};
+    },
+    async getRemoteHostStatus(): Promise<RemoteHostStatus_Serialize> {
+      return {
+        config: { ...previewRemoteConfig },
+        running: previewRemoteConfig.enabled,
+        boundAddr: previewRemoteConfig.enabled ? `127.0.0.1:${previewRemoteConfig.port}` : null,
+        connectUrls: previewRemoteConfig.enabled
+          ? [
+              ...(previewRemoteConfig.publicBaseUrl ? [previewRemoteConfig.publicBaseUrl] : []),
+              `http://127.0.0.1:${previewRemoteConfig.port}`,
+            ]
+          : [],
+        activeConnections: 0,
+        onlineDeviceIds: [],
+        pairedDevices: [...previewPairedDevices],
+        pendingPairings: [],
+        activePairing: previewActivePairing,
+        lastError: null,
+      };
+    },
+    async setRemoteHostEnabled(enabled): Promise<RemoteHostStatus_Serialize> {
+      previewRemoteConfig = { ...previewRemoteConfig, enabled };
+      if (!enabled) {
+        previewActivePairing = null;
+      }
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return next;
+    },
+    async updateRemoteHostConfig(input): Promise<RemoteHostStatus_Serialize> {
+      previewRemoteConfig = {
+        ...previewRemoteConfig,
+        enabled: input.enabled ?? previewRemoteConfig.enabled,
+        bindMode: input.bindMode ?? previewRemoteConfig.bindMode,
+        port: input.port ?? previewRemoteConfig.port,
+        hostName: input.hostName?.trim() || previewRemoteConfig.hostName,
+        publicBaseUrl:
+          input.publicBaseUrl !== undefined
+            ? input.publicBaseUrl?.trim() || null
+            : previewRemoteConfig.publicBaseUrl,
+      };
+      if (!previewRemoteConfig.enabled) {
+        previewActivePairing = null;
+      }
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return next;
+    },
+    async startRemotePairing(): Promise<RemotePairingChallenge> {
+      previewRemoteConfig = { ...previewRemoteConfig, enabled: true };
+      const base =
+        previewRemoteConfig.publicBaseUrl || `http://127.0.0.1:${previewRemoteConfig.port}`;
+      previewActivePairing = {
+        pairUrl: `${base}/?pair=preview-token`,
+        confirmationCode: "SER-100",
+        qrSvg:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path fill="currentColor" d="M1 1h3v3H1zM5 1h3v3H5zM1 5h3v3H1zM6 6h2v2H6z"/></svg>',
+        expiresAtMs: Date.now() + 300_000,
+      };
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return previewActivePairing;
+    },
+    async cancelRemotePairing(): Promise<void> {
+      previewActivePairing = null;
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+    },
+    async confirmRemotePairing(_requestId, deviceName): Promise<PairedDeviceRecord_Serialize> {
+      const now = Date.now();
+      const rec: PairedDeviceRecord_Serialize = {
+        id: `preview-dev-${now}`,
+        name: deviceName?.trim() || "iPhone",
+        platform: "iOS",
+        role: "companion",
+        createdAtMs: now,
+        lastSeenMs: now,
+        revokedAtMs: null,
+      };
+      previewPairedDevices.unshift(rec);
+      previewActivePairing = null;
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return rec;
+    },
+    async rejectRemotePairing(): Promise<boolean> {
+      return true;
+    },
+    async renamePairedDevice(deviceId, name): Promise<PairedDeviceRecord_Serialize> {
+      const found = previewPairedDevices.find((d) => d.id === deviceId);
+      if (!found) throw new Error("Paired device not found.");
+      found.name = name.trim() || found.name;
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return { ...found };
+    },
+    async revokePairedDevice(deviceId): Promise<boolean> {
+      const idx = previewPairedDevices.findIndex((d) => d.id === deviceId);
+      if (idx === -1) return false;
+      previewPairedDevices.splice(idx, 1);
+      const next = await this.getRemoteHostStatus();
+      for (const l of remoteStatusListeners) l(next);
+      return true;
+    },
+    subscribeRemoteStatusEvents(listener) {
+      remoteStatusListeners.add(listener);
+      return () => {
+        remoteStatusListeners.delete(listener);
+      };
+    },
+    async getSyncStatus(): Promise<SyncStatusView_Serialize> {
+      return { ...previewSyncStatus };
+    },
+    async initializeSyncVault(deviceName): Promise<InitSyncVaultResult> {
+      const vaultId = `vault-preview-${Date.now()}`;
+      previewSyncRecoveryCode = "SERI-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN";
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId,
+        deviceName: deviceName?.trim() || previewSyncStatus.deviceName,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        vaultId,
+        recoveryCode: previewSyncRecoveryCode,
+        deviceId: previewSyncStatus.deviceId,
+      };
+    },
+    async joinSyncVault(vaultId, recoveryCode, deviceName): Promise<SyncStatusView_Serialize> {
+      previewSyncRecoveryCode = recoveryCode.trim();
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: vaultId.trim(),
+        deviceName: deviceName?.trim() || previewSyncStatus.deviceName,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return { ...previewSyncStatus };
+    },
+    async getSyncRecoveryCode(): Promise<string> {
+      if (!previewSyncRecoveryCode) {
+        throw new Error("Sync vault has not been set up on this computer.");
+      }
+      return previewSyncRecoveryCode;
+    },
+    async bindProjectLocalRoots(projectId, roots): Promise<Project> {
+      const proj = projects.get(projectId);
+      if (!proj) {
+        throw new Error(`Project '${projectId}' not found.`);
+      }
+      const updated: Project = {
+        ...proj,
+        roots: dedupeRoots(roots),
+        updatedAtMs: Date.now(),
+      };
+      projects.set(projectId, updated);
+      return { ...updated, roots: [...updated.roots] };
+    },
+    async claimScheduleOwnership(): Promise<boolean> {
+      return true;
+    },
+    async claimConnectorOwnership(): Promise<boolean> {
+      return true;
+    },
+    async probeSyncFolder(folderPath): Promise<SyncFolderProbe_Serialize> {
+      const clean = folderPath.trim();
+      const parts = clean.split(/[\\/]+/).filter(Boolean);
+      const folderName = parts[parts.length - 1] || clean || "Sync folder";
+      return {
+        path: clean,
+        folderName,
+        existingVaultId: clean.toLowerCase().includes("existing") ? "vault-preview-existing" : null,
+      };
+    },
+    async configureSyncFolder(input): Promise<ConfigureSyncResult_Serialize> {
+      const clean = input.folderPath.trim();
+      const parts = clean.split(/[\\/]+/).filter(Boolean);
+      const label = parts[parts.length - 1] || clean;
+      const isJoining = Boolean(input.recoveryCode?.trim());
+      const now = Date.now();
+      const createdCode =
+        isJoining || previewSyncRecoveryCode
+          ? null
+          : "SERI-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN";
+      if (createdCode) {
+        previewSyncRecoveryCode = createdCode;
+      } else if (input.recoveryCode?.trim()) {
+        previewSyncRecoveryCode = input.recoveryCode.trim();
+      }
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: previewSyncStatus.vaultId ?? `vault-preview-${now}`,
+        deviceName: input.deviceName?.trim() || previewSyncStatus.deviceName,
+        transportKind: "folder",
+        transportLabel: label,
+        lastSyncAtMs: now,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        status: { ...previewSyncStatus },
+        createdRecoveryCode: createdCode,
+        report: {
+          pushedSegment: true,
+          pushedOps: 2,
+          pushedBlobs: 0,
+          pulledSegments: isJoining ? 1 : 0,
+          appliedOps: isJoining ? 2 : 0,
+          pulledBlobs: 0,
+          autoForkedSessions: 0,
+          policyConflictsStaged: 0,
+          syncedAtMs: now,
+        },
+      };
+    },
+    async configureSyncS3(input): Promise<ConfigureSyncResult_Serialize> {
+      const now = Date.now();
+      const createdCode = previewSyncRecoveryCode
+        ? null
+        : "SERI-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN";
+      if (createdCode) previewSyncRecoveryCode = createdCode;
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: previewSyncStatus.vaultId ?? `vault-preview-${now}`,
+        transportKind: "s3",
+        transportLabel: `S3 · ${input.bucket.trim()}`,
+        lastSyncAtMs: now,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        status: { ...previewSyncStatus },
+        createdRecoveryCode: createdCode,
+        report: {
+          pushedSegment: true,
+          pushedOps: 1,
+          pushedBlobs: 0,
+          pulledSegments: 0,
+          appliedOps: 0,
+          pulledBlobs: 0,
+          autoForkedSessions: 0,
+          policyConflictsStaged: 0,
+          syncedAtMs: now,
+        },
+      };
+    },
+    async configureSyncWebdav(input): Promise<ConfigureSyncResult_Serialize> {
+      const now = Date.now();
+      const createdCode = previewSyncRecoveryCode
+        ? null
+        : "SERI-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN";
+      if (createdCode) previewSyncRecoveryCode = createdCode;
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: previewSyncStatus.vaultId ?? `vault-preview-${now}`,
+        transportKind: "web-dav",
+        transportLabel: `WebDAV · ${input.baseUrl.trim()}`,
+        lastSyncAtMs: now,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        status: { ...previewSyncStatus },
+        createdRecoveryCode: createdCode,
+        report: {
+          pushedSegment: true,
+          pushedOps: 1,
+          pushedBlobs: 0,
+          pulledSegments: 0,
+          appliedOps: 0,
+          pulledBlobs: 0,
+          autoForkedSessions: 0,
+          policyConflictsStaged: 0,
+          syncedAtMs: now,
+        },
+      };
+    },
+    async configureSyncGoogleDrive(): Promise<ConfigureSyncResult_Serialize> {
+      const now = Date.now();
+      const createdCode = previewSyncRecoveryCode
+        ? null
+        : "SERI-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN";
+      if (createdCode) previewSyncRecoveryCode = createdCode;
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: previewSyncStatus.vaultId ?? `vault-preview-${now}`,
+        transportKind: "google-drive",
+        transportLabel: "Google Drive",
+        lastSyncAtMs: now,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        status: { ...previewSyncStatus },
+        createdRecoveryCode: createdCode,
+        report: {
+          pushedSegment: true,
+          pushedOps: 1,
+          pushedBlobs: 0,
+          pulledSegments: 0,
+          appliedOps: 0,
+          pulledBlobs: 0,
+          autoForkedSessions: 0,
+          policyConflictsStaged: 0,
+          syncedAtMs: now,
+        },
+      };
+    },
+    async cancelSyncGoogleDriveAuth(): Promise<boolean> {
+      return true;
+    },
+    async disableSync(): Promise<SyncStatusView_Serialize> {
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: false,
+        transportKind: "none",
+        transportLabel: null,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return { ...previewSyncStatus };
+    },
+    async runSyncNow(): Promise<SyncRunReport> {
+      const now = Date.now();
+      previewSyncStatus = { ...previewSyncStatus, lastSyncAtMs: now, lastError: null };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        pushedSegment: false,
+        pushedOps: 0,
+        pushedBlobs: 0,
+        pulledSegments: 0,
+        appliedOps: 0,
+        pulledBlobs: 0,
+        autoForkedSessions: 0,
+        policyConflictsStaged: 0,
+        syncedAtMs: now,
+      };
+    },
+    async startComputerPairing(): Promise<ComputerPairingInvite> {
+      return {
+        code: "seri-peer://v1/preview-pairing-code",
+        qrSvg:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path fill="currentColor" d="M1 1h3v3H1zM5 1h3v3H5zM1 5h3v3H1zM6 6h2v2H6z"/></svg>',
+        nodeId: "preview-node-id",
+        expiresAtMs: Date.now() + 300_000,
+      };
+    },
+    async cancelComputerPairing(): Promise<void> {},
+    async pairWithComputer(inviteCode): Promise<ConfigureSyncResult_Serialize> {
+      if (!inviteCode.trim().startsWith("seri-peer://v1/")) {
+        throw new Error(
+          "Invalid computer pairing code. Copy the full code starting with seri-peer://v1/.",
+        );
+      }
+      const now = Date.now();
+      const peer: TrustedPeerRecord_Serialize = {
+        nodeId: `peer-${now}`,
+        name: "MacBook Pro",
+        directAddrs: [],
+        relayUrl: null,
+        hostUrl: null,
+        addedAtMs: now,
+        lastSeenMs: now,
+      };
+      previewP2pPeers = [...previewP2pPeers, peer];
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: previewSyncStatus.vaultId ?? `vault-preview-${now}`,
+        transportKind: "iroh-peer",
+        transportLabel: `Direct P2P (${previewP2pPeers.length} ${previewP2pPeers.length === 1 ? "computer" : "computers"})`,
+        lastSyncAtMs: now,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        status: { ...previewSyncStatus },
+        createdRecoveryCode: null,
+        report: {
+          pushedSegment: true,
+          pushedOps: 1,
+          pushedBlobs: 0,
+          pulledSegments: 1,
+          appliedOps: 2,
+          pulledBlobs: 0,
+          autoForkedSessions: 0,
+          policyConflictsStaged: 0,
+          syncedAtMs: now,
+        },
+      };
+    },
+    async listTrustedP2pPeers(): Promise<TrustedPeerRecord_Serialize[]> {
+      return [...previewP2pPeers];
+    },
+    async removeTrustedP2pPeer(nodeId): Promise<boolean> {
+      const before = previewP2pPeers.length;
+      previewP2pPeers = previewP2pPeers.filter((p) => p.nodeId !== nodeId);
+      if (previewSyncStatus.transportKind === "iroh-peer") {
+        previewSyncStatus = {
+          ...previewSyncStatus,
+          configured: previewP2pPeers.length > 0,
+          transportKind: previewP2pPeers.length > 0 ? "iroh-peer" : "none",
+          transportLabel:
+            previewP2pPeers.length > 0 ? `Direct P2P (${previewP2pPeers.length} computer)` : null,
+        };
+        for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      }
+      return previewP2pPeers.length !== before;
+    },
+    subscribeSyncStatusEvents(listener) {
+      syncStatusListeners.add(listener);
+      return () => {
+        syncStatusListeners.delete(listener);
+      };
+    },
+    async terminalListShells(): Promise<ShellProfile_Serialize[]> {
+      return previewShells.map((s) => ({ ...s, defaultArgs: [...s.defaultArgs] }));
+    },
+    async terminalList(projectId = null): Promise<TerminalMeta_Serialize[]> {
+      return Array.from(previewTerminals.values())
+        .filter((t) => !projectId || t.projectId === projectId)
+        .map((t) => ({ ...t, size: { ...t.size }, lease: { ...t.lease } }));
+    },
+    async terminalCreate(input: TerminalCreateInput_Deserialize): Promise<TerminalMeta_Serialize> {
+      const id = nextId("term");
+      const profile =
+        previewShells.find(
+          (s) => s.id === (input.shellId ?? previewTerminalConfig.defaultShellId),
+        ) ?? previewShells[0];
+      const project = projects.get(input.projectId);
+      const cwd = input.workingDir ?? project?.roots[0] ?? "/workspace";
+      const now = nextTimestamp();
+      const meta: TerminalMeta_Serialize = {
+        id,
+        projectId: input.projectId,
+        sessionId: input.sessionId ?? null,
+        subagentRunId: null,
+        scope: input.scope ?? (input.sessionId ? "session" : "project"),
+        kind: "shell",
+        label: input.label?.trim() || profile?.label || "Shell",
+        title: profile?.label || "Shell",
+        shellId: profile?.id ?? "pwsh",
+        shellLabel: profile?.label ?? "PowerShell 7",
+        shellFamily: profile?.family ?? "power-shell",
+        initialCwd: cwd,
+        currentCwd: cwd,
+        command: null,
+        workerLabel: null,
+        worktreeBranch: null,
+        size: { cols: input.cols ?? 100, rows: input.rows ?? 32 },
+        lease: { kind: "user-owned", allowAgentObserve: false, leaseEpoch: 1 },
+        activity: { kind: "prompt-ready" },
+        altScreen: false,
+        exitCode: null,
+        startedAtMs: now,
+        finishedAtMs: null,
+        lastActivityAtMs: now,
+        outputBytes: 0,
+        unreadLines: 0,
+        tailPreview: `PS ${cwd}> `,
+      };
+      previewTerminals.set(id, meta);
+      previewTerminalBuffers.set(id, `PS ${cwd}> `);
+      return { ...meta, size: { ...meta.size }, lease: { ...meta.lease } };
+    },
+    async terminalAttach(terminalId, cols, rows, onEvent): Promise<TerminalMeta_Serialize> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) {
+        throw new Error(`Terminal '${terminalId}' not found.`);
+      }
+      existing.size = { cols, rows };
+      const buf = previewTerminalBuffers.get(terminalId) ?? "";
+      previewTerminalStreams.set(terminalId, { seq: 1, onEvent });
+      onEvent({
+        kind: "snapshot",
+        seq: 1,
+        ansi: buf,
+        cols,
+        rows,
+        dropped_bytes: 0,
+      });
+      return { ...existing, size: { ...existing.size }, lease: { ...existing.lease } };
+    },
+    async terminalDetach(terminalId): Promise<void> {
+      previewTerminalStreams.delete(terminalId);
+    },
+    async terminalWriteUser(terminalId, data): Promise<void> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) throw new Error(`Terminal '${terminalId}' not found.`);
+      const prev = previewTerminalBuffers.get(terminalId) ?? "";
+      const next = prev + data;
+      previewTerminalBuffers.set(terminalId, next);
+      existing.outputBytes += data.length;
+      existing.lastActivityAtMs = nextTimestamp();
+      const stream = previewTerminalStreams.get(terminalId);
+      if (stream) {
+        stream.seq += 1;
+        stream.onEvent({
+          kind: "deltaUtf8",
+          seq: stream.seq,
+          data,
+          byte_len: data.length,
+        });
+      }
+    },
+    async terminalResize(terminalId, cols, rows): Promise<void> {
+      const existing = previewTerminals.get(terminalId);
+      if (existing) {
+        existing.size = { cols, rows };
+      }
+    },
+    async terminalAck(): Promise<void> {},
+    async terminalTakeControl(terminalId): Promise<TerminalMeta_Serialize> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) throw new Error(`Terminal '${terminalId}' not found.`);
+      existing.lease = {
+        kind: "user-owned",
+        allowAgentObserve: false,
+        leaseEpoch: existing.lease.leaseEpoch + 1,
+      };
+      return { ...existing, size: { ...existing.size }, lease: { ...existing.lease } };
+    },
+    async terminalHandBack(terminalId, sessionId): Promise<TerminalMeta_Serialize> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) throw new Error(`Terminal '${terminalId}' not found.`);
+      existing.lease = {
+        kind: "shared-observe",
+        ownerSessionId: sessionId,
+        leaseEpoch: existing.lease.leaseEpoch + 1,
+      };
+      return { ...existing, size: { ...existing.size }, lease: { ...existing.lease } };
+    },
+    async terminalSetShare(terminalId, allowAgentObserve): Promise<TerminalMeta_Serialize> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) throw new Error(`Terminal '${terminalId}' not found.`);
+      existing.lease = {
+        kind: "user-owned",
+        allowAgentObserve,
+        leaseEpoch: existing.lease.leaseEpoch + 1,
+      };
+      return { ...existing, size: { ...existing.size }, lease: { ...existing.lease } };
+    },
+    async terminalSignal(terminalId, action): Promise<void> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) return;
+      if (action === "terminate" || action === "kill") {
+        existing.activity = { kind: "stopped" };
+        existing.finishedAtMs = nextTimestamp();
+      }
+    },
+    async terminalClose(terminalId): Promise<void> {
+      const stream = previewTerminalStreams.get(terminalId);
+      stream?.onEvent({ kind: "closed", exit_code: 0 });
+      previewTerminalStreams.delete(terminalId);
+      previewTerminals.delete(terminalId);
+      previewTerminalBuffers.delete(terminalId);
+    },
+    async getTerminalConfig(): Promise<TerminalToolConfig_Serialize> {
+      return {
+        ...previewTerminalConfig,
+        customShell: previewTerminalConfig.customShell
+          ? {
+              ...previewTerminalConfig.customShell,
+              args: [...previewTerminalConfig.customShell.args],
+            }
+          : null,
+      };
+    },
+    async updateTerminalConfig(
+      config: TerminalToolConfig_Deserialize,
+    ): Promise<TerminalToolConfig_Serialize> {
+      previewTerminalConfig = {
+        enabled: config.enabled,
+        defaultShellId: config.defaultShellId ?? null,
+        loadUserProfileForAgent: config.loadUserProfileForAgent,
+        allowWslForAgent: config.allowWslForAgent,
+        osContainmentEnabled: config.osContainmentEnabled,
+        customShell: config.customShell
+          ? {
+              label: config.customShell.label ?? null,
+              executable: config.customShell.executable,
+              args: [...(config.customShell.args ?? [])],
+            }
+          : null,
+      };
+      return {
+        ...previewTerminalConfig,
+        customShell: previewTerminalConfig.customShell
+          ? {
+              ...previewTerminalConfig.customShell,
+              args: [...previewTerminalConfig.customShell.args],
+            }
+          : null,
       };
     },
   };

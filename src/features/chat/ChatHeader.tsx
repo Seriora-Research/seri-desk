@@ -8,6 +8,7 @@ import {
   Columns2,
   Copy,
   Download,
+  FolderPlus,
   GitBranch,
   GitFork,
   Globe,
@@ -77,9 +78,16 @@ export const ChatHeader = memo(function ChatHeader() {
   const navIndex = useAppSelector((s) => s.navIndex);
   const recoveryTasks = useAppSelector((s) => s.recoveryTasks);
   const backgroundProcesses = useAppSelector((s) => s.backgroundProcesses);
+  const terminals = useAppSelector((s) => s.terminals);
+  const terminalSplitOpen = useAppSelector((s) => s.terminalSplitOpen);
   const wakeLockActive = useAppSelector((s) => s.wakeLockActive);
 
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
+  const runtimeMode = useAppSelector((s) => s.runtime);
+  const pickFolders = useAppSelector((s) => s.pickFolders);
+  const bindProjectLocalRoots = useAppSelector((s) => s.bindProjectLocalRoots);
+  const toggleTerminalSplit = useAppSelector((s) => s.toggleTerminalSplit);
+  const openTerminalSplit = useAppSelector((s) => s.openTerminalSplit);
   const selectProject = useAppSelector((s) => s.selectProject);
   const selectSession = useAppSelector((s) => s.selectSession);
   const resumeRecoveryTask = useAppSelector((s) => s.resumeRecoveryTask);
@@ -601,7 +609,7 @@ export const ChatHeader = memo(function ChatHeader() {
           title="Back"
           disabled={!canGoBack}
           onClick={() => void goBackSession()}
-          className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--ds-text-secondary)]"
+          className="ds-focus-ring hidden h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--ds-text-secondary)] sm:inline-flex"
         >
           <ArrowLeft className="h-[15px] w-[15px]" strokeWidth={1.6} />
         </button>
@@ -613,7 +621,7 @@ export const ChatHeader = memo(function ChatHeader() {
           title="Forward"
           disabled={!canGoForward}
           onClick={() => void goForwardSession()}
-          className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--ds-text-secondary)]"
+          className="ds-focus-ring hidden h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--ds-text-secondary)] sm:inline-flex"
         >
           <ArrowRight className="h-[15px] w-[15px]" strokeWidth={1.6} />
         </button>
@@ -631,7 +639,7 @@ export const ChatHeader = memo(function ChatHeader() {
       </div>
 
       {/* Center breadcrumb + draggable window handle */}
-      <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-4">
+      <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-hidden pl-2 sm:pl-4">
         {isIntegrationsView ? (
           <>
             <button
@@ -689,6 +697,27 @@ export const ChatHeader = memo(function ChatHeader() {
             >
               {activeProject?.name ?? "General"}
             </span>
+
+            {activeProject &&
+              activeProject.kind === "workspace" &&
+              activeProject.roots.length === 0 &&
+              runtimeMode !== "remote" && (
+                <button
+                  type="button"
+                  data-testid="header-bind-project-folder-btn"
+                  title="This project is chat-only on this computer. Choose a local folder to enable file tools."
+                  onClick={async () => {
+                    const picked = await pickFolders();
+                    if (picked.length > 0) {
+                      await bindProjectLocalRoots(activeProject.id, picked);
+                    }
+                  }}
+                  className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <FolderPlus className="h-3 w-3" strokeWidth={1.6} />
+                  <span>Choose folder</span>
+                </button>
+              )}
 
             {activeSession && (
               <>
@@ -804,29 +833,29 @@ export const ChatHeader = memo(function ChatHeader() {
       {/* Right cluster: session controls + native window buttons */}
       <div className="flex shrink-0 items-center gap-0.5">
         {activeMainView === "chat" &&
-          (rootIntegrationParent ? (
-            !rootIntegrationParent.title.startsWith("Swarm · ") && (
-              <ConnectedThreadsPopover
-                parentSession={rootIntegrationParent}
-                activeSessionId={activeSessionId}
-                attachedChildren={attachedIntegrationChildren}
-                onSelectSession={selectSession}
-                onAttachIntegration={openAttachIntegrationModal}
-                onSaveBlueprint={openSaveBlueprintModal}
-              />
-            )
-          ) : (
-            <button
-              type="button"
-              data-testid="connected-threads-attach-pill"
-              title="Start a conversation with an integration sub-thread"
-              onClick={() => openAttachIntegrationModal(NEW_CONVERSATION_PARENT_SENTINEL)}
-              className="ds-focus-ring mr-1.5 inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-            >
-              <Plus className="h-3 w-3" strokeWidth={1.8} />
-              <span>Integrations</span>
-            </button>
-          ))}
+          (rootIntegrationParent
+            ? !rootIntegrationParent.title.startsWith("Swarm · ") && (
+                <ConnectedThreadsPopover
+                  parentSession={rootIntegrationParent}
+                  activeSessionId={activeSessionId}
+                  attachedChildren={attachedIntegrationChildren}
+                  onSelectSession={selectSession}
+                  onAttachIntegration={openAttachIntegrationModal}
+                  onSaveBlueprint={openSaveBlueprintModal}
+                />
+              )
+            : runtimeMode !== "remote" && (
+                <button
+                  type="button"
+                  data-testid="connected-threads-attach-pill"
+                  title="Start a conversation with an integration sub-thread"
+                  onClick={() => openAttachIntegrationModal(NEW_CONVERSATION_PARENT_SENTINEL)}
+                  className="ds-focus-ring mr-1.5 hidden cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] sm:inline-flex"
+                >
+                  <Plus className="h-3 w-3" strokeWidth={1.8} />
+                  <span>Integrations</span>
+                </button>
+              ))}
         <BridgesHeaderPill />
         {wakeLockActive &&
           (isStreaming ||
@@ -941,6 +970,17 @@ export const ChatHeader = memo(function ChatHeader() {
                                 {statusLabel}
                               </span>
                               <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  data-testid={`bg-proc-open-terminal-${proc.id}`}
+                                  onClick={() => {
+                                    setBgMenuOpen(false);
+                                    openTerminalSplit(proc.id);
+                                  }}
+                                  className="cursor-pointer rounded-[6px] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                                >
+                                  Open in Terminal
+                                </button>
                                 <button
                                   type="button"
                                   data-testid={`bg-proc-logs-btn-${proc.id}`}
@@ -1124,6 +1164,53 @@ export const ChatHeader = memo(function ChatHeader() {
             )}
           </div>
         )}
+        {activeMainView === "chat" &&
+          (() => {
+            const relevantTerminals = terminals.filter(
+              (t) =>
+                t.projectId === activeProjectId &&
+                (!activeSessionId || t.sessionId === activeSessionId || t.sessionId === null),
+            );
+            const hasAttention = relevantTerminals.some(
+              (t) => t.lease.kind === "paused-for-input" || t.activity.kind === "awaiting-input",
+            );
+            const hasRunning = relevantTerminals.some(
+              (t) => t.activity.kind === "running" || t.activity.kind === "alt-screen-tui",
+            );
+            return (
+              <button
+                type="button"
+                data-testid="header-terminal-toggle-btn"
+                aria-label={terminalSplitOpen ? "Hide terminal" : "Open terminal"}
+                aria-pressed={terminalSplitOpen}
+                title={
+                  terminalSplitOpen
+                    ? "Hide integrated terminal (Ctrl+`)"
+                    : "Open integrated terminal (Ctrl+`)"
+                }
+                onClick={toggleTerminalSplit}
+                className={`ds-focus-ring relative mr-0.5 inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors ${
+                  terminalSplitOpen
+                    ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                }`}
+              >
+                <Terminal className="h-3.5 w-3.5" strokeWidth={1.6} />
+                {(hasAttention || hasRunning) && (
+                  <span
+                    aria-hidden="true"
+                    data-testid="header-terminal-dot"
+                    className={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full ${
+                      hasAttention
+                        ? "bg-[var(--ds-status-orange)]"
+                        : "animate-pulse bg-[var(--ds-status-green-mid)]"
+                    }`}
+                  />
+                )}
+              </button>
+            );
+          })()}
+
         {!isIntegrationsView && activeSession ? (
           <>
             {activeBrowserUrl !== null && (
@@ -1456,41 +1543,45 @@ export const ChatHeader = memo(function ChatHeader() {
           </button>
         )}
 
-        <div className="mx-1 h-3.5 w-px bg-[var(--ds-border-color)]" aria-hidden="true" />
+        {runtimeMode !== "remote" && (
+          <>
+            <div className="mx-1 h-3.5 w-px bg-[var(--ds-border-color)]" aria-hidden="true" />
 
-        <button
-          type="button"
-          data-testid="window-minimize-btn"
-          aria-label="Minimize window"
-          onClick={() => void handleMinimize()}
-          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-        >
-          <Minus className="h-3.5 w-3.5" strokeWidth={1.6} />
-        </button>
+            <button
+              type="button"
+              data-testid="window-minimize-btn"
+              aria-label="Minimize window"
+              onClick={() => void handleMinimize()}
+              className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <Minus className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
 
-        <button
-          type="button"
-          data-testid="window-maximize-btn"
-          aria-label={isMaximized ? "Restore window" : "Maximize window"}
-          onClick={() => void handleToggleMaximize()}
-          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-        >
-          {isMaximized ? (
-            <Copy className="h-3 w-3" strokeWidth={1.6} />
-          ) : (
-            <Square className="h-3 w-3" strokeWidth={1.6} />
-          )}
-        </button>
+            <button
+              type="button"
+              data-testid="window-maximize-btn"
+              aria-label={isMaximized ? "Restore window" : "Maximize window"}
+              onClick={() => void handleToggleMaximize()}
+              className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              {isMaximized ? (
+                <Copy className="h-3 w-3" strokeWidth={1.6} />
+              ) : (
+                <Square className="h-3 w-3" strokeWidth={1.6} />
+              )}
+            </button>
 
-        <button
-          type="button"
-          data-testid="window-close-btn"
-          aria-label="Close window"
-          onClick={() => void handleClose()}
-          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-danger-solid)] hover:text-[var(--ds-on-danger)]"
-        >
-          <X className="h-3.5 w-3.5" strokeWidth={1.6} />
-        </button>
+            <button
+              type="button"
+              data-testid="window-close-btn"
+              aria-label="Close window"
+              onClick={() => void handleClose()}
+              className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-danger-solid)] hover:text-[var(--ds-on-danger)]"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
+          </>
+        )}
       </div>
 
       <Modal

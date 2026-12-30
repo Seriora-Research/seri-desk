@@ -11,6 +11,7 @@ use crate::error::StorageError;
 
 mod checkpoints;
 mod connectors;
+mod devices;
 mod extensions;
 mod mailbox;
 mod migrations;
@@ -21,6 +22,7 @@ mod recovery;
 mod reflexes;
 mod schedules;
 mod swarm;
+mod sync;
 mod trajectories;
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ import {
   Search,
   Shield,
   SlidersHorizontal,
+  Smartphone,
   Wrench,
   X,
 } from "lucide-react";
@@ -19,6 +20,9 @@ import { type SettingsSection, useAppSelector } from "../../stores/appStore";
 
 const AutomationsSettings = lazy(() =>
   import("./AutomationsSettings").then((m) => ({ default: m.AutomationsSettings })),
+);
+const DevicesSettings = lazy(() =>
+  import("./DevicesSettings").then((m) => ({ default: m.DevicesSettings })),
 );
 const DiagnosticsSettings = lazy(() =>
   import("./DiagnosticsSettings").then((m) => ({ default: m.DiagnosticsSettings })),
@@ -82,6 +86,25 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
           "upgrade",
           "version",
           "release",
+        ],
+      },
+      {
+        id: "devices",
+        label: "Devices",
+        subtitle: "Connect your phone or another device to this computer.",
+        icon: Smartphone,
+        keywords: [
+          "phone",
+          "mobile",
+          "pwa",
+          "remote",
+          "qr",
+          "pair",
+          "link",
+          "companion",
+          "tailscale",
+          "devices",
+          "sync",
         ],
       },
       {
@@ -200,7 +223,8 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
       {
         id: "extensions",
         label: "Tools",
-        subtitle: "Code Intelligence (LSP), Browser, Search & Routing, Voice & Hooks Trust.",
+        subtitle:
+          "Code Intelligence (LSP), Browser, Terminal, Search & Routing, Voice & Hooks Trust.",
         icon: Wrench,
         keywords: [
           "tools",
@@ -221,6 +245,15 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
           "brave",
           "headless",
           "localhost",
+          "terminal",
+          "shell",
+          "pty",
+          "conpty",
+          "powershell",
+          "bash",
+          "zsh",
+          "wsl",
+          "sandbox",
           "web",
           "web search",
           "tavily",
@@ -270,6 +303,8 @@ function renderSettingsSection(activeSection: SettingsSection) {
   switch (activeSection) {
     case "general":
       return <GeneralSettings />;
+    case "devices":
+      return <DevicesSettings />;
     case "projects":
       return <ProjectsSettings />;
     case "models":
@@ -309,8 +344,10 @@ function useIsCompactViewport(): boolean {
 
 export function SettingsModal() {
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
+  const runtime = useAppSelector((s) => s.runtime);
   const activeSection = useAppSelector((s) => s.activeSettingsSection);
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
+  const pendingDeviceCount = useAppSelector((s) => s.remoteHostStatus?.pendingPairings.length ?? 0);
   const updateCheckResult = useAppSelector((s) => s.updateCheckResult);
   const updateInstalledVersion = useAppSelector((s) => s.updateInstalledVersion);
   const hasUpdateAvailable =
@@ -351,17 +388,26 @@ export function SettingsModal() {
   const normalizedQuery = query.trim().toLowerCase();
 
   const filteredCategories = useMemo(() => {
-    if (!normalizedQuery) return SETTINGS_CATEGORIES;
-    return SETTINGS_CATEGORIES.map((category) => ({
-      ...category,
-      sections: category.sections.filter((section) => {
-        const haystack = [category.label, section.label, section.subtitle, ...section.keywords]
-          .join(" ")
-          .toLowerCase();
-        return haystack.includes(normalizedQuery);
-      }),
-    })).filter((category) => category.sections.length > 0);
-  }, [normalizedQuery]);
+    const base =
+      runtime === "remote"
+        ? SETTINGS_CATEGORIES.map((category) => ({
+            ...category,
+            sections: category.sections.filter((s) => s.id !== "devices"),
+          }))
+        : SETTINGS_CATEGORIES;
+    if (!normalizedQuery) return base;
+    return base
+      .map((category) => ({
+        ...category,
+        sections: category.sections.filter((section) => {
+          const haystack = [category.label, section.label, section.subtitle, ...section.keywords]
+            .join(" ")
+            .toLowerCase();
+          return haystack.includes(normalizedQuery);
+        }),
+      }))
+      .filter((category) => category.sections.length > 0);
+  }, [normalizedQuery, runtime]);
 
   const firstFilteredSection = filteredCategories[0]?.sections[0] ?? null;
 
@@ -472,6 +518,14 @@ export function SettingsModal() {
                           strokeWidth={1.6}
                         />
                         <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        {item.id === "devices" && pendingDeviceCount > 0 && (
+                          <span
+                            data-testid="settings-nav-devices-pending-badge"
+                            className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ds-accent)]"
+                          >
+                            {pendingDeviceCount}
+                          </span>
+                        )}
                         {item.id === "review" && pendingReviewCount > 0 && (
                           <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ds-accent)]">
                             {pendingReviewCount}

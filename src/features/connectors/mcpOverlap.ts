@@ -75,12 +75,16 @@ function mcpUrlsOverlap(candidate: ParsedMcpUrl, managed: ParsedMcpUrl): boolean
 function extractDescriptorMcpEndpoints(descriptor: ConnectorDescriptor_Serialize): ParsedMcpUrl[] {
   const endpoints: ParsedMcpUrl[] = [];
   for (const mode of descriptor.authModes) {
-    if (mode.flow.kind !== "mcp-oauth") continue;
-    const primary = parseMcpUrl(mode.flow.mcpEndpointUrl);
-    if (primary) endpoints.push(primary);
-    if (mode.flow.readonlyEndpointUrl) {
-      const readonly = parseMcpUrl(mode.flow.readonlyEndpointUrl);
-      if (readonly) endpoints.push(readonly);
+    if (mode.flow.kind === "mcp-oauth") {
+      const primary = parseMcpUrl(mode.flow.mcpEndpointUrl);
+      if (primary) endpoints.push(primary);
+      if (mode.flow.readonlyEndpointUrl) {
+        const readonly = parseMcpUrl(mode.flow.readonlyEndpointUrl);
+        if (readonly) endpoints.push(readonly);
+      }
+    } else if (mode.flow.kind === "public-mcp") {
+      const primary = parseMcpUrl(mode.flow.mcpEndpointUrl);
+      if (primary) endpoints.push(primary);
     }
   }
   for (const alias of descriptor.mcpEndpointAliases ?? []) {

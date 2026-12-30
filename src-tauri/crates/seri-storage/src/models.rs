@@ -2554,3 +2554,195 @@ pub struct UpsertConnectorSessionLinkInput {
     pub last_inbound_msg_id: Option<String>,
     pub last_outbound_msg_id: Option<String>,
 }
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum PairedDeviceRole {
+    #[default]
+    Companion,
+    Desktop,
+    Host,
+}
+
+impl PairedDeviceRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Companion => "companion",
+            Self::Desktop => "desktop",
+            Self::Host => "host",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "companion" => Some(Self::Companion),
+            "desktop" => Some(Self::Desktop),
+            "host" => Some(Self::Host),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedDeviceRecord {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub role: PairedDeviceRole,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Option<Number>)]
+    pub last_seen_ms: Option<i64>,
+    #[specta(type = Option<Number>)]
+    pub revoked_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPairedDeviceInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub platform: String,
+    pub role: PairedDeviceRole,
+    pub token_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDeviceStateRecord {
+    pub device_id: String,
+    pub device_name: String,
+    pub vault_id: Option<String>,
+    pub protocol_version: u32,
+    #[specta(type = Number)]
+    pub hlc_last_ms: i64,
+    pub hlc_last_counter: u32,
+    #[specta(type = Number)]
+    pub last_pushed_seq: i64,
+    #[specta(type = Option<Number>)]
+    pub last_sync_at_ms: Option<i64>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceProjectRootsRecord {
+    pub project_id: String,
+    pub device_id: String,
+    pub roots: Vec<String>,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortableMessageRecord {
+    pub msg_uuid: String,
+    pub parent_msg_uuid: Option<String>,
+    pub origin_device_id: String,
+    pub hlc: String,
+    pub session_id: String,
+    pub seq: u32,
+    pub role: String,
+    pub json: String,
+    pub search_text: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncOutboxRecord {
+    pub local_seq: i64,
+    pub op_id: String,
+    pub hlc: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub op_kind: String,
+    pub payload_json: String,
+    pub segment_id: Option<String>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncAppliedSegmentRecord {
+    pub origin_device_id: String,
+    pub segment_seq: i64,
+    pub blake3_hash: String,
+    pub applied_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTombstoneRecord {
+    pub entity_type: String,
+    pub entity_id: String,
+    pub deleted_hlc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedProjectPayload {
+    pub id: String,
+    pub name: String,
+    pub kind: ProjectKind,
+    pub archived: bool,
+    pub pinned: bool,
+    pub default_route: Option<ProjectDefaultRoute>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedSessionPayload {
+    pub id: String,
+    pub project_id: String,
+    pub parent_session_id: Option<String>,
+    pub fork_from_seq: Option<u32>,
+    pub title: String,
+    pub agent_name: Option<String>,
+    pub system_prompt_override: Option<String>,
+    pub model_provider: Option<String>,
+    pub model_id: Option<String>,
+    pub credential_kind: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub compact_window_start: u32,
+    pub compact_recap_json: Option<String>,
+    pub archivist_cursor: u32,
+    pub pinned: bool,
+    pub archived: bool,
+    pub marked_unread: bool,
+    pub sort_order: Option<i64>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedReviewProposalPayload {
+    pub id: String,
+    pub kind: ReviewProposalKind,
+    pub scope: String,
+    pub project_id: Option<String>,
+    pub logical_target: String,
+    pub title: String,
+    pub proposed_content: String,
+    pub status: ReviewProposalStatus,
+    pub created_at_ms: i64,
+    pub resolved_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncMessageApplyOutcome {
+    Appended(usize),
+    NoOp,
+    Diverged {
+        common_prefix_len: usize,
+        local_tip_hlc: String,
+        remote_first_hlc: String,
+    },
+}

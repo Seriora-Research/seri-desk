@@ -81,7 +81,9 @@ impl McpBackedConnector {
         };
 
         let mut headers = BTreeMap::new();
-        let oauth = if ctx.account.auth_kind == "mcp-oauth" {
+        let oauth = if ctx.account.auth_kind == "public-mcp" {
+            None
+        } else if ctx.account.auth_kind == "mcp-oauth" {
             let mut oauth_cfg = cfg.oauth.unwrap_or(McpOAuthConfig {
                 authorize_url: String::new(),
                 token_url: String::new(),
@@ -172,6 +174,7 @@ pub fn infer_tool_read_only(
         "dns_records",
         "workers_diagram",
         "search",
+        "ask_question",
         "status",
         "info",
         "ping",
@@ -197,6 +200,7 @@ pub fn infer_tool_read_only(
         "count_",
         "aggregate_",
         "check_",
+        "ask_",
     ];
     prefixes.iter().any(|p| lower.starts_with(p))
 }
@@ -213,7 +217,9 @@ impl Connector for McpBackedConnector {
     ) -> BoxFuture<'a, Result<VerifiedIdentity, ConnectorError>> {
         Box::pin(async move {
             let tools = self.list_tools(ctx, cancel).await?;
-            let masked_hint = if ctx.account.auth_kind == "mcp-oauth" {
+            let masked_hint = if ctx.account.auth_kind == "public-mcp" {
+                Some("Public MCP".to_string())
+            } else if ctx.account.auth_kind == "mcp-oauth" {
                 Some("OAuth 2.1".to_string())
             } else {
                 let key = SecretKey::connector_credential(&ctx.account.secret_id)?;

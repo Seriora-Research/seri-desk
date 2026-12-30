@@ -24,10 +24,11 @@ use seri_storage::models::{
     UpdateProjectInput, UpdateScheduleInput, UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::SecretKey;
+use seri_terminal::{ShellProfile, TerminalMeta, TerminalSize, TerminalStreamEvent};
 use seri_tools::{
     BackgroundProcessLogsView, BackgroundProcessSummary, BrowserConfig, BrowserRuntimeStatus,
-    LspConfig, LspStatusOverview, PermissionMode, PermissionPolicy, WorktreeApplyOutcome,
-    WorktreeStatusView,
+    LspConfig, LspStatusOverview, PermissionMode, PermissionPolicy, TerminalToolConfig,
+    WorktreeApplyOutcome, WorktreeStatusView,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -198,10 +199,16 @@ pub async fn create_project(
     input: CreateProjectInput,
 ) -> Result<Project, String> {
     run_blocking(&state, move |state| {
-        state
+        let project = state
             .db
             .create_project(input)
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+        if let Ok(Some(dev_id)) = state.db.get_sync_device_id() {
+            let _ = state
+                .db
+                .set_device_project_roots(&project.id, &dev_id, &project.roots);
+        }
+        Ok(project)
     })
     .await
 }
@@ -214,10 +221,19 @@ pub async fn update_project(
     input: UpdateProjectInput,
 ) -> Result<Project, String> {
     run_blocking(&state, move |state| {
-        state
+        let roots_changed = input.roots.is_some();
+        let project = state
             .db
             .update_project(&id, input)
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+        if roots_changed {
+            if let Ok(Some(dev_id)) = state.db.get_sync_device_id() {
+                let _ = state
+                    .db
+                    .set_device_project_roots(&project.id, &dev_id, &project.roots);
+            }
+        }
+        Ok(project)
     })
     .await
 }
@@ -225,6 +241,7 @@ pub async fn update_project(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_project(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.terminals.close_for_project(&id).await;
     let deleted_sessions = run_blocking(&state, move |state| {
         if let Ok(project_sessions) = state.db.list_sessions(&id) {
             for session in project_sessions {
@@ -402,6 +419,7 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
     state.set_compaction_hold(&id, None);
     state.stop_browser_screencast_task(&id).await;
     state.browser.close_session(&id).await;
+    state.terminals.close_for_session(&id).await;
     run_blocking(&state, move |state| {
         cleanup_session_worktree_best_effort(&state, &id);
         delete_session_permission_mode(&state.db, &id);
@@ -1206,6 +1224,12 @@ pub async fn restore_checkpoint(
     session_id: String,
     checkpoint_id: String,
 ) -> Result<RestoreOutcome, String> {
+    if state.terminals.has_running_agent_command(&session_id) {
+        return Err(
+            "Cannot restore checkpoint while an agent terminal command is running in this session; stop or cancel it first."
+                .to_string(),
+        );
+    }
     let db = state.db.clone();
     let checkpoints = std::sync::Arc::clone(&state.checkpoints);
     let eol_cache = std::sync::Arc::clone(&state.eol_cache);
@@ -1230,6 +1254,12 @@ pub async fn undo_last_checkpoint(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<RestoreOutcome, String> {
+    if state.terminals.has_running_agent_command(&session_id) {
+        return Err(
+            "Cannot undo checkpoint while an agent terminal command is running in this session; stop or cancel it first."
+                .to_string(),
+        );
+    }
     let db = state.db.clone();
     let checkpoints = std::sync::Arc::clone(&state.checkpoints);
     let eol_cache = std::sync::Arc::clone(&state.eol_cache);
@@ -1249,6 +1279,12 @@ pub async fn undo_to_message(
     message_seq: u32,
 ) -> Result<UndoToMessageOutcome, String> {
     let trimmed = session_id.trim().to_string();
+    if state.terminals.has_running_agent_command(&trimmed) {
+        return Err(
+            "Cannot undo while an agent terminal command is running in this session; stop or cancel it first."
+                .to_string(),
+        );
+    }
     let Some(_guard) = state
         .turns
         .acquire(&trimmed, CancellationToken::new())
@@ -2270,7 +2306,9 @@ pub async fn dismiss_recovery_task(
 pub fn list_background_processes(
     state: State<'_, AppState>,
 ) -> Result<Vec<BackgroundProcessSummary>, String> {
-    Ok(state.bg_processes.list())
+    Ok(crate::terminal::list_projected_bg_processes(
+        &state.terminals,
+    ))
 }
 
 #[tauri::command]
@@ -2280,36 +2318,209 @@ pub fn get_background_process_logs(
     process_id: String,
     tail_lines: Option<u32>,
 ) -> Result<BackgroundProcessLogsView, String> {
+    crate::terminal::get_projected_bg_logs(&state.terminals, &process_id, tail_lines)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_background_process(
+    state: State<'_, AppState>,
+    process_id: String,
+) -> Result<Vec<BackgroundProcessSummary>, String> {
     state
-        .bg_processes
-        .get_logs(&process_id, tail_lines.map(|n| n as usize))
+        .terminals
+        .close_terminal(&process_id)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(crate::terminal::list_projected_bg_processes(
+        &state.terminals,
+    ))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_background_process(
+    state: State<'_, AppState>,
+    process_id: String,
+) -> Result<Vec<BackgroundProcessSummary>, String> {
+    let _ = state.terminals.close_terminal(&process_id).await;
+    Ok(crate::terminal::list_projected_bg_processes(
+        &state.terminals,
+    ))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn terminal_list_shells(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<Vec<ShellProfile>, String> {
+    let do_refresh = refresh.unwrap_or(false);
+    run_blocking(&state, move |state| {
+        Ok(crate::terminal::list_shells_impl(&state, do_refresh))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_list(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<TerminalMeta>, String> {
+    Ok(state.terminals.list(project_id.as_deref()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn terminal_create(
+    state: State<'_, AppState>,
+    input: crate::terminal::TerminalCreateInput,
+) -> Result<TerminalMeta, String> {
+    run_blocking(&state, move |state| {
+        crate::terminal::create_user_terminal_impl(&state, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_attach(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<TerminalStreamEvent>,
+) -> Result<TerminalMeta, String> {
+    crate::terminal::attach_terminal_impl(&state, &terminal_id, cols, rows, on_event)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_detach(state: State<'_, AppState>, terminal_id: String) -> Result<(), String> {
+    state
+        .terminals
+        .detach_stream(&terminal_id)
         .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn stop_background_process(
+pub fn terminal_write_user(
     state: State<'_, AppState>,
-    process_id: String,
-) -> Result<Vec<BackgroundProcessSummary>, String> {
+    terminal_id: String,
+    data: String,
+    expected_epoch: Option<u32>,
+) -> Result<(), String> {
     state
-        .bg_processes
-        .stop(&process_id)
-        .map_err(|err| err.to_string())?;
-    Ok(state.bg_processes.list())
+        .terminals
+        .dispatch_user_input(&terminal_id, expected_epoch.map(u64::from), data.as_bytes())
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn dismiss_background_process(
+pub fn terminal_resize(
     state: State<'_, AppState>,
-    process_id: String,
-) -> Result<Vec<BackgroundProcessSummary>, String> {
+    terminal_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
     state
-        .bg_processes
-        .dismiss(&process_id)
-        .map_err(|err| err.to_string())?;
-    Ok(state.bg_processes.list())
+        .terminals
+        .resize(&terminal_id, TerminalSize { cols, rows })
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_ack(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    seq: u32,
+    acked_bytes: u32,
+) -> Result<(), String> {
+    state
+        .terminals
+        .ack_stream(&terminal_id, u64::from(seq), acked_bytes)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_take_control(
+    state: State<'_, AppState>,
+    terminal_id: String,
+) -> Result<TerminalMeta, String> {
+    state
+        .terminals
+        .take_control(&terminal_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_hand_back(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    session_id: String,
+) -> Result<TerminalMeta, String> {
+    state
+        .terminals
+        .hand_back_to_agent(&terminal_id, &session_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_set_share(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    allow_agent_observe: bool,
+) -> Result<TerminalMeta, String> {
+    state
+        .terminals
+        .set_user_share_with_agent(&terminal_id, allow_agent_observe)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_signal(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    action: String,
+) -> Result<(), String> {
+    let sig = crate::terminal::parse_terminal_signal(&action)?;
+    state
+        .terminals
+        .send_signal(&terminal_id, sig)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn terminal_close(state: State<'_, AppState>, terminal_id: String) -> Result<(), String> {
+    state
+        .terminals
+        .close_terminal(&terminal_id)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_terminal_config(state: State<'_, AppState>) -> Result<TerminalToolConfig, String> {
+    Ok(crate::terminal::load_terminal_config(&state.db))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_terminal_config(
+    state: State<'_, AppState>,
+    config: TerminalToolConfig,
+) -> Result<TerminalToolConfig, String> {
+    crate::terminal::save_terminal_config(&state.db, &config)
 }
 
 #[tauri::command]
@@ -3495,6 +3706,295 @@ pub async fn delete_tree_blueprint(
         crate::connectors::delete_tree_blueprint_impl(&state, &blueprint_id)
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_remote_host_status(
+    state: State<'_, AppState>,
+) -> Result<seri_remote::RemoteHostStatus, String> {
+    run_blocking(&state, |state| {
+        Ok(crate::remote::get_remote_host_status_impl(&state))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_remote_host_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<seri_remote::RemoteHostStatus, String> {
+    crate::remote::set_remote_host_enabled_impl(&state, enabled).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_remote_host_config(
+    state: State<'_, AppState>,
+    input: seri_remote::UpdateRemoteConfigInput,
+) -> Result<seri_remote::RemoteHostStatus, String> {
+    crate::remote::update_remote_host_config_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_remote_pairing(
+    state: State<'_, AppState>,
+) -> Result<seri_remote::RemotePairingChallenge, String> {
+    crate::remote::start_remote_pairing_impl(&state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_remote_pairing(state: State<'_, AppState>) -> Result<(), String> {
+    crate::remote::cancel_remote_pairing_impl(&state);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn confirm_remote_pairing(
+    state: State<'_, AppState>,
+    request_id: String,
+    device_name: Option<String>,
+) -> Result<seri_storage::models::PairedDeviceRecord, String> {
+    run_blocking(&state, move |state| {
+        crate::remote::confirm_remote_pairing_impl(&state, &request_id, device_name.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reject_remote_pairing(
+    state: State<'_, AppState>,
+    request_id: String,
+) -> Result<bool, String> {
+    Ok(crate::remote::reject_remote_pairing_impl(
+        &state,
+        &request_id,
+    ))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_paired_device(
+    state: State<'_, AppState>,
+    device_id: String,
+    name: String,
+) -> Result<seri_storage::models::PairedDeviceRecord, String> {
+    run_blocking(&state, move |state| {
+        crate::remote::rename_paired_device_impl(&state, &device_id, &name)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn revoke_paired_device(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<bool, String> {
+    run_blocking(&state, move |state| {
+        crate::remote::revoke_paired_device_impl(&state, &device_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_sync_status(
+    state: State<'_, AppState>,
+) -> Result<seri_sync::SyncStatusView, String> {
+    run_blocking(&state, |state| crate::sync::get_sync_status_impl(&state)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn initialize_sync_vault(
+    state: State<'_, AppState>,
+    device_name: Option<String>,
+) -> Result<seri_sync::InitSyncVaultResult, String> {
+    run_blocking(&state, move |state| {
+        crate::sync::initialize_sync_vault_impl(&state, device_name.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn join_sync_vault(
+    state: State<'_, AppState>,
+    vault_id: String,
+    recovery_code: String,
+    device_name: Option<String>,
+) -> Result<seri_sync::SyncStatusView, String> {
+    run_blocking(&state, move |state| {
+        crate::sync::join_sync_vault_impl(&state, &vault_id, &recovery_code, device_name.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_sync_recovery_code(state: State<'_, AppState>) -> Result<String, String> {
+    run_blocking(&state, |state| {
+        crate::sync::get_sync_recovery_code_impl(&state)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bind_project_local_roots(
+    state: State<'_, AppState>,
+    project_id: String,
+    roots: Vec<String>,
+) -> Result<Project, String> {
+    run_blocking(&state, move |state| {
+        crate::sync::bind_project_local_roots_impl(&state, &project_id, roots)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn claim_schedule_ownership(
+    state: State<'_, AppState>,
+    schedule_id: String,
+) -> Result<bool, String> {
+    run_blocking(&state, move |state| {
+        crate::sync::claim_schedule_ownership_impl(&state, &schedule_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn claim_connector_ownership(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<bool, String> {
+    let claimed = run_blocking(&state, move |state| {
+        crate::sync::claim_connector_ownership_impl(&state, &account_id)
+    })
+    .await?;
+    if claimed {
+        state.reconcile_connectors().await;
+    }
+    Ok(claimed)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn probe_sync_folder(folder_path: String) -> Result<seri_sync::SyncFolderProbe, String> {
+    tokio::task::spawn_blocking(move || crate::sync::probe_sync_folder_impl(&folder_path))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_sync_folder(
+    state: State<'_, AppState>,
+    input: crate::sync::ConfigureSyncFolderInput,
+) -> Result<crate::sync::ConfigureSyncResult, String> {
+    crate::sync::configure_sync_folder_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_sync_s3(
+    state: State<'_, AppState>,
+    input: crate::sync::ConfigureSyncS3Input,
+) -> Result<crate::sync::ConfigureSyncResult, String> {
+    crate::sync::configure_sync_s3_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_sync_webdav(
+    state: State<'_, AppState>,
+    input: crate::sync::ConfigureSyncWebDavInput,
+) -> Result<crate::sync::ConfigureSyncResult, String> {
+    crate::sync::configure_sync_webdav_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_sync_google_drive(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: crate::sync::ConfigureSyncGoogleDriveInput,
+) -> Result<crate::sync::ConfigureSyncResult, String> {
+    let app_handle = app.clone();
+    crate::sync::configure_sync_google_drive_impl(&state, input, move |url| {
+        try_open_browser_url(&app_handle, url);
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_sync_google_drive_auth(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.sync_runtime.cancel_oauth())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn disable_sync(state: State<'_, AppState>) -> Result<seri_sync::SyncStatusView, String> {
+    run_blocking(&state, |state| crate::sync::disable_sync_impl(&state)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_sync_now(state: State<'_, AppState>) -> Result<seri_sync::SyncRunReport, String> {
+    crate::sync::run_sync_now_impl(&state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_computer_pairing(
+    state: State<'_, AppState>,
+) -> Result<seri_sync::ComputerPairingInvite, String> {
+    crate::sync::start_computer_pairing_impl(&state, true).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_computer_pairing(state: State<'_, AppState>) -> Result<(), String> {
+    crate::sync::cancel_computer_pairing_impl(&state).await;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pair_with_computer(
+    state: State<'_, AppState>,
+    invite_code: String,
+) -> Result<crate::sync::ConfigureSyncResult, String> {
+    crate::sync::pair_with_computer_impl(&state, &invite_code, true).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_trusted_p2p_peers(
+    state: State<'_, AppState>,
+) -> Result<Vec<seri_sync::TrustedPeerRecord>, String> {
+    run_blocking(&state, |state| {
+        Ok(crate::sync::list_trusted_p2p_peers_impl(&state))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_trusted_p2p_peer(
+    state: State<'_, AppState>,
+    node_id: String,
+) -> Result<bool, String> {
+    crate::sync::remove_trusted_p2p_peer_impl(&state, &node_id).await
 }
 
 fn now_ms() -> i64 {

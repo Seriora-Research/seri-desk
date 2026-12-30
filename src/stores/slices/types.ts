@@ -31,6 +31,12 @@ import type {
   CodexOAuthConfig,
   CompactionOutcomeView,
   CompiledReflexDraft_Serialize,
+  ComputerPairingInvite,
+  ConfigureSyncFolderInput_Deserialize,
+  ConfigureSyncGoogleDriveInput_Deserialize,
+  ConfigureSyncResult_Serialize,
+  ConfigureSyncS3Input_Deserialize,
+  ConfigureSyncWebDavInput_Deserialize,
   ConnectConnectorSecretInput_Deserialize,
   ConnectorAccountView_Serialize,
   ConnectorAuthProgressEvent_Deserialize,
@@ -75,6 +81,7 @@ import type {
   MessageSearchHit,
   ModelTier,
   ModeProgressEvent_Deserialize,
+  PairedDeviceRecord_Serialize,
   PairingChallengeView_Serialize,
   PendingPairingCandidate_Serialize,
   PermissionMode,
@@ -101,6 +108,8 @@ import type {
   ReflexRunEvent_Deserialize,
   ReflexRunRecord_Serialize,
   ReflexSuggestion,
+  RemoteHostStatus_Serialize,
+  RemotePairingChallenge,
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
@@ -123,6 +132,7 @@ import type {
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
+  ShellProfile_Serialize,
   SkillSummaryView_Serialize,
   SpeedMode,
   StartConnectorOAuthInput_Deserialize,
@@ -133,10 +143,19 @@ import type {
   SwarmDefaultsConfig_Deserialize,
   SwarmDefaultsConfig_Serialize,
   SwarmRunView_Serialize,
+  SyncFolderProbe_Serialize,
+  SyncRunReport,
+  SyncStatusView_Serialize,
+  TerminalMeta_Serialize,
+  TerminalScope,
+  TerminalStreamEvent_Deserialize,
+  TerminalToolConfig_Deserialize,
+  TerminalToolConfig_Serialize,
   TodoItem,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
   TreeBlueprint_Serialize,
+  TrustedPeerRecord_Serialize,
   TurnEvent_Deserialize,
   UndoToMessageOutcome_Serialize,
   UpdateCheckResult_Serialize,
@@ -146,6 +165,7 @@ import type {
   UpdateLocalEndpointInput_Deserialize,
   UpdateProgressEvent,
   UpdateProjectInput_Deserialize,
+  UpdateRemoteConfigInput_Deserialize,
   UpdateScheduleInput_Deserialize,
   UpdateSessionAgentConfigRequest_Deserialize,
   UpdateSessionMetadataInput_Deserialize,
@@ -203,6 +223,7 @@ export interface OpenIntegrationsOptions {
 
 export type SettingsSection =
   | "general"
+  | "devices"
   | "projects"
   | "models"
   | "permissions"
@@ -217,8 +238,20 @@ export type SettingsSubTab =
   | "hooks"
   | "lsp"
   | "browser"
+  | "terminal"
   | "search-routing"
   | "voice";
+
+export interface CreateUserTerminalOptions {
+  projectId?: string;
+  sessionId?: string | null;
+  scope?: TerminalScope;
+  label?: string | null;
+  workingDir?: string | null;
+  shellId?: string | null;
+  cols?: number;
+  rows?: number;
+}
 
 export type SearchModalCategory = "all" | "conversations" | "projects" | "commands" | "settings";
 
@@ -373,6 +406,14 @@ export interface AppState {
   activeBrowserUrlBySession: Record<string, string>;
   browserSplitOpen: boolean;
   browserSplitDismissedBySession: Record<string, boolean>;
+  terminals: TerminalMeta_Serialize[];
+  terminalShells: ShellProfile_Serialize[];
+  terminalShellsLoading: boolean;
+  terminalConfig: TerminalToolConfig_Serialize | null;
+  terminalConfigLoading: boolean;
+  terminalSplitOpen: boolean;
+  activeTerminalId: string | null;
+  terminalScopeFilter: "session" | "project";
   credentialAccounts: CredentialAccountsOverview_Serialize | null;
   credentialAccountsLoading: boolean;
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
@@ -432,6 +473,12 @@ export interface AppState {
   policyOverview: PolicyOverviewView_Serialize | null;
   evolveModalOpen: boolean;
   desktopPreferences: DesktopPreferences_Serialize | null;
+  remoteHostStatus: RemoteHostStatus_Serialize | null;
+  remoteHostLoading: boolean;
+  syncStatus: SyncStatusView_Serialize | null;
+  syncLoading: boolean;
+  trustedP2pPeers: TrustedPeerRecord_Serialize[];
+  computerPairingInvite: ComputerPairingInvite | null;
   updateCheckResult: UpdateCheckResult_Serialize | null;
   updateProgress: UpdateProgressEvent | null;
   updateInstalling: boolean;
@@ -1072,7 +1119,93 @@ export interface AppActions {
   subscribeConnectorAuthProgress: (
     listener: (event: ConnectorAuthProgressEvent_Deserialize) => void,
   ) => () => void;
+  loadTerminals: (projectId?: string | null) => Promise<TerminalMeta_Serialize[]>;
+  loadTerminalShells: (refresh?: boolean) => Promise<ShellProfile_Serialize[]>;
+  loadTerminalConfig: () => Promise<TerminalToolConfig_Serialize | null>;
+  updateTerminalConfig: (
+    config: TerminalToolConfig_Deserialize,
+  ) => Promise<TerminalToolConfig_Serialize>;
+  handleTerminalsUpdated: (terminals: TerminalMeta_Serialize[]) => void;
+  openTerminalSplit: (terminalId?: string | null) => void;
+  closeTerminalSplit: () => void;
+  toggleTerminalSplit: () => void;
+  selectTerminalTab: (terminalId: string | null) => void;
+  setTerminalScopeFilter: (scope: "session" | "project") => void;
+  createUserTerminal: (
+    options?: CreateUserTerminalOptions,
+  ) => Promise<TerminalMeta_Serialize | null>;
+  attachTerminalStream: (
+    terminalId: string,
+    cols: number,
+    rows: number,
+    onEvent: (event: TerminalStreamEvent_Deserialize) => void,
+  ) => Promise<TerminalMeta_Serialize>;
+  detachTerminalStream: (terminalId: string) => Promise<void>;
+  writeUserTerminal: (
+    terminalId: string,
+    data: string,
+    expectedEpoch?: number | null,
+  ) => Promise<void>;
+  resizeTerminal: (terminalId: string, cols: number, rows: number) => Promise<void>;
+  ackTerminalStream: (terminalId: string, seq: number, ackedBytes: number) => Promise<void>;
+  takeTerminalControl: (terminalId: string) => Promise<TerminalMeta_Serialize | null>;
+  handBackTerminal: (
+    terminalId: string,
+    sessionId: string,
+  ) => Promise<TerminalMeta_Serialize | null>;
+  setTerminalShare: (
+    terminalId: string,
+    allowAgentObserve: boolean,
+  ) => Promise<TerminalMeta_Serialize | null>;
+  signalTerminal: (terminalId: string, action: string) => Promise<void>;
+  closeTerminal: (terminalId: string) => Promise<void>;
   clearSessionLiveState: (sessionId: string, options?: ClearSessionLiveStateOptions) => void;
+  loadRemoteHostStatus: () => Promise<RemoteHostStatus_Serialize>;
+  setRemoteHostEnabled: (enabled: boolean) => Promise<RemoteHostStatus_Serialize>;
+  updateRemoteHostConfig: (
+    input: UpdateRemoteConfigInput_Deserialize,
+  ) => Promise<RemoteHostStatus_Serialize>;
+  startRemotePairing: () => Promise<RemotePairingChallenge>;
+  cancelRemotePairing: () => Promise<void>;
+  confirmRemotePairing: (
+    requestId: string,
+    deviceName?: string | null,
+  ) => Promise<PairedDeviceRecord_Serialize>;
+  rejectRemotePairing: (requestId: string) => Promise<boolean>;
+  renamePairedDevice: (deviceId: string, name: string) => Promise<PairedDeviceRecord_Serialize>;
+  revokePairedDevice: (deviceId: string) => Promise<boolean>;
+  handleRemoteHostStatusChanged: (status: RemoteHostStatus_Serialize) => void;
+  subscribeRemoteStatusEvents: (
+    listener: (status: RemoteHostStatus_Serialize) => void,
+  ) => () => void;
+  loadSyncStatus: () => Promise<SyncStatusView_Serialize>;
+  probeSyncFolder: (folderPath: string) => Promise<SyncFolderProbe_Serialize>;
+  configureSyncFolder: (
+    input: ConfigureSyncFolderInput_Deserialize,
+  ) => Promise<ConfigureSyncResult_Serialize>;
+  configureSyncS3: (
+    input: ConfigureSyncS3Input_Deserialize,
+  ) => Promise<ConfigureSyncResult_Serialize>;
+  configureSyncWebdav: (
+    input: ConfigureSyncWebDavInput_Deserialize,
+  ) => Promise<ConfigureSyncResult_Serialize>;
+  configureSyncGoogleDrive: (
+    input: ConfigureSyncGoogleDriveInput_Deserialize,
+  ) => Promise<ConfigureSyncResult_Serialize>;
+  cancelSyncGoogleDriveAuth: () => Promise<boolean>;
+  disableSync: () => Promise<SyncStatusView_Serialize>;
+  runSyncNow: () => Promise<SyncRunReport>;
+  getSyncRecoveryCode: () => Promise<string>;
+  startComputerPairing: () => Promise<ComputerPairingInvite>;
+  cancelComputerPairing: () => Promise<void>;
+  pairWithComputer: (inviteCode: string) => Promise<ConfigureSyncResult_Serialize>;
+  loadTrustedP2pPeers: () => Promise<TrustedPeerRecord_Serialize[]>;
+  removeTrustedP2pPeer: (nodeId: string) => Promise<boolean>;
+  bindProjectLocalRoots: (projectId: string, roots: string[]) => Promise<Project>;
+  refreshSyncedWorkspaceData: () => Promise<void>;
+  handleSyncStatusChanged: (status: SyncStatusView_Serialize) => void;
+  subscribeSyncStatusEvents: (listener: (status: SyncStatusView_Serialize) => void) => () => void;
+  subscribeAppEvent: <T>(eventName: string, listener: (payload: T) => void) => () => void;
   reset: () => void;
 }
 
@@ -1427,6 +1560,14 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     activeBrowserUrlBySession: {},
     browserSplitOpen: false,
     browserSplitDismissedBySession: {},
+    terminals: [],
+    terminalShells: [],
+    terminalShellsLoading: false,
+    terminalConfig: null,
+    terminalConfigLoading: false,
+    terminalSplitOpen: false,
+    activeTerminalId: null,
+    terminalScopeFilter: "session",
     credentialAccounts: null,
     credentialAccountsLoading: false,
     localDiscoveries: [],
@@ -1486,6 +1627,12 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     policyOverview: null,
     evolveModalOpen: false,
     desktopPreferences: null,
+    remoteHostStatus: null,
+    remoteHostLoading: false,
+    syncStatus: null,
+    syncLoading: false,
+    trustedP2pPeers: [],
+    computerPairingInvite: null,
     updateCheckResult: null,
     updateProgress: null,
     updateInstalling: false,
@@ -1693,6 +1840,37 @@ export type WorkspaceSlice = Pick<
   | "handleMailboxUpdated"
   | "handleSessionInterruptRequested"
   | "clearSessionLiveState"
+  | "loadRemoteHostStatus"
+  | "setRemoteHostEnabled"
+  | "updateRemoteHostConfig"
+  | "startRemotePairing"
+  | "cancelRemotePairing"
+  | "confirmRemotePairing"
+  | "rejectRemotePairing"
+  | "renamePairedDevice"
+  | "revokePairedDevice"
+  | "handleRemoteHostStatusChanged"
+  | "subscribeRemoteStatusEvents"
+  | "loadSyncStatus"
+  | "probeSyncFolder"
+  | "configureSyncFolder"
+  | "configureSyncS3"
+  | "configureSyncWebdav"
+  | "configureSyncGoogleDrive"
+  | "cancelSyncGoogleDriveAuth"
+  | "disableSync"
+  | "runSyncNow"
+  | "getSyncRecoveryCode"
+  | "startComputerPairing"
+  | "cancelComputerPairing"
+  | "pairWithComputer"
+  | "loadTrustedP2pPeers"
+  | "removeTrustedP2pPeer"
+  | "bindProjectLocalRoots"
+  | "refreshSyncedWorkspaceData"
+  | "handleSyncStatusChanged"
+  | "subscribeSyncStatusEvents"
+  | "subscribeAppEvent"
   | "reset"
 >;
 
@@ -1974,4 +2152,29 @@ export type ConnectorsSlice = Pick<
   | "clearConnectorAuthProgress"
   | "subscribeConnectorStatusEvents"
   | "subscribeConnectorAuthProgress"
+>;
+
+export type TerminalSlice = Pick<
+  AppActions,
+  | "loadTerminals"
+  | "loadTerminalShells"
+  | "loadTerminalConfig"
+  | "updateTerminalConfig"
+  | "handleTerminalsUpdated"
+  | "openTerminalSplit"
+  | "closeTerminalSplit"
+  | "toggleTerminalSplit"
+  | "selectTerminalTab"
+  | "setTerminalScopeFilter"
+  | "createUserTerminal"
+  | "attachTerminalStream"
+  | "detachTerminalStream"
+  | "writeUserTerminal"
+  | "resizeTerminal"
+  | "ackTerminalStream"
+  | "takeTerminalControl"
+  | "handBackTerminal"
+  | "setTerminalShare"
+  | "signalTerminal"
+  | "closeTerminal"
 >;

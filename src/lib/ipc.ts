@@ -32,6 +32,12 @@ import {
   type CodexOAuthConfig,
   type CompactionOutcomeView,
   type CompiledReflexDraft_Serialize,
+  type ComputerPairingInvite,
+  type ConfigureSyncFolderInput_Deserialize,
+  type ConfigureSyncGoogleDriveInput_Deserialize,
+  type ConfigureSyncResult_Serialize,
+  type ConfigureSyncS3Input_Deserialize,
+  type ConfigureSyncWebDavInput_Deserialize,
   type ConnectConnectorSecretInput_Deserialize,
   type ConnectorAccountView_Serialize,
   type ConnectorAuthProgressEvent_Deserialize,
@@ -58,6 +64,7 @@ import {
   type GrokOAuthConfig,
   type HooksTrustStatusView_Serialize,
   type ImportConnectorLocalInput_Deserialize,
+  type InitSyncVaultResult,
   type InstantiateTreeBlueprintInput_Deserialize,
   type InstantiateTreeBlueprintResult_Serialize,
   type InterruptResponse_Deserialize,
@@ -78,6 +85,7 @@ import {
   type MemoryContentsView_Serialize,
   type MessageSearchHit,
   type ModelTier,
+  type PairedDeviceRecord_Serialize,
   type PairingChallengeView_Serialize,
   type PendingPairingCandidate_Serialize,
   type PermissionMode,
@@ -100,6 +108,8 @@ import {
   type ReflexRecord_Serialize,
   type ReflexRunRecord_Serialize,
   type ReflexSuggestion,
+  type RemoteHostStatus_Serialize,
+  type RemotePairingChallenge,
   type RestoreOutcome,
   type RestorePlan,
   type ReviewProposalView_Serialize,
@@ -124,6 +134,7 @@ import {
   type SessionSummary,
   type SessionSummary_Serialize,
   type SessionTranscriptView_Serialize,
+  type ShellProfile_Serialize,
   type SkillSummaryView_Serialize,
   type StartConnectorOAuthInput_Deserialize,
   type StartPersistentRunInput_Deserialize,
@@ -134,9 +145,18 @@ import {
   type SwarmDefaultsConfig_Deserialize,
   type SwarmDefaultsConfig_Serialize,
   type SwarmRunView_Serialize,
+  type SyncFolderProbe_Serialize,
+  type SyncRunReport,
+  type SyncStatusView_Serialize,
+  type TerminalCreateInput_Deserialize,
+  type TerminalMeta_Serialize,
+  type TerminalStreamEvent_Deserialize,
+  type TerminalToolConfig_Deserialize,
+  type TerminalToolConfig_Serialize,
   type TrajectoryConfig,
   type TrajectoryStats_Serialize,
   type TreeBlueprint_Serialize,
+  type TrustedPeerRecord_Serialize,
   type TurnEvent_Deserialize,
   type UndoToMessageOutcome_Serialize,
   type UpdateCheckResult_Serialize,
@@ -145,6 +165,7 @@ import {
   type UpdateIntegrationThreadCmdInput_Deserialize,
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
+  type UpdateRemoteConfigInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
   type UpdateSessionAgentConfigRequest_Deserialize,
   type UpdateSessionMetadataInput_Deserialize,
@@ -181,10 +202,11 @@ export const DEFAULT_PERMISSION_POLICY: PermissionPolicy_Serialize = {
   denyRules: [],
 };
 
-export type RuntimeMode = "desktop" | "preview";
+export type RuntimeMode = "desktop" | "remote" | "preview";
 
 export interface DesktopClient {
   readonly mode: RuntimeMode;
+  subscribeAppEvent<T>(eventName: string, listener: (payload: T) => void): () => void;
   appInfo(): Promise<AppInfo>;
   listProjects(includeArchived: boolean): Promise<Project[]>;
   createProject(input: CreateProjectInput): Promise<Project>;
@@ -592,6 +614,74 @@ export interface DesktopClient {
   subscribeConnectorAuthProgress(
     listener: (event: ConnectorAuthProgressEvent_Deserialize) => void,
   ): () => void;
+  getRemoteHostStatus(): Promise<RemoteHostStatus_Serialize>;
+  setRemoteHostEnabled(enabled: boolean): Promise<RemoteHostStatus_Serialize>;
+  updateRemoteHostConfig(
+    input: UpdateRemoteConfigInput_Deserialize,
+  ): Promise<RemoteHostStatus_Serialize>;
+  startRemotePairing(): Promise<RemotePairingChallenge>;
+  cancelRemotePairing(): Promise<void>;
+  confirmRemotePairing(
+    requestId: string,
+    deviceName?: string | null,
+  ): Promise<PairedDeviceRecord_Serialize>;
+  rejectRemotePairing(requestId: string): Promise<boolean>;
+  renamePairedDevice(deviceId: string, name: string): Promise<PairedDeviceRecord_Serialize>;
+  revokePairedDevice(deviceId: string): Promise<boolean>;
+  subscribeRemoteStatusEvents(listener: (status: RemoteHostStatus_Serialize) => void): () => void;
+  getSyncStatus(): Promise<SyncStatusView_Serialize>;
+  initializeSyncVault(deviceName?: string | null): Promise<InitSyncVaultResult>;
+  joinSyncVault(
+    vaultId: string,
+    recoveryCode: string,
+    deviceName?: string | null,
+  ): Promise<SyncStatusView_Serialize>;
+  getSyncRecoveryCode(): Promise<string>;
+  bindProjectLocalRoots(projectId: string, roots: string[]): Promise<Project>;
+  claimScheduleOwnership(scheduleId: string): Promise<boolean>;
+  claimConnectorOwnership(accountId: string): Promise<boolean>;
+  probeSyncFolder(folderPath: string): Promise<SyncFolderProbe_Serialize>;
+  configureSyncFolder(
+    input: ConfigureSyncFolderInput_Deserialize,
+  ): Promise<ConfigureSyncResult_Serialize>;
+  configureSyncS3(input: ConfigureSyncS3Input_Deserialize): Promise<ConfigureSyncResult_Serialize>;
+  configureSyncWebdav(
+    input: ConfigureSyncWebDavInput_Deserialize,
+  ): Promise<ConfigureSyncResult_Serialize>;
+  configureSyncGoogleDrive(
+    input: ConfigureSyncGoogleDriveInput_Deserialize,
+  ): Promise<ConfigureSyncResult_Serialize>;
+  cancelSyncGoogleDriveAuth(): Promise<boolean>;
+  disableSync(): Promise<SyncStatusView_Serialize>;
+  runSyncNow(): Promise<SyncRunReport>;
+  startComputerPairing(): Promise<ComputerPairingInvite>;
+  cancelComputerPairing(): Promise<void>;
+  pairWithComputer(inviteCode: string): Promise<ConfigureSyncResult_Serialize>;
+  listTrustedP2pPeers(): Promise<TrustedPeerRecord_Serialize[]>;
+  removeTrustedP2pPeer(nodeId: string): Promise<boolean>;
+  subscribeSyncStatusEvents(listener: (status: SyncStatusView_Serialize) => void): () => void;
+  terminalListShells(refresh?: boolean | null): Promise<ShellProfile_Serialize[]>;
+  terminalList(projectId?: string | null): Promise<TerminalMeta_Serialize[]>;
+  terminalCreate(input: TerminalCreateInput_Deserialize): Promise<TerminalMeta_Serialize>;
+  terminalAttach(
+    terminalId: string,
+    cols: number,
+    rows: number,
+    onEvent: (event: TerminalStreamEvent_Deserialize) => void,
+  ): Promise<TerminalMeta_Serialize>;
+  terminalDetach(terminalId: string): Promise<void>;
+  terminalWriteUser(terminalId: string, data: string, expectedEpoch?: number | null): Promise<void>;
+  terminalResize(terminalId: string, cols: number, rows: number): Promise<void>;
+  terminalAck(terminalId: string, seq: number, ackedBytes: number): Promise<void>;
+  terminalTakeControl(terminalId: string): Promise<TerminalMeta_Serialize>;
+  terminalHandBack(terminalId: string, sessionId: string): Promise<TerminalMeta_Serialize>;
+  terminalSetShare(terminalId: string, allowAgentObserve: boolean): Promise<TerminalMeta_Serialize>;
+  terminalSignal(terminalId: string, action: string): Promise<void>;
+  terminalClose(terminalId: string): Promise<void>;
+  getTerminalConfig(): Promise<TerminalToolConfig_Serialize>;
+  updateTerminalConfig(
+    config: TerminalToolConfig_Deserialize,
+  ): Promise<TerminalToolConfig_Serialize>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -625,6 +715,8 @@ export function dedupeRoots(roots: readonly string[]): string[] {
 export function createTauriClient(): DesktopClient {
   return {
     mode: "desktop",
+    subscribeAppEvent: <T>(eventName: string, listener: (payload: T) => void) =>
+      subscribeTauriEvent<T>(eventName, listener),
     appInfo: () => commands.appInfo(),
     listProjects: (includeArchived) => commands.listProjects(includeArchived),
     createProject: (input) => commands.createProject(input),
@@ -984,6 +1076,79 @@ export function createTauriClient(): DesktopClient {
         "seri:connector-auth-progress",
         listener,
       ),
+    getRemoteHostStatus: () => commands.getRemoteHostStatus(),
+    setRemoteHostEnabled: (enabled) => commands.setRemoteHostEnabled(enabled),
+    updateRemoteHostConfig: (input) => commands.updateRemoteHostConfig(input),
+    startRemotePairing: () => commands.startRemotePairing(),
+    cancelRemotePairing: async () => {
+      await commands.cancelRemotePairing();
+    },
+    confirmRemotePairing: (requestId, deviceName = null) =>
+      commands.confirmRemotePairing(requestId, deviceName),
+    rejectRemotePairing: (requestId) => commands.rejectRemotePairing(requestId),
+    renamePairedDevice: (deviceId, name) => commands.renamePairedDevice(deviceId, name),
+    revokePairedDevice: (deviceId) => commands.revokePairedDevice(deviceId),
+    subscribeRemoteStatusEvents: (listener) =>
+      subscribeTauriEvent<RemoteHostStatus_Serialize>("seri:remote-status-changed", listener),
+    getSyncStatus: () => commands.getSyncStatus(),
+    initializeSyncVault: (deviceName = null) => commands.initializeSyncVault(deviceName),
+    joinSyncVault: (vaultId, recoveryCode, deviceName = null) =>
+      commands.joinSyncVault(vaultId, recoveryCode, deviceName),
+    getSyncRecoveryCode: () => commands.getSyncRecoveryCode(),
+    bindProjectLocalRoots: (projectId, roots) => commands.bindProjectLocalRoots(projectId, roots),
+    claimScheduleOwnership: (scheduleId) => commands.claimScheduleOwnership(scheduleId),
+    claimConnectorOwnership: (accountId) => commands.claimConnectorOwnership(accountId),
+    probeSyncFolder: (folderPath) => commands.probeSyncFolder(folderPath),
+    configureSyncFolder: (input) => commands.configureSyncFolder(input),
+    configureSyncS3: (input) => commands.configureSyncS3(input),
+    configureSyncWebdav: (input) => commands.configureSyncWebdav(input),
+    configureSyncGoogleDrive: (input) => commands.configureSyncGoogleDrive(input),
+    cancelSyncGoogleDriveAuth: () => commands.cancelSyncGoogleDriveAuth(),
+    disableSync: () => commands.disableSync(),
+    runSyncNow: () => commands.runSyncNow(),
+    startComputerPairing: () => commands.startComputerPairing(),
+    cancelComputerPairing: async () => {
+      await commands.cancelComputerPairing();
+    },
+    pairWithComputer: (inviteCode) => commands.pairWithComputer(inviteCode),
+    listTrustedP2pPeers: () => commands.listTrustedP2pPeers(),
+    removeTrustedP2pPeer: (nodeId) => commands.removeTrustedP2pPeer(nodeId),
+    subscribeSyncStatusEvents: (listener) =>
+      subscribeTauriEvent<SyncStatusView_Serialize>("seri:sync-status-changed", listener),
+    terminalListShells: (refresh = null) => commands.terminalListShells(refresh),
+    terminalList: (projectId = null) => commands.terminalList(projectId),
+    terminalCreate: (input) => commands.terminalCreate(input),
+    terminalAttach: (terminalId, cols, rows, onEvent) => {
+      const channel = new Channel<TerminalStreamEvent_Deserialize>();
+      channel.onmessage = (event) => {
+        onEvent(event);
+      };
+      return commands.terminalAttach(terminalId, cols, rows, channel);
+    },
+    terminalDetach: async (terminalId) => {
+      await commands.terminalDetach(terminalId);
+    },
+    terminalWriteUser: async (terminalId, data, expectedEpoch = null) => {
+      await commands.terminalWriteUser(terminalId, data, expectedEpoch);
+    },
+    terminalResize: async (terminalId, cols, rows) => {
+      await commands.terminalResize(terminalId, cols, rows);
+    },
+    terminalAck: async (terminalId, seq, ackedBytes) => {
+      await commands.terminalAck(terminalId, seq, ackedBytes);
+    },
+    terminalTakeControl: (terminalId) => commands.terminalTakeControl(terminalId),
+    terminalHandBack: (terminalId, sessionId) => commands.terminalHandBack(terminalId, sessionId),
+    terminalSetShare: (terminalId, allowAgentObserve) =>
+      commands.terminalSetShare(terminalId, allowAgentObserve),
+    terminalSignal: async (terminalId, action) => {
+      await commands.terminalSignal(terminalId, action);
+    },
+    terminalClose: async (terminalId) => {
+      await commands.terminalClose(terminalId);
+    },
+    getTerminalConfig: () => commands.getTerminalConfig(),
+    updateTerminalConfig: (config) => commands.updateTerminalConfig(config),
   };
 }
 
@@ -1029,15 +1194,18 @@ function createLazyPreviewClient(): DesktopClient {
         prop === "subscribeVoiceSessionEvents" ||
         prop === "subscribeVoiceDownloadProgress" ||
         prop === "subscribeConnectorStatusEvents" ||
-        prop === "subscribeConnectorAuthProgress"
+        prop === "subscribeConnectorAuthProgress" ||
+        prop === "subscribeRemoteStatusEvents" ||
+        prop === "subscribeSyncStatusEvents" ||
+        prop === "subscribeAppEvent"
       ) {
-        return (listener: (...args: unknown[]) => void) => {
+        return (...subArgs: unknown[]) => {
           let disposed = false;
           let unsub: (() => void) | null = null;
           void load().then((preview) => {
             if (disposed) return;
-            const subscribe = preview[prop] as (cb: typeof listener) => () => void;
-            unsub = subscribe(listener);
+            const subscribe = preview[prop] as (...a: unknown[]) => () => void;
+            unsub = subscribe(...subArgs);
           });
           return () => {
             disposed = true;

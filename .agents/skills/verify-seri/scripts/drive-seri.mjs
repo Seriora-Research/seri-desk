@@ -498,6 +498,64 @@ async function cmdScreenshot(flags) {
   console.log(JSON.stringify({ ok: true, outPath, bytes: fs.statSync(outPath).size }));
 }
 
+async function cmdTypeText(flags) {
+  const runId = requireRunId(flags);
+  const state = loadState(runId);
+  const text = flags.text;
+  if (typeof text !== "string") {
+    throw new Error("Missing --text <string>");
+  }
+  if (flags.testid || flags.aria || flags.selector) {
+    const locator = buildLocatorExpr(flags);
+    await evalJs(
+      state.cdpPort,
+      `(() => {
+        const el = ${locator};
+        if (el) {
+          el.scrollIntoView({ block: "center" });
+          const inner = el.querySelector('textarea, input, [tabindex]') || el;
+          inner.focus();
+        }
+      })()`,
+    );
+  }
+  await withCdp(state.cdpPort, async (send) => {
+    await send("Input.insertText", { text });
+    if (flags.enter) {
+      await send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+        nativeVirtualKeyCode: 13,
+        text: "\r",
+      });
+      await send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+        nativeVirtualKeyCode: 13,
+      });
+    }
+  });
+  console.log(JSON.stringify({ ok: true, typedLength: text.length, enter: Boolean(flags.enter) }));
+}
+
+async function cmdEvalAssert(flags) {
+  const runId = requireRunId(flags);
+  const state = loadState(runId);
+  const expr = flags.expr;
+  if (typeof expr !== "string" || !expr.trim()) {
+    throw new Error("Missing --expr <js>");
+  }
+  const value = await evalJs(state.cdpPort, expr);
+  if (flags.truthy && !value) {
+    throw new Error(`eval-assert failed (expected truthy): ${flags.label ?? expr} -> ${JSON.stringify(value)}`);
+  }
+  console.log(JSON.stringify({ ok: true, label: flags.label ?? null, value }));
+}
+
 async function cmdRestartApp(flags) {
   const runId = requireRunId(flags);
   const state = loadState(runId);
@@ -574,6 +632,8 @@ const handlers = {
   fill: cmdFill,
   wait: cmdWait,
   text: cmdText,
+  "type-text": cmdTypeText,
+  "eval-assert": cmdEvalAssert,
   snapshot: cmdSnapshot,
   screenshot: cmdScreenshot,
   "restart-app": cmdRestartApp,

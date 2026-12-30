@@ -1096,6 +1096,89 @@ async fn check_browser_cdp(state: &AppState) -> DiagnosticCheck {
     }
 }
 
+fn check_native_terminal(state: &AppState) -> DiagnosticCheck {
+    let cfg = crate::terminal::load_terminal_config(&state.db);
+    let shells = state
+        .terminals
+        .list_available_shells(cfg!(windows), cfg.custom_shell.as_ref());
+    let active_terminals = state.terminals.list(None);
+    let alive_count = active_terminals
+        .iter()
+        .filter(|m| m.activity.is_alive())
+        .count();
+    let sandbox = seri_terminal::sandbox::detect_sandbox_capabilities();
+
+    let mut details = vec![
+        format!("Detected shells: {}", shells.len()),
+        format!(
+            "Active PTYs: {} running ({} retained)",
+            alive_count,
+            active_terminals.len()
+        ),
+        format!(
+            "OS containment ({}): {}",
+            sandbox.mechanism, sandbox.summary
+        ),
+    ];
+    for shell in shells.iter().take(6) {
+        details.push(format!(
+            "Shell: {} ({}) -> {}",
+            shell.label, shell.id, shell.executable
+        ));
+    }
+
+    if !cfg.enabled {
+        return DiagnosticCheck {
+            id: "native-terminal".to_string(),
+            title: "Native Integrated Terminal".to_string(),
+            status: DiagnosticStatus::Info,
+            summary: format!(
+                "Disabled in Settings ({} detected shell(s), {} active PTY(s)).",
+                shells.len(),
+                alive_count
+            ),
+            details,
+            action_hint: Some("Enable Native Terminal in Settings → Tools → Terminal".to_string()),
+        };
+    }
+
+    if shells.is_empty() {
+        return DiagnosticCheck {
+            id: "native-terminal".to_string(),
+            title: "Native Integrated Terminal".to_string(),
+            status: DiagnosticStatus::Warn,
+            summary: "No compatible host shell detected.".to_string(),
+            details,
+            action_hint: Some(
+                "Configure a custom shell path in Settings → Tools → Terminal".to_string(),
+            ),
+        };
+    }
+
+    let default_label = cfg
+        .default_shell_id
+        .as_deref()
+        .and_then(|id| shells.iter().find(|s| s.id == id))
+        .or_else(|| shells.iter().find(|s| s.is_os_default))
+        .or_else(|| shells.first())
+        .map(|s| s.label.as_str())
+        .unwrap_or("Host shell");
+
+    DiagnosticCheck {
+        id: "native-terminal".to_string(),
+        title: "Native Integrated Terminal".to_string(),
+        status: DiagnosticStatus::Ok,
+        summary: format!(
+            "{} shell(s) detected (default: {default_label}) · {} active PTY(s) · {}.",
+            shells.len(),
+            alive_count,
+            sandbox.mechanism
+        ),
+        details,
+        action_hint: None,
+    }
+}
+
 pub async fn run_diagnostics_impl(
     state: &AppState,
     project_id: Option<&str>,
@@ -1109,6 +1192,7 @@ pub async fn run_diagnostics_impl(
         check_lsp_servers(state),
         check_browser_cdp(state),
     );
+    let terminal_check = check_native_terminal(state);
     let extensions_check = check_extensions_trust(state, project_id);
     let worktrees_check = check_orphan_worktrees(state);
     let storage = compute_storage_footprint(state);
@@ -1124,6 +1208,7 @@ pub async fn run_diagnostics_impl(
             acp_check,
             lsp_check,
             browser_check,
+            terminal_check,
             extensions_check,
             worktrees_check,
             storage_check,
@@ -1260,10 +1345,14 @@ mod tests {
         let report = run_diagnostics_impl(&state, Some(GENERAL_PROJECT_ID))
             .await
             .unwrap();
-        assert_eq!(report.checks.len(), 10);
+        assert_eq!(report.checks.len(), 11);
         assert!(report.checks.iter().any(|c| c.id == "acp-runtime"));
         assert!(report.checks.iter().any(|c| c.id == "lsp-servers"));
         assert!(report.checks.iter().any(|c| c.id == "browser-cdp"));
+        assert!(report
+            .checks
+            .iter()
+            .any(|c| c.id == "native-terminal" && c.status == DiagnosticStatus::Ok));
         assert!(report
             .checks
             .iter()

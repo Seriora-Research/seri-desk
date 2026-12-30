@@ -107,6 +107,12 @@ pub enum AuthFlowSpec {
         fallback_scopes: Vec<String>,
         scopes_summary: Vec<String>,
     },
+    /// Zero-auth public remote MCP server (1-click instant connect, no login required).
+    #[serde(rename = "public-mcp")]
+    PublicMcp {
+        mcp_endpoint_url: String,
+        scopes_summary: Vec<String>,
+    },
     /// Standard OAuth 2.0 + PKCE with loopback callback.
     #[serde(rename = "oauth-pkce")]
     OAuthPkce {

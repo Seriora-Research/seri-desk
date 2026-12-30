@@ -1,0 +1,36 @@
+[package]
+name = "seri-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Zero-knowledge E2EE local-first state sync engine for Seri Desktop"
+
+[dependencies]
+base64.workspace = true
+blake3.workspace = true
+chacha20poly1305.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+iroh.workspace = true
+qrcode.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+seri-extensions = { path = "../seri-extensions" }
+seri-providers = { path = "../seri-providers" }
+seri-storage = { path = "../seri-storage" }
+sha2.workspace = true
+specta.workspace = true
+specta-typescript.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

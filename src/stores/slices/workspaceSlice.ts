@@ -940,6 +940,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         splitSessionId: sessionId,
         browserSplitOpen: false,
         activeCodeFilePath: null,
+        terminalSplitOpen: false,
       });
       void get().loadSessionMail(sessionId);
       if (!get().transcriptsBySession[sessionId]) {
@@ -1005,6 +1006,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
           codeFileReloadNonce: state.codeFileReloadNonce + 1,
           browserSplitOpen: false,
           splitSessionId: null,
+          terminalSplitOpen: false,
         };
       });
     },
@@ -1018,6 +1020,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
           activeCodeFilePath: path,
           browserSplitOpen: false,
           splitSessionId: null,
+          terminalSplitOpen: false,
         };
       });
     },
@@ -1654,6 +1657,236 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
             : {}),
         };
       });
+    },
+
+    async loadRemoteHostStatus() {
+      set({ remoteHostLoading: true });
+      try {
+        const status = await client.getRemoteHostStatus();
+        set({ remoteHostStatus: status, remoteHostLoading: false });
+        return status;
+      } catch (err) {
+        set({ remoteHostLoading: false });
+        throw err;
+      }
+    },
+
+    async setRemoteHostEnabled(enabled) {
+      const status = await client.setRemoteHostEnabled(enabled);
+      set({ remoteHostStatus: status });
+      return status;
+    },
+
+    async updateRemoteHostConfig(input) {
+      const status = await client.updateRemoteHostConfig(input);
+      set({ remoteHostStatus: status });
+      return status;
+    },
+
+    async startRemotePairing() {
+      const challenge = await client.startRemotePairing();
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+      return challenge;
+    },
+
+    async cancelRemotePairing() {
+      await client.cancelRemotePairing();
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+    },
+
+    async confirmRemotePairing(requestId, deviceName = null) {
+      const device = await client.confirmRemotePairing(requestId, deviceName);
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+      return device;
+    },
+
+    async rejectRemotePairing(requestId) {
+      const rejected = await client.rejectRemotePairing(requestId);
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+      return rejected;
+    },
+
+    async renamePairedDevice(deviceId, name) {
+      const updated = await client.renamePairedDevice(deviceId, name);
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+      return updated;
+    },
+
+    async revokePairedDevice(deviceId) {
+      const revoked = await client.revokePairedDevice(deviceId);
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+      return revoked;
+    },
+
+    handleRemoteHostStatusChanged(status) {
+      set({ remoteHostStatus: status });
+    },
+
+    subscribeRemoteStatusEvents(listener) {
+      return client.subscribeRemoteStatusEvents(listener);
+    },
+
+    async loadSyncStatus() {
+      set({ syncLoading: true });
+      try {
+        const status = await client.getSyncStatus();
+        set({ syncStatus: status, syncLoading: false });
+        return status;
+      } catch (err) {
+        set({ syncLoading: false });
+        throw err;
+      }
+    },
+
+    async probeSyncFolder(folderPath) {
+      return client.probeSyncFolder(folderPath);
+    },
+
+    async configureSyncFolder(input) {
+      const result = await client.configureSyncFolder(input);
+      set({ syncStatus: result.status });
+      if (result.report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return result;
+    },
+
+    async configureSyncS3(input) {
+      const result = await client.configureSyncS3(input);
+      set({ syncStatus: result.status });
+      if (result.report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return result;
+    },
+
+    async configureSyncWebdav(input) {
+      const result = await client.configureSyncWebdav(input);
+      set({ syncStatus: result.status });
+      if (result.report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return result;
+    },
+
+    async configureSyncGoogleDrive(input) {
+      const result = await client.configureSyncGoogleDrive(input);
+      set({ syncStatus: result.status });
+      if (result.report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return result;
+    },
+
+    async cancelSyncGoogleDriveAuth() {
+      return client.cancelSyncGoogleDriveAuth();
+    },
+
+    async disableSync() {
+      const status = await client.disableSync();
+      set({ syncStatus: status });
+      return status;
+    },
+
+    async runSyncNow() {
+      const report = await client.runSyncNow();
+      const status = await client.getSyncStatus();
+      set({ syncStatus: status });
+      if (report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return report;
+    },
+
+    async getSyncRecoveryCode() {
+      return client.getSyncRecoveryCode();
+    },
+
+    async startComputerPairing() {
+      const invite = await client.startComputerPairing();
+      set({ computerPairingInvite: invite });
+      return invite;
+    },
+
+    async cancelComputerPairing() {
+      await client.cancelComputerPairing();
+      set({ computerPairingInvite: null });
+    },
+
+    async pairWithComputer(inviteCode) {
+      const result = await client.pairWithComputer(inviteCode);
+      const peers = await client.listTrustedP2pPeers().catch(() => get().trustedP2pPeers);
+      set({ syncStatus: result.status, trustedP2pPeers: peers, computerPairingInvite: null });
+      if (result.report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return result;
+    },
+
+    async loadTrustedP2pPeers() {
+      const peers = await client.listTrustedP2pPeers();
+      set({ trustedP2pPeers: peers });
+      return peers;
+    },
+
+    async removeTrustedP2pPeer(nodeId) {
+      const removed = await client.removeTrustedP2pPeer(nodeId);
+      const [peers, status] = await Promise.all([
+        client.listTrustedP2pPeers().catch(() => get().trustedP2pPeers),
+        client.getSyncStatus().catch(() => get().syncStatus),
+      ]);
+      set({ trustedP2pPeers: peers, syncStatus: status });
+      return removed;
+    },
+
+    async bindProjectLocalRoots(projectId, roots) {
+      const updated = await client.bindProjectLocalRoots(projectId, roots);
+      set((state) => ({
+        projects: state.projects.map((p) => (p.id === updated.id ? updated : p)),
+      }));
+      return updated;
+    },
+
+    async refreshSyncedWorkspaceData() {
+      try {
+        const projects = await client.listProjects(get().includeArchived);
+        const sessionEntries = await Promise.all(
+          projects.map(async (project) => {
+            const list = await client.listSessions(project.id).catch(() => []);
+            return [project.id, list] as const;
+          }),
+        );
+        const sessionsByProject: Record<string, SessionSummary[]> = {};
+        for (const [projectId, list] of sessionEntries) {
+          sessionsByProject[projectId] = list;
+        }
+        const pendingReviews = await client.listPendingReviews().catch(() => get().pendingReviews);
+        set({ projects, sessionsByProject, pendingReviews });
+        const activeSessionId = get().activeSessionId;
+        if (activeSessionId && !get().activeStreamingSessionIds[activeSessionId]) {
+          await get().loadTranscript(activeSessionId);
+        }
+      } catch {
+        // Best-effort UI refresh after background sync pull.
+      }
+    },
+
+    handleSyncStatusChanged(status) {
+      set({ syncStatus: status });
+    },
+
+    subscribeSyncStatusEvents(listener) {
+      return client.subscribeSyncStatusEvents(listener);
+    },
+
+    subscribeAppEvent(eventName, listener) {
+      return client.subscribeAppEvent(eventName, listener);
     },
 
     reset() {

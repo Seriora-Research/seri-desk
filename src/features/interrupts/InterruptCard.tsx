@@ -5,9 +5,11 @@ import {
   Hand,
   HelpCircle,
   ListChecks,
+  Lock,
   Settings,
   Shield,
   ShieldAlert,
+  Terminal,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
@@ -17,31 +19,38 @@ import type {
   PermissionDecisionKind,
   PlanQuestionAnswer_Deserialize,
   PlanQuestionPrompt,
+  TerminalHandoffAction,
 } from "../../bindings/tauri";
 import { Badge, Button, Input } from "../../components/ui";
+import { useAppSelector } from "../../stores/appStore";
 
 export interface InterruptCardProps {
   request: InterruptRequest_Deserialize;
   onResolve: (interruptId: string, response: InterruptResponse_Deserialize) => Promise<void>;
   isGeneralWorkspace?: boolean;
+  isRemote?: boolean;
   onOpenPermissions?: () => void;
   onFocusBrowser?: () => void;
+  onFocusTerminal?: (terminalId: string) => void;
 }
 
 type PermissionApprovalReq = Extract<InterruptRequest_Deserialize, { kind: "permission-approval" }>;
 type AskUserReq = Extract<InterruptRequest_Deserialize, { kind: "ask-user" }>;
 type PlanQuestionsReq = Extract<InterruptRequest_Deserialize, { kind: "plan-questions" }>;
 type BrowserHandoffReq = Extract<InterruptRequest_Deserialize, { kind: "browser-handoff" }>;
+type TerminalHandoffReq = Extract<InterruptRequest_Deserialize, { kind: "terminal-handoff" }>;
 
 function PermissionApprovalCard({
   request,
   onResolve,
   isGeneralWorkspace = false,
+  isRemote = false,
   onOpenPermissions,
 }: {
   request: PermissionApprovalReq;
   onResolve: InterruptCardProps["onResolve"];
   isGeneralWorkspace?: boolean;
+  isRemote?: boolean;
   onOpenPermissions?: () => void;
 }) {
   const [note, setNote] = useState("");
@@ -261,7 +270,7 @@ function PermissionApprovalCard({
           Allow once
         </Button>
 
-        {request.allowProjectGrant && (
+        {!isRemote && request.allowProjectGrant && (
           <Button
             variant="secondary"
             size="sm"
@@ -278,7 +287,7 @@ function PermissionApprovalCard({
           </Button>
         )}
 
-        {suggestedPrefix && (
+        {!isRemote && suggestedPrefix && (
           <Button
             variant="secondary"
             size="sm"
@@ -751,13 +760,146 @@ function BrowserHandoffCard({
   );
 }
 
+function TerminalHandoffCard({
+  request,
+  onResolve,
+  onFocusTerminal,
+}: {
+  request: TerminalHandoffReq;
+  onResolve: InterruptCardProps["onResolve"];
+  onFocusTerminal?: (terminalId: string) => void;
+}) {
+  const [note, setNote] = useState("");
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const isSecret = request.reason === "secret-prompt" || request.reason === "interactive-auth";
+
+  const submit = useCallback(
+    async (action: TerminalHandoffAction) => {
+      if (submitting) return;
+      setSubmitting(true);
+      try {
+        const trimmed = note.trim();
+        await onResolve(request.interruptId, {
+          kind: "terminal-handoff-decision",
+          action,
+          note: trimmed.length > 0 ? trimmed : null,
+        });
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [note, onResolve, request.interruptId, submitting],
+  );
+
+  return (
+    <section
+      data-testid="terminal-handoff-card"
+      aria-label="Terminal human handoff request"
+      className="ds-border w-full rounded-[12px] border-l-2 border-l-[var(--ds-status-orange)] bg-[var(--ds-bg-elevated)] px-3.5 py-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          {isSecret ? (
+            <Lock
+              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-status-orange)]"
+              strokeWidth={1.65}
+            />
+          ) : (
+            <Terminal
+              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-primary)]"
+              strokeWidth={1.65}
+            />
+          )}
+          <span className="truncate text-[13px] font-medium text-[var(--ds-text-primary)]">
+            {request.title}
+          </span>
+          <Badge variant="muted">{request.reason}</Badge>
+        </div>
+        {onFocusTerminal && (
+          <button
+            type="button"
+            data-testid="terminal-handoff-open-btn"
+            onClick={() => onFocusTerminal(request.terminalId)}
+            className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+          >
+            <Terminal className="h-3 w-3" strokeWidth={1.6} />
+            <span>Open terminal</span>
+          </button>
+        )}
+      </div>
+
+      <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--ds-text-secondary)]">
+        {request.instructions}
+      </p>
+
+      {isSecret && (
+        <p className="mt-1 text-[11px] text-[var(--ds-text-muted)]">
+          Secret-blind quarantine active: what you type in the terminal stays hidden from the agent.
+        </p>
+      )}
+
+      {noteOpen && (
+        <div className="mt-2">
+          <Input
+            data-testid="terminal-handoff-note-input"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Optional note for the agent (never paste secrets here)..."
+            className="text-[12px]"
+          />
+        </div>
+      )}
+
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="terminal-handoff-card-continue"
+            disabled={submitting}
+            onClick={() => void submit("continue")}
+          >
+            <Check className="h-3.5 w-3.5" strokeWidth={2} />
+            Done, continue
+          </Button>
+          {!noteOpen && (
+            <button
+              type="button"
+              onClick={() => setNoteOpen(true)}
+              className="ds-focus-ring cursor-pointer rounded-[6px] px-2 py-1 text-[11px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+            >
+              + Note
+            </button>
+          )}
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          data-testid="terminal-handoff-card-cancel"
+          disabled={submitting}
+          onClick={() => void submit("cancel")}
+        >
+          Cancel
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export function InterruptCard({
   request,
   onResolve,
   isGeneralWorkspace = false,
+  isRemote,
   onOpenPermissions,
   onFocusBrowser,
+  onFocusTerminal,
 }: InterruptCardProps) {
+  const runtime = useAppSelector((s) => s.runtime);
+  const effectiveRemote = isRemote ?? runtime === "remote";
+
   switch (request.kind) {
     case "permission-approval":
       return (
@@ -766,6 +908,7 @@ export function InterruptCard({
           request={request}
           onResolve={onResolve}
           isGeneralWorkspace={isGeneralWorkspace}
+          isRemote={effectiveRemote}
           onOpenPermissions={onOpenPermissions}
         />
       );
@@ -776,12 +919,37 @@ export function InterruptCard({
         <PlanQuestionsCard key={request.interruptId} request={request} onResolve={onResolve} />
       );
     case "browser-handoff":
+      if (effectiveRemote) {
+        return (
+          <section
+            data-testid="interrupt-card"
+            data-interrupt-kind="browser-handoff"
+            className="rounded-[12px] bg-[var(--ds-bg-surface)] px-3.5 py-3 text-xs text-[var(--ds-text-secondary)]"
+          >
+            <p className="font-medium text-[var(--ds-text-primary)]">
+              Browser action needed on your host computer
+            </p>
+            <p className="mt-1 text-[11.5px] text-[var(--ds-text-muted)]">
+              Complete this login or verification step directly on your computer to continue.
+            </p>
+          </section>
+        );
+      }
       return (
         <BrowserHandoffCard
           key={request.interruptId}
           request={request}
           onResolve={onResolve}
           onFocusBrowser={onFocusBrowser}
+        />
+      );
+    case "terminal-handoff":
+      return (
+        <TerminalHandoffCard
+          key={request.interruptId}
+          request={request}
+          onResolve={onResolve}
+          onFocusTerminal={onFocusTerminal}
         />
       );
     default:

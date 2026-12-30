@@ -17,6 +17,7 @@ pub mod chat;
 pub mod commands;
 pub mod connectors;
 pub mod credentials;
+pub mod daemon;
 pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
@@ -25,9 +26,12 @@ pub mod permissions;
 pub mod persistent;
 pub mod recovery;
 pub mod reflex;
+pub mod remote;
 pub mod settings;
 pub mod state;
 pub mod swarm;
+pub mod sync;
+pub mod terminal;
 pub mod voice;
 pub mod wakelock;
 
@@ -240,6 +244,21 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_background_process_logs,
             commands::stop_background_process,
             commands::dismiss_background_process,
+            commands::terminal_list_shells,
+            commands::terminal_list,
+            commands::terminal_create,
+            commands::terminal_attach,
+            commands::terminal_detach,
+            commands::terminal_write_user,
+            commands::terminal_resize,
+            commands::terminal_ack,
+            commands::terminal_take_control,
+            commands::terminal_hand_back,
+            commands::terminal_set_share,
+            commands::terminal_signal,
+            commands::terminal_close,
+            commands::get_terminal_config,
+            commands::update_terminal_config,
             commands::get_voice_config,
             commands::save_voice_config,
             commands::list_audio_input_devices,
@@ -272,12 +291,45 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::save_tree_blueprint_from_session,
             commands::instantiate_tree_blueprint,
             commands::delete_tree_blueprint,
+            commands::get_remote_host_status,
+            commands::set_remote_host_enabled,
+            commands::update_remote_host_config,
+            commands::start_remote_pairing,
+            commands::cancel_remote_pairing,
+            commands::confirm_remote_pairing,
+            commands::reject_remote_pairing,
+            commands::rename_paired_device,
+            commands::revoke_paired_device,
+            commands::get_sync_status,
+            commands::initialize_sync_vault,
+            commands::join_sync_vault,
+            commands::get_sync_recovery_code,
+            commands::bind_project_local_roots,
+            commands::claim_schedule_ownership,
+            commands::claim_connector_ownership,
+            commands::probe_sync_folder,
+            commands::configure_sync_folder,
+            commands::configure_sync_s3,
+            commands::configure_sync_webdav,
+            commands::configure_sync_google_drive,
+            commands::cancel_sync_google_drive_auth,
+            commands::disable_sync,
+            commands::run_sync_now,
+            commands::start_computer_pairing,
+            commands::cancel_computer_pairing,
+            commands::pair_with_computer,
+            commands::list_trusted_p2p_peers,
+            commands::remove_trusted_p2p_peer,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
         .typ::<desktop::UpdateProgressEvent>()
         .typ::<recovery::RecoveryStateSnapshot>()
         .typ::<recovery::WakeLockChangedPayload>()
+        .typ::<seri_terminal::TerminalMeta>()
+        .typ::<seri_terminal::TerminalStreamEvent>()
+        .typ::<seri_terminal::ShellProfile>()
+        .typ::<seri_tools::TerminalToolConfig>()
         .typ::<seri_tools::BackgroundProcessSummary>()
         .typ::<seri_core::SessionQueueChangedPayload>()
         .typ::<seri_voice::VoiceSessionEvent>()
@@ -286,6 +338,24 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<seri_connectors::ConnectorAuthProgressEvent>()
         .typ::<seri_connectors::PairingChallengeView>()
         .typ::<seri_connectors::PendingPairingCandidate>()
+        .typ::<seri_remote::RemoteHostStatus>()
+        .typ::<seri_remote::RemotePairingChallenge>()
+        .typ::<seri_remote::PendingRemoteDevice>()
+        .typ::<seri_remote::RemoteHostConfig>()
+        .typ::<seri_remote::UpdateRemoteConfigInput>()
+        .typ::<seri_remote::RemoteBindMode>()
+        .typ::<seri_sync::SyncStatusView>()
+        .typ::<seri_sync::SyncTransportKind>()
+        .typ::<seri_sync::InitSyncVaultResult>()
+        .typ::<seri_sync::SyncRunReport>()
+        .typ::<seri_sync::SyncFolderProbe>()
+        .typ::<crate::sync::ConfigureSyncFolderInput>()
+        .typ::<crate::sync::ConfigureSyncS3Input>()
+        .typ::<crate::sync::ConfigureSyncWebDavInput>()
+        .typ::<crate::sync::ConfigureSyncGoogleDriveInput>()
+        .typ::<crate::sync::ConfigureSyncResult>()
+        .typ::<seri_sync::ComputerPairingInvite>()
+        .typ::<seri_sync::TrustedPeerRecord>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -336,7 +406,10 @@ pub fn run() {
                         let acp = state.acp.clone();
                         let lsp = state.lsp.clone();
                         let browser = state.browser.clone();
+                        let terminals = state.terminals.clone();
                         let voice = state.voice.clone();
+                        let remote = state.remote.clone();
+                        let state_for_sync_shutdown = state.inner().clone();
                         let connectors_sup = state.connectors_supervisor();
                         let screencast_tasks = state.browser_screencast_tasks.clone();
                         let trajectories = state.trajectories.clone();
@@ -350,11 +423,14 @@ pub fn run() {
                             if let Some(sup) = connectors_sup {
                                 sup.shutdown_all().await;
                             }
+                            remote.stop_server().await;
+                            crate::sync::shutdown_p2p_node(&state_for_sync_shutdown).await;
                             voice.shutdown().await;
                             trajectories.shutdown().await;
                             acp.shutdown().await;
                             lsp.shutdown_all().await;
                             browser.shutdown_all().await;
+                            terminals.shutdown_all().await;
                         });
                     }
                 }
@@ -411,18 +487,32 @@ pub fn run() {
         .setup(move |app| {
             let data_dir = state::resolve_data_dir(app.handle())?;
             let app_state = state::AppState::init(data_dir).map_err(|err| err.to_string())?;
+            let remote_bridge =
+                remote::AppRemoteHostBridge::new(app_state.clone(), Some(app.handle().clone()));
+            app_state.remote.set_bridge(remote_bridge);
             let event_handle = app.handle().clone();
+            let remote_for_events = Arc::clone(&app_state.remote);
             app_state.set_ui_event_emitter(Arc::new(move |event_name, payload| {
+                if remote::should_forward_event_to_remote(event_name) {
+                    remote_for_events.broadcast_event(event_name, payload.clone());
+                }
                 let _ = event_handle.emit(event_name, payload);
             }));
             let desktop_prefs =
                 desktop::get_desktop_preferences_impl(&app_state).unwrap_or_default();
             let scheduler_cancel = app_state.scheduler_cancel.clone();
+            let sync_cancel = app_state.scheduler_cancel.clone();
+            let sync_state = app_state.clone();
             let trajectories_bg = app_state.trajectories.clone();
             let recovery_state = app_state.clone();
             let recovery_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 trajectories_bg.ensure_background_writer();
+                crate::sync::start_p2p_if_configured(&sync_state).await;
+                crate::sync::spawn_sync_loop(sync_state, sync_cancel);
+                if let Err(err) = recovery_state.remote.ensure_started_if_enabled().await {
+                    eprintln!("[seri-remote] startup listener error: {err}");
+                }
                 recovery_state.reconcile_connectors().await;
                 crate::recovery::run_startup_recovery(recovery_state, Some(recovery_app)).await;
             });

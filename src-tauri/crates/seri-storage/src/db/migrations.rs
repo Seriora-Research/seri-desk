@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 29;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 31;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -949,6 +949,101 @@ CREATE TABLE IF NOT EXISTS tree_blueprints (
 );
 "#;
 
+pub(super) const MIGRATION_V30_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS paired_devices (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'mobile',
+    role TEXT NOT NULL DEFAULT 'companion' CHECK (role IN ('companion', 'desktop', 'host')),
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at_ms INTEGER NOT NULL,
+    last_seen_ms INTEGER,
+    revoked_at_ms INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_paired_devices_active
+    ON paired_devices(revoked_at_ms, created_at_ms DESC);
+"#;
+
+pub(super) const MIGRATION_V31_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS sync_device_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    device_id TEXT NOT NULL,
+    device_name TEXT NOT NULL,
+    vault_id TEXT,
+    protocol_version INTEGER NOT NULL DEFAULT 1,
+    hlc_last_ms INTEGER NOT NULL DEFAULT 0,
+    hlc_last_counter INTEGER NOT NULL DEFAULT 0,
+    last_pushed_seq INTEGER NOT NULL DEFAULT 0,
+    last_sync_at_ms INTEGER,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS device_project_roots (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL,
+    roots_json TEXT NOT NULL DEFAULT '[]',
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (project_id, device_id)
+);
+
+ALTER TABLE messages ADD COLUMN msg_uuid TEXT;
+ALTER TABLE messages ADD COLUMN parent_msg_uuid TEXT;
+ALTER TABLE messages ADD COLUMN origin_device_id TEXT;
+ALTER TABLE messages ADD COLUMN hlc TEXT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_msg_uuid
+    ON messages(msg_uuid)
+    WHERE msg_uuid IS NOT NULL;
+
+ALTER TABLE review_proposals ADD COLUMN logical_target TEXT;
+ALTER TABLE schedules ADD COLUMN owner_device_id TEXT;
+ALTER TABLE connector_accounts ADD COLUMN owner_device_id TEXT;
+
+CREATE TABLE IF NOT EXISTS sync_outbox (
+    local_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    op_id TEXT NOT NULL UNIQUE,
+    hlc TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    op_kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    segment_id TEXT,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_outbox_pending
+    ON sync_outbox(segment_id, local_seq);
+
+CREATE TABLE IF NOT EXISTS sync_applied_segments (
+    origin_device_id TEXT NOT NULL,
+    segment_seq INTEGER NOT NULL,
+    blake3_hash TEXT NOT NULL,
+    applied_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (origin_device_id, segment_seq)
+);
+
+CREATE TABLE IF NOT EXISTS sync_field_clocks (
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    field_name TEXT NOT NULL,
+    hlc TEXT NOT NULL,
+    PRIMARY KEY (entity_type, entity_id, field_name)
+);
+
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    deleted_hlc TEXT NOT NULL,
+    PRIMARY KEY (entity_type, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS sync_protected_blobs (
+    sha256 TEXT PRIMARY KEY NOT NULL,
+    expires_at_ms INTEGER NOT NULL
+);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1200,6 +1295,22 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V29_SQL)?;
         tx.pragma_update(None, "user_version", 29i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 30 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V30_SQL)?;
+        tx.pragma_update(None, "user_version", 30i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 31 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V31_SQL)?;
+        tx.pragma_update(None, "user_version", 31i64)?;
         tx.commit()?;
         migrated = true;
     }

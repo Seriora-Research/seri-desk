@@ -288,6 +288,60 @@ describe("mcpOverlap generic descriptor matching", () => {
       accounts,
     );
     expect(regEntry?.descriptor.id).toBe("sentry");
+
+    const publicDescriptor: ConnectorDescriptor_Serialize = {
+      id: "deepwiki",
+      displayName: "DeepWiki",
+      tagline: "Public GitHub repo wikis",
+      category: "research",
+      backend: "mcp-remote",
+      iconKey: "deepwiki",
+      docsUrl: null,
+      capabilities: {
+        chatChannel: false,
+        tools: true,
+        triggers: false,
+        remoteApprovals: false,
+        streamingEdits: false,
+        threads: false,
+        attachmentsIn: false,
+        attachmentsOut: false,
+        reactions: false,
+      },
+      authModes: [
+        {
+          id: "public-mcp",
+          label: "1-Click Connect",
+          badge: "No Login",
+          description: "Zero-auth public MCP",
+          unlockedCapabilities: {
+            chatChannel: false,
+            tools: true,
+            triggers: false,
+            remoteApprovals: false,
+            streamingEdits: false,
+            threads: false,
+            attachmentsIn: false,
+            attachmentsOut: false,
+            reactions: false,
+          },
+          flow: {
+            kind: "public-mcp",
+            mcpEndpointUrl: "https://mcp.deepwiki.com/mcp",
+            scopesSummary: [],
+          },
+        },
+      ],
+      mcpEndpointAliases: ["https://mcp.deepwiki.com/sse"],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    };
+    const deepwikiMatch = findManagedConnectorForMcpUrl(
+      "https://mcp.deepwiki.com/mcp",
+      [...DESCRIPTORS, publicDescriptor],
+      [],
+    );
+    expect(deepwikiMatch?.descriptor.id).toBe("deepwiki");
     expect(regEntry?.connectedAccount).toBeNull();
   });
 });

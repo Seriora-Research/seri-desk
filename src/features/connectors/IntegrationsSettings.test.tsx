@@ -366,22 +366,38 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
     expect(within(view).getByTestId("connector-card-dropbox")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-box")).toBeInTheDocument();
 
-    // Clear category filter and search across all 40 integrations by keyword/alias via top input.
+    // Clear category filter and search across all 65 integrations by keyword/alias via top input.
     fireEvent.click(within(view).getByTestId("integrations-clear-filter-btn"));
     const searchInput = within(view).getByTestId("connector-catalog-search");
     fireEvent.change(searchInput, { target: { value: "postgres" } });
 
     expect(within(view).getByTestId("integrations-search-summary")).toHaveTextContent(
-      /2 built-in integrations matching "postgres"/i,
+      /4 built-in integrations matching "postgres"/i,
     );
     expect(within(view).getByTestId("connector-card-supabase")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-neon")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-prisma")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-planetscale")).toBeInTheDocument();
     expect(within(view).queryByTestId("connector-card-github")).not.toBeInTheDocument();
     expect(within(view).queryByTestId("connector-card-stripe")).not.toBeInTheDocument();
 
-    // Search by business keyword ("payments") finds Stripe immediately.
+    // Search by business keyword ("payments") finds Stripe, PayPal, and Square.
     fireEvent.change(searchInput, { target: { value: "payments" } });
     expect(within(view).getByTestId("connector-card-stripe")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-paypal")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-square")).toBeInTheDocument();
     expect(within(view).queryByTestId("connector-card-neon")).not.toBeInTheDocument();
+
+    // Search DeepWiki and connect with 1-click zero-auth Public MCP flow.
+    fireEvent.change(searchInput, { target: { value: "deepwiki" } });
+    expect(within(view).getByTestId("connector-card-deepwiki")).toBeInTheDocument();
+    fireEvent.click(within(view).getByTestId("connector-connect-btn-deepwiki"));
+    const deepwikiSetup = await within(view).findByTestId("connector-setup-deepwiki");
+    fireEvent.click(within(deepwikiSetup).getByTestId("connector-public-connect-btn"));
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(1);
+    });
+    expect(store.getState().connectorAccounts[0]?.connectorId).toBe("deepwiki");
+    expect(store.getState().connectorAccounts[0]?.authKind).toBe("public-mcp");
   });
 });

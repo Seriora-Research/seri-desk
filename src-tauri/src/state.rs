@@ -16,15 +16,15 @@ use seri_extensions::{
 use seri_providers::{
     CatalogModel, GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient,
 };
+use seri_remote::RemoteAccessManager;
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::db::Database;
 use seri_storage::models::SessionAgentState;
 use seri_storage::secrets::{MemorySecretStore, OsKeychainStore, SecretStore};
 use seri_storage::StorageError;
-use seri_tools::{
-    BackgroundProcessManager, BrowserConfig, BrowserManager, CheckpointStore, EolCache, LspConfig,
-    LspManager,
-};
+use seri_sync::SyncEngine;
+use seri_terminal::TerminalManager;
+use seri_tools::{BrowserConfig, BrowserManager, CheckpointStore, EolCache, LspConfig, LspManager};
 use seri_voice::VoiceManager;
 use tauri::http::{header, Response, StatusCode};
 use tauri::Manager;
@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::acp::AcpRuntimeManager;
 use crate::recovery::{RecoveryManager, WakeLockChangedPayload, WAKE_LOCK_CHANGED_EVENT};
+use crate::terminal::{list_projected_bg_processes, TERMINALS_UPDATED_EVENT};
 use crate::voice::{VOICE_DOWNLOAD_PROGRESS_EVENT, VOICE_SESSION_EVENT};
 use crate::wakelock::WakeLockManager;
 
@@ -278,8 +279,11 @@ pub struct AppState {
     pub last_background_update_check: Arc<Mutex<Option<Instant>>>,
     pub wake_lock: WakeLockManager,
     pub recovery: RecoveryManager,
-    pub bg_processes: Arc<BackgroundProcessManager>,
+    pub terminals: Arc<TerminalManager>,
     pub voice: Arc<VoiceManager>,
+    pub remote: Arc<RemoteAccessManager>,
+    pub sync: Arc<SyncEngine>,
+    pub sync_runtime: Arc<crate::sync::SyncRuntime>,
 }
 
 impl AppState {
@@ -367,6 +371,18 @@ impl AppState {
         }
         let trajectories = TrajectoryRecorder::new(db.clone());
         let voice = Arc::new(VoiceManager::new(data_dir.join("voice-models")));
+        let remote_config = crate::remote::load_remote_host_config(&db);
+        let remote = Arc::new(RemoteAccessManager::new(remote_config));
+        let _ = db.ensure_sync_device_state(&crate::sync::default_device_name());
+        let sync = Arc::new(SyncEngine::new(
+            db.clone(),
+            artifacts.clone(),
+            memories.clone(),
+            policies.clone(),
+            data_dir.join("skills"),
+            Arc::clone(&secrets),
+        ));
+        let sync_runtime = Arc::new(crate::sync::SyncRuntime::new());
         {
             let session_emitter = Arc::clone(&ui_events);
             voice.set_on_session_event(Arc::new(move |evt| {
@@ -393,6 +409,7 @@ impl AppState {
                 }
             }));
         }
+        let terminal_runtime_dir = data_dir.join("runtime");
         let state = Self {
             db,
             artifacts,
@@ -447,13 +464,16 @@ impl AppState {
             last_background_update_check: Arc::new(Mutex::new(None)),
             wake_lock: WakeLockManager::new(),
             recovery: RecoveryManager::new(),
-            bg_processes: Arc::new(BackgroundProcessManager::new()),
+            terminals: Arc::new(TerminalManager::new(terminal_runtime_dir)),
             voice,
+            remote,
+            sync,
+            sync_runtime,
         };
-        let wl_for_bg = state.wake_lock.clone();
+        let wl_for_terms = state.wake_lock.clone();
         state
-            .bg_processes
-            .set_on_start_guard(Arc::new(move || Box::new(wl_for_bg.acquire())));
+            .terminals
+            .set_on_task_guard(Some(Arc::new(move || Box::new(wl_for_terms.acquire()))));
 
         let mut state = state;
         let allow_http_loopback = cfg!(debug_assertions)
@@ -513,18 +533,26 @@ impl AppState {
                     }
                 }
             }));
-        let ui_events_bg = Arc::clone(&self.ui_events);
-        self.bg_processes.set_on_change(Arc::new(move |list| {
-            let emit = ui_events_bg
+        let ui_events_term = Arc::clone(&self.ui_events);
+        self.terminals.set_on_change(Some(Arc::new(move |list| {
+            let emit = ui_events_term
                 .read()
                 .ok()
                 .and_then(|guard| guard.as_ref().cloned());
             if let Some(emit) = emit {
-                if let Ok(value) = serde_json::to_value(list) {
-                    emit(BG_PROCESSES_UPDATED_EVENT, value);
+                if let Ok(value) = serde_json::to_value(&list) {
+                    emit(TERMINALS_UPDATED_EVENT, value);
+                }
+                let bg_list: Vec<_> = list
+                    .iter()
+                    .filter(|m| m.kind == seri_terminal::TerminalKind::Task)
+                    .map(seri_tools::terminal_meta_to_bg_summary)
+                    .collect();
+                if let Ok(bg_value) = serde_json::to_value(&bg_list) {
+                    emit(BG_PROCESSES_UPDATED_EVENT, bg_value);
                 }
             }
-        }));
+        })));
         let ui_events_queue = Arc::clone(&self.ui_events);
         self.message_queue.set_on_change(Arc::new(move |payload| {
             let emit = ui_events_queue
@@ -540,11 +568,12 @@ impl AppState {
     }
 
     pub fn running_bg_task_descriptions(&self, session_id: &str) -> Vec<String> {
-        self.bg_processes
+        let _ = list_projected_bg_processes;
+        self.terminals
             .list_for_session(session_id)
             .into_iter()
-            .filter(|p| p.status.is_running())
-            .map(|p| format!("{}: {} (running)", p.id, p.label))
+            .filter(|t| t.activity.is_alive())
+            .map(|t| format!("{}: {} ({:?})", t.id, t.label, t.activity))
             .collect()
     }
 
@@ -588,6 +617,9 @@ impl AppState {
         agent_state: SessionAgentState,
     ) {
         let _ = self.db.update_session_agent_state(session_id, agent_state);
+        if agent_state != SessionAgentState::Working {
+            self.sync_runtime.notify_local_change();
+        }
         let emitter = self
             .ui_events
             .read()

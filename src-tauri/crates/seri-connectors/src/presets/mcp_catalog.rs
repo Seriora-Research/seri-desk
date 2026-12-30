@@ -74,6 +74,13 @@ struct RemoteMcpPreset {
 }
 
 fn build_remote_mcp_connector(spec: RemoteMcpPreset) -> Arc<dyn Connector> {
+    build_remote_mcp_connector_with_scopes(spec, &[])
+}
+
+fn build_remote_mcp_connector_with_scopes(
+    spec: RemoteMcpPreset,
+    fallback_scopes: &'static [&'static str],
+) -> Arc<dyn Connector> {
     let mut auth_modes = Vec::new();
 
     if let Some(local) = spec.local_import {
@@ -100,7 +107,7 @@ fn build_remote_mcp_connector(spec: RemoteMcpPreset) -> Arc<dyn Connector> {
         flow: AuthFlowSpec::McpOAuth {
             mcp_endpoint_url: spec.oauth_endpoint_url.to_string(),
             readonly_endpoint_url: spec.readonly_endpoint_url.map(ToOwned::to_owned),
-            fallback_scopes: vec![],
+            fallback_scopes: fallback_scopes.iter().map(|s| (*s).to_string()).collect(),
             scopes_summary: spec
                 .scopes_summary
                 .iter()
@@ -165,6 +172,55 @@ fn build_remote_mcp_connector(spec: RemoteMcpPreset) -> Arc<dyn Connector> {
         connector = connector.with_auth_header(header, prefix);
     }
     Arc::new(connector)
+}
+
+struct PublicMcpPreset {
+    id: &'static str,
+    display_name: &'static str,
+    tagline: &'static str,
+    category: ConnectorCategory,
+    docs_url: &'static str,
+    endpoint_url: &'static str,
+    mcp_endpoint_aliases: &'static [&'static str],
+    connect_description: &'static str,
+    scopes_summary: &'static [&'static str],
+}
+
+fn build_public_mcp_connector(spec: PublicMcpPreset) -> Arc<dyn Connector> {
+    let descriptor = ConnectorDescriptor {
+        id: spec.id.to_string(),
+        display_name: spec.display_name.to_string(),
+        tagline: spec.tagline.to_string(),
+        category: spec.category,
+        backend: ConnectorBackendKind::McpRemote,
+        icon_key: spec.id.to_string(),
+        docs_url: Some(spec.docs_url.to_string()),
+        capabilities: tools_only_caps(),
+        auth_modes: vec![ConnectorAuthMode {
+            id: "public-mcp".to_string(),
+            label: "1-Click Connect".to_string(),
+            badge: Some("No Login".to_string()),
+            description: spec.connect_description.to_string(),
+            unlocked_capabilities: tools_only_caps(),
+            flow: AuthFlowSpec::PublicMcp {
+                mcp_endpoint_url: spec.endpoint_url.to_string(),
+                scopes_summary: spec
+                    .scopes_summary
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
+            },
+        }],
+        mcp_endpoint_aliases: spec
+            .mcp_endpoint_aliases
+            .iter()
+            .map(|u| (*u).to_string())
+            .collect(),
+        account_config_schema: vec![],
+        binding_config_schema: vec![],
+    };
+
+    Arc::new(McpBackedConnector::new(descriptor, spec.endpoint_url, None))
 }
 
 /// Declarative first-class Remote MCP connectors.
@@ -551,6 +607,106 @@ pub fn builtin_mcp_connectors() -> Vec<Arc<dyn Connector>> {
             local_import: None,
             api_key: None,
         },
+        RemoteMcpPreset {
+            id: "calcom",
+            display_name: "Cal.com",
+            tagline: "Inspect availability, event types, and bookings via Cal.com MCP.",
+            category: ConnectorCategory::Business,
+            docs_url: "https://cal.com/docs",
+            oauth_endpoint_url: "https://mcp.cal.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Cal.com in your browser.",
+            scopes_summary: &[
+                "Inspect availability, event types, and scheduled bookings",
+                "Create or reschedule bookings when approved by your Permission Gate",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "paypal",
+            display_name: "PayPal",
+            tagline: "Query invoices, transactions, orders, and disputes via PayPal MCP.",
+            category: ConnectorCategory::Business,
+            docs_url: "https://developer.paypal.com/ai-tools/mcp-server",
+            oauth_endpoint_url: "https://mcp.paypal.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with PayPal in your browser.",
+            scopes_summary: &[
+                "Search transactions, invoices, and dispute records",
+                "Creating or modifying invoices requires Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "square",
+            display_name: "Square",
+            tagline: "Inspect catalog items, orders, payments, and customers via Square MCP.",
+            category: ConnectorCategory::Business,
+            docs_url: "https://developer.squareup.com/docs/mcp",
+            oauth_endpoint_url: "https://mcp.squareup.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Square in your browser.",
+            scopes_summary: &[
+                "Read orders, catalog items, customers, and payment history",
+                "Mutating merchant actions require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "klaviyo",
+            display_name: "Klaviyo",
+            tagline: "Analyze email campaigns, flows, segments, and profiles via Klaviyo MCP.",
+            category: ConnectorCategory::Business,
+            docs_url: "https://developers.klaviyo.com/en/docs/klaviyo_mcp_server",
+            oauth_endpoint_url: "https://mcp.klaviyo.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Klaviyo in your browser.",
+            scopes_summary: &[
+                "Inspect campaigns, flows, lists, segments, and marketing metrics",
+                "Sending or modifying campaigns requires Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "mailchimp",
+            display_name: "Mailchimp",
+            tagline: "Inspect audiences, campaigns, reports, and segments via Mailchimp MCP.",
+            category: ConnectorCategory::Business,
+            docs_url: "https://mailchimp.com/developer/mcp/",
+            oauth_endpoint_url: "https://mcp.mailchimp.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Mailchimp in your browser.",
+            scopes_summary: &[
+                "Read audiences, campaign performance reports, and segments",
+                "Drafting or sending campaigns requires Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
         // ─────────────────────────────────────────────────────────────────────
         // Design & Creative
         // ─────────────────────────────────────────────────────────────────────
@@ -629,6 +785,66 @@ pub fn builtin_mcp_connectors() -> Vec<Arc<dyn Connector>> {
             scopes_summary: &[
                 "Inspect Webflow sites, CMS collections, and page metadata",
                 "CMS updates or publishing require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "framer",
+            display_name: "Framer",
+            tagline: "Inspect Framer projects, pages, styles, and CMS collections via Framer MCP.",
+            category: ConnectorCategory::Design,
+            docs_url: "https://www.framer.com/mcp/",
+            oauth_endpoint_url: "https://mcp.framer.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Framer in your browser to authorize project access.",
+            scopes_summary: &[
+                "Inspect Framer pages, design styles, and CMS collections",
+                "Project edits require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "elevenlabs",
+            display_name: "ElevenLabs",
+            tagline: "Generate speech, sound effects, voices, and manage voice agents via ElevenLabs MCP.",
+            category: ConnectorCategory::Design,
+            docs_url: "https://elevenlabs.io/docs/eleven-agents/customization/tools/mcp",
+            oauth_endpoint_url: "https://api.elevenlabs.io/v1/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with ElevenLabs in your browser.",
+            scopes_summary: &[
+                "Browse voices, speech history, and ElevenAgents configuration",
+                "Audio generation and agent edits require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "mux",
+            display_name: "Mux",
+            tagline: "Inspect video assets, live streams, playback IDs, and viewer metrics via Mux MCP.",
+            category: ConnectorCategory::Design,
+            docs_url: "https://www.mux.com/docs",
+            oauth_endpoint_url: "https://mcp.mux.com",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.mux.com/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Mux in your browser.",
+            scopes_summary: &[
+                "Inspect video assets, live streams, and Mux Data QoE metrics",
+                "Creating or deleting video assets requires Permission Gate approval",
             ],
             local_import: None,
             api_key: None,
@@ -962,6 +1178,259 @@ pub fn builtin_mcp_connectors() -> Vec<Arc<dyn Connector>> {
             local_import: None,
             api_key: None,
         },
+        RemoteMcpPreset {
+            id: "clerk",
+            display_name: "Clerk",
+            tagline: "Inspect applications, users, organizations, domains, and logs via Clerk MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server",
+            oauth_endpoint_url: "https://mcp.clerk.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Clerk in your browser.",
+            scopes_summary: &[
+                "Inspect Clerk applications, users, organizations, and auth logs",
+                "User or domain changes require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "resend",
+            display_name: "Resend",
+            tagline: "Inspect domains, audiences, emails, and send transactional mail via Resend MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://resend.com/docs/mcp-server",
+            oauth_endpoint_url: "https://mcp.resend.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Resend in your browser.",
+            scopes_summary: &[
+                "Inspect sending domains, contacts, broadcasts, and delivery logs",
+                "Sending emails or updating domains requires Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "API Key",
+                description: "Connect using a Resend API key (`re_...`).",
+                helper_label: "Create Resend API Key",
+                helper_url: "https://resend.com/api-keys",
+                hints: &[
+                    "Open Resend Dashboard -> API Keys and create a key.",
+                    "Paste the key (`re_...`) below.",
+                ],
+                field_label: "Resend API Key",
+                placeholder: "re_...",
+                prefix_hint: Some("re_"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "upstash",
+            display_name: "Upstash",
+            tagline: "Inspect serverless Redis, QStash queues, and Vector indexes via Upstash MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://upstash.com/docs",
+            oauth_endpoint_url: "https://mcp.upstash.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Upstash in your browser.",
+            scopes_summary: &[
+                "Inspect Redis databases, QStash queues, and usage metrics",
+                "Database mutations require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "grafana",
+            display_name: "Grafana",
+            tagline: "Query Prometheus metrics, Loki logs, dashboards, and alerts via Grafana MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://grafana.com/docs/grafana-cloud/",
+            oauth_endpoint_url: "https://mcp.grafana.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.grafana.com"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Grafana Cloud in your browser.",
+            scopes_summary: &[
+                "Query dashboards, PromQL metrics, Loki logs, and firing alerts",
+                "Dashboard or alert updates require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "digitalocean",
+            display_name: "DigitalOcean",
+            tagline: "Inspect Droplets, App Platform deploys, databases, and domains via DigitalOcean MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://docs.digitalocean.com/reference/mcp/",
+            oauth_endpoint_url: "https://mcp.digitalocean.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with DigitalOcean in your browser.",
+            scopes_summary: &[
+                "Inspect Droplets, App Platform services, managed databases, and logs",
+                "Infrastructure changes require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "prisma",
+            display_name: "Prisma",
+            tagline: "Inspect Prisma Postgres databases, schemas, and query insights via Prisma MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://www.prisma.io/docs/ai/tools/mcp-server",
+            oauth_endpoint_url: "https://mcp.prisma.io/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Prisma Console in your browser.",
+            scopes_summary: &[
+                "Inspect Prisma Postgres databases, schemas, and connection settings",
+                "Database creation or mutations require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "turso",
+            display_name: "Turso",
+            tagline: "Query edge libSQL/SQLite databases, groups, and schemas via Turso MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://docs.turso.tech",
+            oauth_endpoint_url: "https://mcp.turso.ai/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Turso in your browser.",
+            scopes_summary: &[
+                "Inspect Turso organizations, database groups, schemas, and queries",
+                "Schema writes require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "convex",
+            display_name: "Convex",
+            tagline: "Inspect Convex deployments, tables, functions, and live logs via Convex MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://docs.convex.dev",
+            oauth_endpoint_url: "https://mcp.convex.dev/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Convex in your browser.",
+            scopes_summary: &[
+                "Inspect Convex projects, tables, schemas, functions, and logs",
+                "Mutations or env changes require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "mongodb",
+            display_name: "MongoDB Atlas",
+            tagline: "Inspect Atlas clusters, collections, indexes, and aggregations via MongoDB MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://www.mongodb.com/docs/mcp-server/",
+            oauth_endpoint_url: "https://mcp.mongodb.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with MongoDB Atlas in your browser.",
+            scopes_summary: &[
+                "Inspect Atlas clusters, databases, collections, and schemas",
+                "Write operations require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "sanity",
+            display_name: "Sanity",
+            tagline: "Query GROQ documents, inspect schemas, and manage content via Sanity MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://www.sanity.io/docs/ai/mcp-server",
+            oauth_endpoint_url: "https://mcp.sanity.io",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.sanity.io/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Sanity in your browser.",
+            scopes_summary: &[
+                "Run GROQ queries and inspect Sanity datasets and schemas",
+                "Document edits or publishing require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "amplitude",
+            display_name: "Amplitude",
+            tagline: "Query product analytics charts, funnels, cohorts, and experiments via Amplitude MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://amplitude.com/docs/amplitude-ai/amplitude-mcp",
+            oauth_endpoint_url: "https://mcp.amplitude.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.eu.amplitude.com/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Amplitude in your browser.",
+            scopes_summary: &[
+                "Search charts, dashboards, funnels, cohorts, and event taxonomy",
+                "Chart or flag mutations require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "mixpanel",
+            display_name: "Mixpanel",
+            tagline: "Analyze funnels, retention, segmentation, and product events via Mixpanel MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://docs.mixpanel.com/docs/mcp",
+            oauth_endpoint_url: "https://mcp.mixpanel.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp-eu.mixpanel.com/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Mixpanel in your browser.",
+            scopes_summary: &[
+                "Query Mixpanel insights, funnels, retention, cohorts, and dashboards",
+            ],
+            local_import: None,
+            api_key: None,
+        },
         // ─────────────────────────────────────────────────────────────────────
         // Research & Docs
         // ─────────────────────────────────────────────────────────────────────
@@ -1067,10 +1536,147 @@ pub fn builtin_mcp_connectors() -> Vec<Arc<dyn Connector>> {
                 auth_header: Some(("x-api-key", "")),
             }),
         },
+        RemoteMcpPreset {
+            id: "huggingface",
+            display_name: "Hugging Face",
+            tagline: "Search ML models, datasets, research papers, and Spaces via Hugging Face MCP.",
+            category: ConnectorCategory::Research,
+            docs_url: "https://huggingface.co/docs",
+            oauth_endpoint_url: "https://huggingface.co/mcp",
+            api_key_endpoint_url: Some("https://huggingface.co/mcp"),
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Hugging Face in your browser.",
+            scopes_summary: &[
+                "Search models, datasets, arXiv papers, documentation, and Spaces",
+                "Repo writes or inference jobs require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "Access Token",
+                description: "Connect using a Hugging Face access token (`hf_...`).",
+                helper_label: "Create Hugging Face Token",
+                helper_url: "https://huggingface.co/settings/tokens",
+                hints: &[
+                    "Open Hugging Face Settings -> Access Tokens and create a read/fine-grained token.",
+                    "Paste the token (`hf_...`) below.",
+                ],
+                field_label: "Hugging Face Token",
+                placeholder: "hf_...",
+                prefix_hint: Some("hf_"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "tavily",
+            display_name: "Tavily",
+            tagline: "Run real-time AI web search, page extraction, and site mapping via Tavily MCP.",
+            category: ConnectorCategory::Research,
+            docs_url: "https://docs.tavily.com/documentation/mcp",
+            oauth_endpoint_url: "https://mcp.tavily.com/mcp",
+            api_key_endpoint_url: Some("https://mcp.tavily.com/mcp"),
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.tavily.com"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Tavily in your browser.",
+            scopes_summary: &[
+                "Run real-time web search, extract clean page content, and crawl domains",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "API Key",
+                description: "Connect using a Tavily API key (`tvly-...`).",
+                helper_label: "Get Tavily API Key",
+                helper_url: "https://app.tavily.com/home",
+                hints: &[
+                    "Open Tavily Dashboard and copy your API key.",
+                    "Paste the key (`tvly-...`) below.",
+                ],
+                field_label: "Tavily API Key",
+                placeholder: "tvly-...",
+                prefix_hint: Some("tvly-"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
     ];
 
-    presets
+    let mut connectors: Vec<Arc<dyn Connector>> = presets
         .into_iter()
         .map(build_remote_mcp_connector)
-        .collect()
+        .collect();
+
+    // Scoped OAuth presets whose authorization servers advertise broad/optional scope catalogs.
+    connectors.push(build_remote_mcp_connector_with_scopes(
+        RemoteMcpPreset {
+            id: "railway",
+            display_name: "Railway",
+            tagline:
+                "Inspect projects, services, deployments, variables, and logs via Railway MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://docs.railway.com/ai/mcp-server",
+            oauth_endpoint_url: "https://mcp.railway.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.railway.com"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Railway in your browser.",
+            scopes_summary: &[
+                "Inspect Railway projects, environments, deployments, and logs",
+                "Deployments and variable changes require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        &["workspace:member"],
+    ));
+
+    connectors.push(build_remote_mcp_connector_with_scopes(
+        RemoteMcpPreset {
+            id: "planetscale",
+            display_name: "PlanetScale",
+            tagline: "Inspect Vitess/Postgres databases, branches, deploy requests, and insights via PlanetScale MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://planetscale.com/docs/mcp-server",
+            oauth_endpoint_url: "https://mcp.pscale.dev/mcp/planetscale",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.pscale.dev"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with PlanetScale in your browser.",
+            scopes_summary: &[
+                "Inspect organizations, databases, branches, schemas, and query insights",
+                "Schema changes require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        &["read_databases", "read_branches", "read_organization"],
+    ));
+
+    // Zero-auth public remote MCP servers (instant 1-click connect).
+    connectors.push(build_public_mcp_connector(PublicMcpPreset {
+        id: "deepwiki",
+        display_name: "DeepWiki",
+        tagline:
+            "Ask architecture questions and read auto-generated wikis for any public GitHub repo.",
+        category: ConnectorCategory::Research,
+        docs_url: "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
+        endpoint_url: "https://mcp.deepwiki.com/mcp",
+        mcp_endpoint_aliases: &["https://mcp.deepwiki.com/sse"],
+        connect_description:
+            "Connect directly to DeepWiki's public MCP server — no account or API key required.",
+        scopes_summary: &[
+            "Read wiki structure and architecture docs for any public GitHub repository",
+            "Ask codebase questions grounded in DeepWiki's indexed documentation",
+        ],
+    }));
+
+    connectors
 }

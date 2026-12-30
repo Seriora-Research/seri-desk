@@ -209,6 +209,21 @@ export const commands = {
 	getBackgroundProcessLogs: (processId: string, tailLines: number | null, options?: InvokeOptions) => __TAURI_INVOKE<BackgroundProcessLogsView_Serialize>("get_background_process_logs", { processId, tailLines }, options),
 	stopBackgroundProcess: (processId: string, options?: InvokeOptions) => __TAURI_INVOKE<BackgroundProcessSummary_Serialize[]>("stop_background_process", { processId }, options),
 	dismissBackgroundProcess: (processId: string, options?: InvokeOptions) => __TAURI_INVOKE<BackgroundProcessSummary_Serialize[]>("dismiss_background_process", { processId }, options),
+	terminalListShells: (refresh: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<ShellProfile_Serialize[]>("terminal_list_shells", { refresh }, options),
+	terminalList: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<TerminalMeta_Serialize[]>("terminal_list", { projectId }, options),
+	terminalCreate: (input: TerminalCreateInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TerminalMeta_Serialize>("terminal_create", { input }, options),
+	terminalAttach: (terminalId: string, cols: number, rows: number, onEvent: Channel<TerminalStreamEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<TerminalMeta_Serialize>("terminal_attach", { terminalId, cols, rows, onEvent }, options),
+	terminalDetach: (terminalId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("terminal_detach", { terminalId }, options),
+	terminalWriteUser: (terminalId: string, data: string, expectedEpoch: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("terminal_write_user", { terminalId, data, expectedEpoch }, options),
+	terminalResize: (terminalId: string, cols: number, rows: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("terminal_resize", { terminalId, cols, rows }, options),
+	terminalAck: (terminalId: string, seq: number, ackedBytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("terminal_ack", { terminalId, seq, ackedBytes }, options),
+	terminalTakeControl: (terminalId: string, options?: InvokeOptions) => __TAURI_INVOKE<TerminalMeta_Serialize>("terminal_take_control", { terminalId }, options),
+	terminalHandBack: (terminalId: string, sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<TerminalMeta_Serialize>("terminal_hand_back", { terminalId, sessionId }, options),
+	terminalSetShare: (terminalId: string, allowAgentObserve: boolean, options?: InvokeOptions) => __TAURI_INVOKE<TerminalMeta_Serialize>("terminal_set_share", { terminalId, allowAgentObserve }, options),
+	terminalSignal: (terminalId: string, action: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("terminal_signal", { terminalId, action }, options),
+	terminalClose: (terminalId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("terminal_close", { terminalId }, options),
+	getTerminalConfig: (options?: InvokeOptions) => __TAURI_INVOKE<TerminalToolConfig_Serialize>("get_terminal_config", undefined, options),
+	updateTerminalConfig: (config: TerminalToolConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TerminalToolConfig_Serialize>("update_terminal_config", { config }, options),
 	getVoiceConfig: (options?: InvokeOptions) => __TAURI_INVOKE<VoiceConfigView_Serialize>("get_voice_config", undefined, options),
 	saveVoiceConfig: (input: SaveVoiceConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<VoiceConfigView_Serialize>("save_voice_config", { input }, options),
 	listAudioInputDevices: (options?: InvokeOptions) => __TAURI_INVOKE<AudioInputDeviceView[]>("list_audio_input_devices", undefined, options),
@@ -241,6 +256,35 @@ export const commands = {
 	saveTreeBlueprintFromSession: (input: SaveTreeBlueprintInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TreeBlueprint_Serialize>("save_tree_blueprint_from_session", { input }, options),
 	instantiateTreeBlueprint: (input: InstantiateTreeBlueprintInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<InstantiateTreeBlueprintResult_Serialize>("instantiate_tree_blueprint", { input }, options),
 	deleteTreeBlueprint: (blueprintId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_tree_blueprint", { blueprintId }, options),
+	getRemoteHostStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RemoteHostStatus_Serialize>("get_remote_host_status", undefined, options),
+	setRemoteHostEnabled: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<RemoteHostStatus_Serialize>("set_remote_host_enabled", { enabled }, options),
+	updateRemoteHostConfig: (input: UpdateRemoteConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RemoteHostStatus_Serialize>("update_remote_host_config", { input }, options),
+	startRemotePairing: (options?: InvokeOptions) => __TAURI_INVOKE<RemotePairingChallenge>("start_remote_pairing", undefined, options),
+	cancelRemotePairing: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_remote_pairing", undefined, options),
+	confirmRemotePairing: (requestId: string, deviceName: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PairedDeviceRecord_Serialize>("confirm_remote_pairing", { requestId, deviceName }, options),
+	rejectRemotePairing: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("reject_remote_pairing", { requestId }, options),
+	renamePairedDevice: (deviceId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<PairedDeviceRecord_Serialize>("rename_paired_device", { deviceId, name }, options),
+	revokePairedDevice: (deviceId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("revoke_paired_device", { deviceId }, options),
+	getSyncStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SyncStatusView_Serialize>("get_sync_status", undefined, options),
+	initializeSyncVault: (deviceName: string | null, options?: InvokeOptions) => __TAURI_INVOKE<InitSyncVaultResult>("initialize_sync_vault", { deviceName }, options),
+	joinSyncVault: (vaultId: string, recoveryCode: string, deviceName: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SyncStatusView_Serialize>("join_sync_vault", { vaultId, recoveryCode, deviceName }, options),
+	getSyncRecoveryCode: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_sync_recovery_code", undefined, options),
+	bindProjectLocalRoots: (projectId: string, roots: string[], options?: InvokeOptions) => __TAURI_INVOKE<Project_Serialize>("bind_project_local_roots", { projectId, roots }, options),
+	claimScheduleOwnership: (scheduleId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("claim_schedule_ownership", { scheduleId }, options),
+	claimConnectorOwnership: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("claim_connector_ownership", { accountId }, options),
+	probeSyncFolder: (folderPath: string, options?: InvokeOptions) => __TAURI_INVOKE<SyncFolderProbe_Serialize>("probe_sync_folder", { folderPath }, options),
+	configureSyncFolder: (input: ConfigureSyncFolderInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("configure_sync_folder", { input }, options),
+	configureSyncS3: (input: ConfigureSyncS3Input_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("configure_sync_s3", { input }, options),
+	configureSyncWebdav: (input: ConfigureSyncWebDavInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("configure_sync_webdav", { input }, options),
+	configureSyncGoogleDrive: (input: ConfigureSyncGoogleDriveInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("configure_sync_google_drive", { input }, options),
+	cancelSyncGoogleDriveAuth: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_sync_google_drive_auth", undefined, options),
+	disableSync: (options?: InvokeOptions) => __TAURI_INVOKE<SyncStatusView_Serialize>("disable_sync", undefined, options),
+	runSyncNow: (options?: InvokeOptions) => __TAURI_INVOKE<SyncRunReport>("run_sync_now", undefined, options),
+	startComputerPairing: (options?: InvokeOptions) => __TAURI_INVOKE<ComputerPairingInvite>("start_computer_pairing", undefined, options),
+	cancelComputerPairing: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_computer_pairing", undefined, options),
+	pairWithComputer: (inviteCode: string, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("pair_with_computer", { inviteCode }, options),
+	listTrustedP2pPeers: (options?: InvokeOptions) => __TAURI_INVOKE<TrustedPeerRecord_Serialize[]>("list_trusted_p2p_peers", undefined, options),
+	removeTrustedP2pPeer: (nodeId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("remove_trusted_p2p_peer", { nodeId }, options),
 };
 
 /* Types */
@@ -608,6 +652,8 @@ export type AuthFlowSpec = AuthFlowSpec_Serialize | AuthFlowSpec_Deserialize;
 export type AuthFlowSpec_Deserialize = 
 /**  Zero-config OAuth 2.1 PKCE using CIMD with automatic RFC 7591 DCR fallback. */
 { kind: "mcp-oauth"; mcpEndpointUrl: string; readonlyEndpointUrl?: string | null; fallbackScopes: string[]; scopesSummary: string[] } | 
+/**  Zero-auth public remote MCP server (1-click instant connect, no login required). */
+{ kind: "public-mcp"; mcpEndpointUrl: string; scopesSummary: string[] } | 
 /**  Standard OAuth 2.0 + PKCE with loopback callback. */
 { kind: "oauth-pkce"; authorizeUrl: string; tokenUrl: string; clientId?: string | null; scopes: string[]; scopesSummary: string[] } | 
 /**  RFC 8628 Device Authorization Flow (no client_secret, no loopback port). */
@@ -622,6 +668,8 @@ export type AuthFlowSpec_Deserialize =
 export type AuthFlowSpec_Serialize = 
 /**  Zero-config OAuth 2.1 PKCE using CIMD with automatic RFC 7591 DCR fallback. */
 { kind: "mcp-oauth"; mcpEndpointUrl: string; readonlyEndpointUrl: string | null; fallbackScopes: string[]; scopesSummary: string[] } | 
+/**  Zero-auth public remote MCP server (1-click instant connect, no login required). */
+{ kind: "public-mcp"; mcpEndpointUrl: string; scopesSummary: string[] } | 
 /**  Standard OAuth 2.0 + PKCE with loopback callback. */
 { kind: "oauth-pkce"; authorizeUrl: string; tokenUrl: string; clientId: string | null; scopes: string[]; scopesSummary: string[] } | 
 /**  RFC 8628 Device Authorization Flow (no client_secret, no loopback port). */
@@ -1027,6 +1075,13 @@ export type CompiledReflexDraft_Serialize = {
 	allowSelfHeal: boolean,
 };
 
+export type ComputerPairingInvite = {
+	code: string,
+	qrSvg: string,
+	nodeId: string,
+	expiresAtMs: number,
+};
+
 export type ConfigFieldSpec = ConfigFieldSpec_Serialize | ConfigFieldSpec_Deserialize;
 
 export type ConfigFieldSpec_Deserialize = {
@@ -1056,6 +1111,94 @@ export type ConfigFieldType = ConfigFieldType_Serialize | ConfigFieldType_Deseri
 export type ConfigFieldType_Deserialize = { kind: "text" } | { kind: "secret" } | { kind: "url" } | { kind: "toggle" } | { kind: "number"; min?: number | null; max?: number | null } | { kind: "select"; options: SelectOption[] } | { kind: "string-list" };
 
 export type ConfigFieldType_Serialize = { kind: "text" } | { kind: "secret" } | { kind: "url" } | { kind: "toggle" } | { kind: "number"; min: number | null; max: number | null } | { kind: "select"; options: SelectOption[] } | { kind: "string-list" };
+
+export type ConfigureSyncFolderInput = ConfigureSyncFolderInput_Serialize | ConfigureSyncFolderInput_Deserialize;
+
+export type ConfigureSyncFolderInput_Deserialize = {
+	folderPath: string,
+	deviceName?: string | null,
+	recoveryCode?: string | null,
+};
+
+export type ConfigureSyncFolderInput_Serialize = {
+	folderPath: string,
+	deviceName: string | null,
+	recoveryCode: string | null,
+};
+
+export type ConfigureSyncGoogleDriveInput = ConfigureSyncGoogleDriveInput_Serialize | ConfigureSyncGoogleDriveInput_Deserialize;
+
+export type ConfigureSyncGoogleDriveInput_Deserialize = {
+	clientId?: string | null,
+	clientSecret?: string | null,
+	deviceName?: string | null,
+	recoveryCode?: string | null,
+};
+
+export type ConfigureSyncGoogleDriveInput_Serialize = {
+	clientId: string | null,
+	clientSecret: string | null,
+	deviceName: string | null,
+	recoveryCode: string | null,
+};
+
+export type ConfigureSyncResult = ConfigureSyncResult_Serialize | ConfigureSyncResult_Deserialize;
+
+export type ConfigureSyncResult_Deserialize = {
+	status: SyncStatusView_Deserialize,
+	createdRecoveryCode?: string | null,
+	report: SyncRunReport,
+};
+
+export type ConfigureSyncResult_Serialize = {
+	status: SyncStatusView_Serialize,
+	createdRecoveryCode: string | null,
+	report: SyncRunReport,
+};
+
+export type ConfigureSyncS3Input = ConfigureSyncS3Input_Serialize | ConfigureSyncS3Input_Deserialize;
+
+export type ConfigureSyncS3Input_Deserialize = {
+	endpoint: string,
+	bucket: string,
+	region?: string | null,
+	prefix?: string | null,
+	accessKeyId: string,
+	secretAccessKey: string,
+	deviceName?: string | null,
+	recoveryCode?: string | null,
+};
+
+export type ConfigureSyncS3Input_Serialize = {
+	endpoint: string,
+	bucket: string,
+	region: string | null,
+	prefix: string | null,
+	accessKeyId: string,
+	secretAccessKey: string,
+	deviceName: string | null,
+	recoveryCode: string | null,
+};
+
+export type ConfigureSyncWebDavInput = ConfigureSyncWebDavInput_Serialize | ConfigureSyncWebDavInput_Deserialize;
+
+export type ConfigureSyncWebDavInput_Deserialize = {
+	baseUrl: string,
+	username?: string,
+	password?: string,
+	prefix?: string | null,
+	deviceName?: string | null,
+	recoveryCode?: string | null,
+};
+
+export type ConfigureSyncWebDavInput_Serialize = {
+	baseUrl: string,
+	username: string,
+	password: string,
+	prefix: string | null,
+	deviceName: string | null,
+	recoveryCode: string | null,
+};
 
 export type ConnectConnectorSecretInput = ConnectConnectorSecretInput_Serialize | ConnectConnectorSecretInput_Deserialize;
 
@@ -1443,6 +1586,20 @@ export type CredentialAccountsOverview_Serialize = {
 
 export type CredentialKind = "apiKey" | "subscription" | "local";
 
+export type CustomShellConfig = CustomShellConfig_Serialize | CustomShellConfig_Deserialize;
+
+export type CustomShellConfig_Deserialize = {
+	label?: string | null,
+	executable: string,
+	args?: string[],
+};
+
+export type CustomShellConfig_Serialize = {
+	label: string | null,
+	executable: string,
+	args: string[],
+};
+
 export type DenialKind = "blocked" | "declined" | "hook" | "containment";
 
 export type DesktopPreferences = DesktopPreferences_Serialize | DesktopPreferences_Deserialize;
@@ -1701,6 +1858,12 @@ export type ImportConnectorLocalInput_Serialize = {
 	projectId: string | null,
 };
 
+export type InitSyncVaultResult = {
+	vaultId: string,
+	recoveryCode: string,
+	deviceId: string,
+};
+
 export type InstantiateTreeBlueprintInput = InstantiateTreeBlueprintInput_Serialize | InstantiateTreeBlueprintInput_Deserialize;
 
 export type InstantiateTreeBlueprintInput_Deserialize = {
@@ -1763,15 +1926,15 @@ export type IntegrationThreadMeta_Serialize = {
 
 export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Deserialize;
 
-export type InterruptRequest_Deserialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix?: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string } | { kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl?: string | null };
+export type InterruptRequest_Deserialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix?: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string } | { kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl?: string | null } | { kind: "terminal-handoff"; interruptId: string; terminalId: string; reason: TerminalHandoffReason; title: string; instructions: string; detectedPrompt?: string | null };
 
-export type InterruptRequest_Serialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string } | { kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl: string | null };
+export type InterruptRequest_Serialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string } | { kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl: string | null } | { kind: "terminal-handoff"; interruptId: string; terminalId: string; reason: TerminalHandoffReason; title: string; instructions: string; detectedPrompt: string | null };
 
 export type InterruptResponse = InterruptResponse_Serialize | InterruptResponse_Deserialize;
 
-export type InterruptResponse_Deserialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note?: string | null; grantedPrefix?: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText?: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Deserialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback?: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note?: string | null };
+export type InterruptResponse_Deserialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note?: string | null; grantedPrefix?: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText?: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Deserialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback?: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note?: string | null } | { kind: "terminal-handoff-decision"; action: TerminalHandoffAction; note?: string | null };
 
-export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note: string | null };
+export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note: string | null } | { kind: "terminal-handoff-decision"; action: TerminalHandoffAction; note: string | null };
 
 export type IsolationLevel = IsolationLevel_Serialize | IsolationLevel_Deserialize;
 
@@ -2211,6 +2374,30 @@ export type ModelPricing_Serialize = {
 
 export type ModelTier = "local-small" | "standard" | "frontier";
 
+export type PairedDeviceRecord = PairedDeviceRecord_Serialize | PairedDeviceRecord_Deserialize;
+
+export type PairedDeviceRecord_Deserialize = {
+	id: string,
+	name: string,
+	platform: string,
+	role: PairedDeviceRole,
+	createdAtMs: number,
+	lastSeenMs?: number | null,
+	revokedAtMs?: number | null,
+};
+
+export type PairedDeviceRecord_Serialize = {
+	id: string,
+	name: string,
+	platform: string,
+	role: PairedDeviceRole,
+	createdAtMs: number,
+	lastSeenMs: number | null,
+	revokedAtMs: number | null,
+};
+
+export type PairedDeviceRole = "companion" | "desktop" | "host";
+
 export type PairingChallengeView = PairingChallengeView_Serialize | PairingChallengeView_Deserialize;
 
 export type PairingChallengeView_Deserialize = {
@@ -2247,6 +2434,15 @@ export type PendingPairingCandidate_Serialize = {
 	senderId: string,
 	senderDisplayName: string | null,
 	receivedAtMs: number,
+};
+
+export type PendingRemoteDevice = {
+	requestId: string,
+	deviceName: string,
+	platform: string,
+	confirmationCode: string,
+	requestedAtMs: number,
+	expiresAtMs: number,
 };
 
 export type PermissionDecisionKind = "allow-once" | "allow-project" | "allow-prefix" | "deny";
@@ -3035,6 +3231,61 @@ export type ReflexSuggestion = {
 	lastSeenMs: number,
 };
 
+export type RemoteBindMode = "lan" | "loopback";
+
+export type RemoteHostConfig = RemoteHostConfig_Serialize | RemoteHostConfig_Deserialize;
+
+export type RemoteHostConfig_Deserialize = {
+	enabled: boolean,
+	bindMode: RemoteBindMode,
+	port: number,
+	hostName: string,
+	publicBaseUrl?: string | null,
+};
+
+export type RemoteHostConfig_Serialize = {
+	enabled: boolean,
+	bindMode: RemoteBindMode,
+	port: number,
+	hostName: string,
+	publicBaseUrl: string | null,
+};
+
+export type RemoteHostStatus = RemoteHostStatus_Serialize | RemoteHostStatus_Deserialize;
+
+export type RemoteHostStatus_Deserialize = {
+	config: RemoteHostConfig_Deserialize,
+	running: boolean,
+	boundAddr?: string | null,
+	connectUrls: string[],
+	activeConnections: number,
+	onlineDeviceIds: string[],
+	pairedDevices: PairedDeviceRecord_Deserialize[],
+	pendingPairings: PendingRemoteDevice[],
+	activePairing?: RemotePairingChallenge | null,
+	lastError?: string | null,
+};
+
+export type RemoteHostStatus_Serialize = {
+	config: RemoteHostConfig_Serialize,
+	running: boolean,
+	boundAddr: string | null,
+	connectUrls: string[],
+	activeConnections: number,
+	onlineDeviceIds: string[],
+	pairedDevices: PairedDeviceRecord_Serialize[],
+	pendingPairings: PendingRemoteDevice[],
+	activePairing: RemotePairingChallenge | null,
+	lastError: string | null,
+};
+
+export type RemotePairingChallenge = {
+	pairUrl: string,
+	confirmationCode: string,
+	qrSvg: string,
+	expiresAtMs: number,
+};
+
 export type RestoreActionKind = "restore" | "delete" | "preserve";
 
 export type RestoreOutcome = {
@@ -3449,7 +3700,7 @@ export type ScheduleRunTriggerReason = "scheduled" | "catch-up" | "manual";
 
 export type ScheduleTargetKind = "prompt" | "reflex";
 
-export type SecretKind = "github-pat" | "github-token" | "aws-access-key" | "anthropic-key" | "sk-key" | "groq-key" | "xai-key" | "google-api-key" | "slack-token" | "telegram-bot-token" | "linear-token" | "webhook-url" | "gitlab-pat" | "jwt" | "private-key" | "bearer" | "url-credential" | "env-secret" | "known-secret" | "withheld";
+export type SecretKind = "github-pat" | "github-token" | "aws-access-key" | "anthropic-key" | "sk-key" | "groq-key" | "xai-key" | "google-api-key" | "slack-token" | "telegram-bot-token" | "linear-token" | "webhook-url" | "gitlab-pat" | "npm-token" | "pypi-token" | "hugging-face-token" | "gcp-oauth-token" | "age-secret-key" | "jwt" | "private-key" | "bearer" | "url-credential" | "env-secret" | "known-secret" | "withheld";
 
 export type SecretScanSummary = {
 	dbMessagesAffected: number,
@@ -3708,6 +3959,34 @@ export type SessionTranscriptView_Serialize = {
 export type SessionWorkspaceMode = "inherit" | "worktree";
 
 export type SetupHelperAction = { kind: "open-url"; label: string; url: string } | { kind: "copy-snippet"; label: string; snippet: string };
+
+export type ShellFamily = "power-shell" | "bash" | "zsh" | "fish" | "cmd" | "wsl" | "posix-sh" | "other";
+
+export type ShellProfile = ShellProfile_Serialize | ShellProfile_Deserialize;
+
+export type ShellProfile_Deserialize = {
+	id: string,
+	label: string,
+	family: ShellFamily,
+	executable: string,
+	defaultArgs?: string[],
+	isOsDefault: boolean,
+	supportsOsc133: boolean,
+	supportsCleanMode: boolean,
+	agentEligible: boolean,
+};
+
+export type ShellProfile_Serialize = {
+	id: string,
+	label: string,
+	family: ShellFamily,
+	executable: string,
+	defaultArgs: string[],
+	isOsDefault: boolean,
+	supportsOsc133: boolean,
+	supportsCleanMode: boolean,
+	agentEligible: boolean,
+};
 
 export type SkillSummaryView = SkillSummaryView_Serialize | SkillSummaryView_Deserialize;
 
@@ -4021,6 +4300,199 @@ export type SwarmWorkerRecord_Serialize = {
 
 export type SwarmWorkerStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
+export type SyncFolderProbe = SyncFolderProbe_Serialize | SyncFolderProbe_Deserialize;
+
+export type SyncFolderProbe_Deserialize = {
+	path: string,
+	folderName: string,
+	existingVaultId?: string | null,
+};
+
+export type SyncFolderProbe_Serialize = {
+	path: string,
+	folderName: string,
+	existingVaultId: string | null,
+};
+
+export type SyncRunReport = {
+	pushedSegment: boolean,
+	pushedOps: number,
+	pushedBlobs: number,
+	pulledSegments: number,
+	appliedOps: number,
+	pulledBlobs: number,
+	autoForkedSessions: number,
+	policyConflictsStaged: number,
+	syncedAtMs: number,
+};
+
+export type SyncStatusView = SyncStatusView_Serialize | SyncStatusView_Deserialize;
+
+export type SyncStatusView_Deserialize = {
+	configured: boolean,
+	deviceId: string,
+	deviceName: string,
+	vaultId?: string | null,
+	transportKind: SyncTransportKind,
+	transportLabel?: string | null,
+	lastSyncAtMs?: number | null,
+	lastError?: string | null,
+};
+
+export type SyncStatusView_Serialize = {
+	configured: boolean,
+	deviceId: string,
+	deviceName: string,
+	vaultId: string | null,
+	transportKind: SyncTransportKind,
+	transportLabel: string | null,
+	lastSyncAtMs: number | null,
+	lastError: string | null,
+};
+
+export type SyncTransportKind = "none" | "folder" | "google-drive" | "s3" | "web-dav" | "iroh-peer";
+
+export type TerminalActivityState = TerminalActivityState_Serialize | TerminalActivityState_Deserialize;
+
+export type TerminalActivityState_Deserialize = { kind: "starting" } | { kind: "prompt-ready" } | { kind: "running"; foregroundProcess?: string | null } | { kind: "awaiting-input"; promptTail: string; sensitive: boolean } | { kind: "alt-screen-tui"; foregroundProcess?: string | null } | { kind: "exited"; exitCode: number } | { kind: "stopped" };
+
+export type TerminalActivityState_Serialize = { kind: "starting" } | { kind: "prompt-ready" } | { kind: "running"; foregroundProcess: string | null } | { kind: "awaiting-input"; promptTail: string; sensitive: boolean } | { kind: "alt-screen-tui"; foregroundProcess: string | null } | { kind: "exited"; exitCode: number } | { kind: "stopped" };
+
+export type TerminalCreateInput = TerminalCreateInput_Serialize | TerminalCreateInput_Deserialize;
+
+export type TerminalCreateInput_Deserialize = {
+	projectId: string,
+	sessionId?: string | null,
+	scope?: TerminalScope | null,
+	label?: string | null,
+	workingDir?: string | null,
+	shellId?: string | null,
+	cols?: number | null,
+	rows?: number | null,
+};
+
+export type TerminalCreateInput_Serialize = {
+	projectId: string,
+	sessionId: string | null,
+	scope: TerminalScope | null,
+	label: string | null,
+	workingDir: string | null,
+	shellId: string | null,
+	cols: number | null,
+	rows: number | null,
+};
+
+export type TerminalHandoffAction = "continue" | "cancel";
+
+export type TerminalHandoffReason = "secret-prompt" | "interactive-auth" | "tui-interaction" | "manual-step";
+
+export type TerminalKind = 
+/**  Persistent interactive shell (user or agent). */
+"shell" | 
+/**  Dedicated long-running process/task (dev server, build, watcher; unifies background tasks). */
+"task";
+
+export type TerminalLeaseState = TerminalLeaseState_Serialize | TerminalLeaseState_Deserialize;
+
+export type TerminalLeaseState_Deserialize = { kind: "agent-owned"; sessionId: string; turnId?: string | null; activeCallId?: string | null; leaseEpoch: number } | { kind: "user-owned"; allowAgentObserve: boolean; leaseEpoch: number } | { kind: "shared-observe"; ownerSessionId: string; leaseEpoch: number } | { kind: "paused-for-input"; sessionId: string; interruptId: string; reason: TerminalHandoffReason; secretBlind: boolean; leaseEpoch: number } | { kind: "orphaned"; lastSessionId?: string | null; leaseEpoch: number };
+
+export type TerminalLeaseState_Serialize = { kind: "agent-owned"; sessionId: string; turnId: string | null; activeCallId: string | null; leaseEpoch: number } | { kind: "user-owned"; allowAgentObserve: boolean; leaseEpoch: number } | { kind: "shared-observe"; ownerSessionId: string; leaseEpoch: number } | { kind: "paused-for-input"; sessionId: string; interruptId: string; reason: TerminalHandoffReason; secretBlind: boolean; leaseEpoch: number } | { kind: "orphaned"; lastSessionId: string | null; leaseEpoch: number };
+
+export type TerminalMeta = TerminalMeta_Serialize | TerminalMeta_Deserialize;
+
+export type TerminalMeta_Deserialize = {
+	id: string,
+	projectId: string,
+	sessionId?: string | null,
+	subagentRunId?: string | null,
+	scope: TerminalScope,
+	kind: TerminalKind,
+	label: string,
+	title: string,
+	shellId: string,
+	shellLabel: string,
+	shellFamily: ShellFamily,
+	initialCwd: string,
+	currentCwd: string,
+	command?: string | null,
+	workerLabel?: string | null,
+	worktreeBranch?: string | null,
+	size: TerminalSize,
+	lease: TerminalLeaseState_Deserialize,
+	activity: TerminalActivityState_Deserialize,
+	altScreen: boolean,
+	exitCode?: number | null,
+	startedAtMs: number,
+	finishedAtMs?: number | null,
+	lastActivityAtMs: number,
+	outputBytes: number,
+	unreadLines: number,
+	tailPreview: string,
+};
+
+export type TerminalMeta_Serialize = {
+	id: string,
+	projectId: string,
+	sessionId: string | null,
+	subagentRunId: string | null,
+	scope: TerminalScope,
+	kind: TerminalKind,
+	label: string,
+	title: string,
+	shellId: string,
+	shellLabel: string,
+	shellFamily: ShellFamily,
+	initialCwd: string,
+	currentCwd: string,
+	command: string | null,
+	workerLabel: string | null,
+	worktreeBranch: string | null,
+	size: TerminalSize,
+	lease: TerminalLeaseState_Serialize,
+	activity: TerminalActivityState_Serialize,
+	altScreen: boolean,
+	exitCode: number | null,
+	startedAtMs: number,
+	finishedAtMs: number | null,
+	lastActivityAtMs: number,
+	outputBytes: number,
+	unreadLines: number,
+	tailPreview: string,
+};
+
+export type TerminalScope = "session" | "project";
+
+export type TerminalSize = {
+	cols: number,
+	rows: number,
+};
+
+export type TerminalStreamEvent = TerminalStreamEvent_Serialize | TerminalStreamEvent_Deserialize;
+
+export type TerminalStreamEvent_Deserialize = { kind: "snapshot"; seq: number; ansi: string; cols: number; rows: number; dropped_bytes: number } | { kind: "deltaUtf8"; seq: number; data: string; byte_len: number } | { kind: "deltaB64"; seq: number; data_b64: string; byte_len: number } | { kind: "closed"; exit_code?: number | null };
+
+export type TerminalStreamEvent_Serialize = { kind: "snapshot"; seq: number; ansi: string; cols: number; rows: number; dropped_bytes: number } | { kind: "deltaUtf8"; seq: number; data: string; byte_len: number } | { kind: "deltaB64"; seq: number; data_b64: string; byte_len: number } | { kind: "closed"; exit_code: number | null };
+
+export type TerminalToolConfig = TerminalToolConfig_Serialize | TerminalToolConfig_Deserialize;
+
+export type TerminalToolConfig_Deserialize = {
+	enabled: boolean,
+	defaultShellId?: string | null,
+	loadUserProfileForAgent: boolean,
+	allowWslForAgent: boolean,
+	osContainmentEnabled: boolean,
+	customShell?: CustomShellConfig_Deserialize | null,
+};
+
+export type TerminalToolConfig_Serialize = {
+	enabled: boolean,
+	defaultShellId: string | null,
+	loadUserProfileForAgent: boolean,
+	allowWslForAgent: boolean,
+	osContainmentEnabled: boolean,
+	customShell: CustomShellConfig_Serialize | null,
+};
+
 export type TodoItem = {
 	id: string,
 	content: string,
@@ -4099,6 +4571,28 @@ export type TreeBlueprint_Serialize = {
 	children: BlueprintChildSpec_Serialize[],
 	createdAtMs: number,
 	updatedAtMs: number,
+};
+
+export type TrustedPeerRecord = TrustedPeerRecord_Serialize | TrustedPeerRecord_Deserialize;
+
+export type TrustedPeerRecord_Deserialize = {
+	nodeId: string,
+	name: string,
+	directAddrs?: string[],
+	relayUrl?: string | null,
+	hostUrl?: string | null,
+	addedAtMs: number,
+	lastSeenMs?: number | null,
+};
+
+export type TrustedPeerRecord_Serialize = {
+	nodeId: string,
+	name: string,
+	directAddrs: string[],
+	relayUrl: string | null,
+	hostUrl: string | null,
+	addedAtMs: number,
+	lastSeenMs: number | null,
 };
 
 export type TurnEvent = TurnEvent_Serialize | TurnEvent_Deserialize;
@@ -4223,6 +4717,26 @@ export type UpdateProjectInput_Serialize = {
 	archived: boolean | null,
 	pinned: boolean | null,
 	defaultRoute: ProjectDefaultRoute_Serialize | null,
+};
+
+export type UpdateRemoteConfigInput = UpdateRemoteConfigInput_Serialize | UpdateRemoteConfigInput_Deserialize;
+
+export type UpdateRemoteConfigInput_Deserialize = {
+	enabled?: boolean | null,
+	bindMode?: RemoteBindMode | null,
+	port?: number | null,
+	hostName?: string | null,
+	/**  Set to `Some("")` to clear the custom URL. */
+	publicBaseUrl?: string | null,
+};
+
+export type UpdateRemoteConfigInput_Serialize = {
+	enabled: boolean | null,
+	bindMode: RemoteBindMode | null,
+	port: number | null,
+	hostName: string | null,
+	/**  Set to `Some("")` to clear the custom URL. */
+	publicBaseUrl: string | null,
 };
 
 export type UpdateScheduleInput = UpdateScheduleInput_Serialize | UpdateScheduleInput_Deserialize;
