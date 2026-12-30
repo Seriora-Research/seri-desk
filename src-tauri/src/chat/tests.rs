@@ -3476,3 +3476,133 @@ async fn send_session_mail_round_trips_prompt_and_reply_into_sender_without_wake
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn integration_sub_thread_parent_awareness_and_mailbox_isolation() {
+    let (_tmp, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Integration Threads Test".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Release v0.7".to_string()),
+        })
+        .unwrap();
+    let sibling = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("On-Call Ops".to_string()),
+        })
+        .unwrap();
+
+    let child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "telegram".to_string(),
+            account_id: None,
+            scope_label: Some("Lionel (DM)".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(child.parent_session_id.as_deref(), Some(parent.id.as_str()));
+    assert_eq!(
+        child.integration_thread.as_ref().unwrap().kind,
+        seri_storage::models::IntegrationThreadKind::Bridge
+    );
+
+    // Populate a realistic Telegram inbound exchange in the child session.
+    let inbound_json = serde_json::to_value(&ChatMessage {
+        role: MessageRole::User,
+        parts: vec![ContentPart::Text {
+            text: "<external_message connector=\"telegram\" sender=\"Lionel\">PR #188 green on Windows?</external_message>".to_string(),
+        }],
+    })
+    .unwrap();
+    let reply_json = serde_json::to_value(&ChatMessage {
+        role: MessageRole::Assistant,
+        parts: vec![ContentPart::Text {
+            text: "Yes, all 3 CI checks passed on Windows and macOS.".to_string(),
+        }],
+    })
+    .unwrap();
+    state
+        .db
+        .append_session_message(&child.id, "user", &inbound_json, "PR #188 green?", 100)
+        .unwrap();
+    state
+        .db
+        .append_session_message(&child.id, "assistant", &reply_json, "CI passed", 101)
+        .unwrap();
+
+    // Parent inspects child thread via read_session_summary and receives verbatim untrusted excerpt.
+    let parent_ctx = seri_core::ToolCallContext {
+        project_id: project.id.clone(),
+        session_id: parent.id.clone(),
+        workspace_roots: Vec::new(),
+        tool_call_id: "call-read-child".to_string(),
+    };
+    let summary_outcome = coordinator::execute_read_session_summary(
+        &state,
+        &parent_ctx,
+        &json!({ "target": child.id }),
+    );
+    let summary_json: serde_json::Value = match summary_outcome {
+        seri_core::ToolExecutionOutcome::Ok { output, .. } => {
+            serde_json::from_str(&output).unwrap()
+        }
+        other => panic!("expected Ok from read_session_summary, got {other:?}"),
+    };
+    let excerpt = summary_json["recentMessagesExcerpt"].as_str().unwrap();
+    assert!(excerpt.contains("<child_thread_excerpt"));
+    assert!(excerpt.contains("PR #188 green on Windows?"));
+    assert!(excerpt.contains("all 3 CI checks passed"));
+
+    // Child integration sub-thread CANNOT send mailbox messages to unrelated sibling sessions.
+    let child_ctx = seri_core::ToolCallContext {
+        project_id: project.id.clone(),
+        session_id: child.id.clone(),
+        workspace_roots: Vec::new(),
+        tool_call_id: "call-child-sibling".to_string(),
+    };
+    let blocked = coordinator::execute_send_session_message(
+        &state,
+        &child_ctx,
+        &json!({ "target": sibling.id, "body": "Lateral movement attempt" }),
+        0,
+        None,
+    );
+    assert!(
+        matches!(blocked, seri_core::ToolExecutionOutcome::Error { ref message } if message.contains("parent conversation")),
+        "expected child-to-sibling mailbox message to be blocked, got {blocked:?}"
+    );
+
+    // Bridge child messaging its own parent is allowed ONLY with auto-wake disabled.
+    let to_parent = coordinator::execute_send_session_message(
+        &state,
+        &child_ctx,
+        &json!({ "target": parent.id, "body": "Status note for parent", "wake": true }),
+        0,
+        None,
+    );
+    match to_parent {
+        seri_core::ToolExecutionOutcome::Ok { output, .. } => {
+            let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(parsed["woken"], false);
+        }
+        other => panic!("expected Ok for child-to-parent mail, got {other:?}"),
+    }
+}

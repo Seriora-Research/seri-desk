@@ -14,6 +14,7 @@ pub use supervisor::{
     TurnDispatchBridge,
 };
 pub use tool_provider::{
-    discover_project_connector_tools, wrap_connector_tool_output, ConnectorDiscoveryEnv,
-    DiscoveredConnectorTool, ProjectConnectorTools,
+    discover_project_connector_tools, discover_session_connector_tools, wrap_connector_tool_output,
+    ConnectorDiscoveryEnv, ConnectorToolScopeFilter, DiscoveredConnectorTool,
+    ProjectConnectorTools,
 };

@@ -13,9 +13,9 @@ use seri_core::{
 use seri_extensions::scan_for_injection;
 use seri_providers::{ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort};
 use seri_storage::models::{
-    CreateAgentSessionInput, MailboxContextRef, MailboxMessageKind, MailboxMessageStatus,
-    NewSessionMailInput, SessionAgentState, SessionMailRecord, SessionSummary,
-    SessionWorkspaceMode, StoredMessage,
+    CreateAgentSessionInput, IntegrationThreadKind, MailboxContextRef, MailboxMessageKind,
+    MailboxMessageStatus, NewSessionMailInput, SessionAgentState, SessionMailRecord,
+    SessionSummary, SessionWorkspaceMode, StoredMessage,
 };
 use seri_tools::{
     apply_worktree_to_base, create_session_worktree, discard_session_worktree,
@@ -792,7 +792,28 @@ pub(super) fn execute_send_session_message(
         };
     }
 
-    let decision = evaluate_hop_guardrail(current_hop_depth, args.wake);
+    let sender_session = state.db.get_session(&ctx.session_id).ok().flatten();
+    let sender_integration = sender_session
+        .as_ref()
+        .and_then(|s| s.integration_thread.as_ref());
+    if sender_integration.is_some() {
+        let allowed_parent = sender_session
+            .as_ref()
+            .and_then(|s| s.parent_session_id.as_deref());
+        if allowed_parent != Some(target.id.as_str()) {
+            return ToolExecutionOutcome::Error {
+                message: "Integration sub-threads may only send mailbox updates to their parent conversation.".to_string(),
+            };
+        }
+    }
+
+    let effective_wake =
+        if sender_integration.is_some_and(|meta| meta.kind == IntegrationThreadKind::Bridge) {
+            false
+        } else {
+            args.wake
+        };
+    let decision = evaluate_hop_guardrail(current_hop_depth, effective_wake);
     let corr = correlation_id
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -875,6 +896,7 @@ pub(super) fn execute_list_project_sessions(
             json!({
                 "id": s.id,
                 "isCurrent": s.id == ctx.session_id,
+                "parentSessionId": s.parent_session_id,
                 "agentName": s.agent_name,
                 "title": s.title,
                 "modelProvider": s.model_provider,
@@ -883,6 +905,7 @@ pub(super) fn execute_list_project_sessions(
                 "unreadMailCount": s.unread_mail_count,
                 "workspaceMode": s.workspace_mode,
                 "worktreeBranch": s.worktree_branch,
+                "integrationThread": s.integration_thread,
                 "updatedAtMs": s.updated_at_ms,
             })
         })
@@ -957,16 +980,49 @@ pub(super) fn execute_read_session_summary(
         .map(|n| format!("@{n}"))
         .unwrap_or_else(|| target.title.clone());
 
+    let effective_recent_limit = args
+        .recent_messages_limit
+        .or_else(|| target.integration_thread.as_ref().map(|_| 6));
+    let recent_excerpt = effective_recent_limit.and_then(|limit| {
+        let rows = state
+            .db
+            .load_recent_session_messages(&target.id, limit as usize)
+            .ok()?;
+        let lines: Vec<String> = rows
+            .iter()
+            .filter(|row| row.role == "user" || row.role == "assistant")
+            .filter_map(|row| {
+                let raw = extract_stored_message_text(row)?;
+                let redacted = seri_storage::redact::redact_text(&raw).text;
+                let clipped = truncate_chars(&redacted, 1_200);
+                let safe = clipped.replace("</child_thread_excerpt>", "<\\/child_thread_excerpt>");
+                Some(format!("[{}] {}", row.role, safe))
+            })
+            .collect();
+        if lines.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "<child_thread_excerpt session_id=\"{}\" untrusted=\"true\">\n{}\n</child_thread_excerpt>",
+                target.id,
+                lines.join("\n---\n")
+            ))
+        }
+    });
+
     let output = json!({
         "sessionId": target.id,
+        "parentSessionId": target.parent_session_id,
         "agentName": target.agent_name,
         "title": target.title,
         "agentState": target.agent_state,
         "unreadMailCount": target.unread_mail_count,
         "messageCount": message_count,
         "worktreeBranch": target.worktree_branch,
+        "integrationThread": target.integration_thread,
         "recap": recap,
         "latestAssistantReply": latest_reply,
+        "recentMessagesExcerpt": recent_excerpt,
     })
     .to_string();
 
@@ -1091,6 +1147,14 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
             speed_mode: None,
         };
 
+        let propagated_origin = claimed
+            .iter()
+            .filter_map(|m| m.from_session_id.as_deref())
+            .filter_map(|sid| state.db.get_session(sid).ok().flatten())
+            .find_map(|s| s.integration_thread.map(|it| it.connector_id))
+            .map(|connector_id| seri_tools::TurnOrigin::ExternalConnector { connector_id })
+            .unwrap_or_default();
+
         let bg_state = state.clone();
         let bg_session_id = session_id.clone();
         let bg_project_id = session.project_id.clone();
@@ -1102,7 +1166,7 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
                 correlation_id,
                 is_background_mailbox: true,
                 is_recovery_continuation: false,
-                ..Default::default()
+                tool_turn_origin: propagated_origin,
             },
             move |event| {
                 bg_state.emit_background_turn_event(&bg_session_id, &bg_project_id, event);

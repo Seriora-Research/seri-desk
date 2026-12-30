@@ -6,8 +6,9 @@ use seri_core::{InterruptRequest, InterruptResponse, TurnEvent};
 use seri_extensions::{scan_for_injection, strip_invisible_unicode, McpClient};
 use seri_providers::OAuthSessionManager;
 use seri_storage::models::{
-    ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord, CreateSessionInput,
-    UpsertConnectorBindingInput, UpsertConnectorSessionLinkInput, GENERAL_PROJECT_ID,
+    ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
+    CreateIntegrationThreadInput, IntegrationThreadKind, UpsertConnectorBindingInput,
+    UpsertConnectorSessionLinkInput, GENERAL_PROJECT_ID,
 };
 use seri_storage::secrets::SecretStore;
 use seri_storage::Database;
@@ -47,6 +48,9 @@ pub struct BridgeRoutingPolicy {
     /// Whether `PermissionApproval` prompts are forwarded to the owner's DM (`AllowOnce` / `Deny` only).
     #[serde(default = "default_true")]
     pub remote_approvals_enabled: bool,
+    /// Optional parent conversation session ID under which bridged chat threads are nested.
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -907,11 +911,33 @@ async fn handle_inbound_message(
             Ok(Some(link)) => link.session_id,
             _ => {
                 let sender_label = env.sender_display_name.as_deref().unwrap_or(&env.sender_id);
-                let title = format!("{} · {sender_label}", env.connector_id);
-                let Ok(created) = db.create_session(CreateSessionInput {
-                    project_id: binding.project_id.clone(),
-                    title: Some(title),
-                }) else {
+                let resolved_parent = policy
+                    .parent_session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|pid| db.get_session(pid).ok().flatten())
+                    .filter(|s| s.project_id == binding.project_id)
+                    .map(|s| s.id);
+                let title = if resolved_parent.is_some() {
+                    sender_label.to_string()
+                } else {
+                    format!("{} · {sender_label}", env.connector_id)
+                };
+                let Ok(created) =
+                    db.create_integration_thread_session(CreateIntegrationThreadInput {
+                        project_id: binding.project_id.clone(),
+                        parent_session_id: resolved_parent,
+                        title: Some(title),
+                        connector_id: env.connector_id.clone(),
+                        account_id: Some(env.account_id.clone()),
+                        kind: IntegrationThreadKind::Bridge,
+                        scope_label: sender_label.to_string(),
+                        scoped_tools_only: false,
+                        read_only: false,
+                        watch_interval_mins: None,
+                    })
+                else {
                     return;
                 };
                 let _ = db.upsert_connector_session_link(UpsertConnectorSessionLinkInput {
@@ -1012,8 +1038,25 @@ async fn handle_inbound_message(
         external_chat_id: env.external_chat_id,
         external_thread_id: thread_key,
         binding_id: binding.id,
-        session_id,
+        session_id: session_id.clone(),
         last_inbound_msg_id: Some(env.external_message_id),
         last_outbound_msg_id: sent_id,
     });
+
+    let user_snip: String = clean_text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(110)
+        .collect();
+    let reply_snip: String = final_reply
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(140)
+        .collect();
+    let digest = format!("{sender_label}: \"{user_snip}\" → {reply_snip}");
+    let _ = db.update_integration_thread_digest(&session_id, &digest, true);
 }

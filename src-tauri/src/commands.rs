@@ -3238,6 +3238,39 @@ pub async fn confirm_connector_pairing(
     .await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn attach_integration_thread(
+    state: State<'_, AppState>,
+    input: crate::connectors::AttachIntegrationThreadInput,
+) -> Result<seri_storage::models::SessionSummary, String> {
+    crate::connectors::attach_integration_thread_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_integration_thread(
+    state: State<'_, AppState>,
+    input: crate::connectors::UpdateIntegrationThreadCmdInput,
+) -> Result<seri_storage::models::SessionSummary, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::update_integration_thread_impl(&state, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_integration_thread_read(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<seri_storage::models::SessionSummary, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::mark_integration_thread_read_impl(&state, &session_id)
+    })
+    .await
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

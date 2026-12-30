@@ -656,6 +656,20 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
     runtimeKind: session.runtimeKind ?? "native",
     acpAgentId: session.acpAgentId ?? null,
     acpSessionId: session.acpSessionId ?? null,
+    integrationThread: session.integrationThread
+      ? {
+          connectorId: session.integrationThread.connectorId,
+          accountId: session.integrationThread.accountId ?? null,
+          kind: session.integrationThread.kind,
+          scopeLabel: session.integrationThread.scopeLabel,
+          scopedToolsOnly: session.integrationThread.scopedToolsOnly,
+          readOnly: session.integrationThread.readOnly,
+          watchIntervalMins: session.integrationThread.watchIntervalMins ?? null,
+          unreadCount: session.integrationThread.unreadCount,
+          digestSummary: session.integrationThread.digestSummary,
+          digestUpdatedAtMs: session.integrationThread.digestUpdatedAtMs,
+        }
+      : null,
     createdAtMs: session.createdAtMs,
     updatedAtMs: session.updatedAtMs,
   };
@@ -2611,6 +2625,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         runtimeKind: "native",
         acpAgentId: null,
         acpSessionId: null,
+        integrationThread: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -2648,6 +2663,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         runtimeKind: isAcp ? "acp" : "native",
         acpAgentId: isAcp ? "antigravity" : null,
         acpSessionId: null,
+        integrationThread: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -6326,6 +6342,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           runtimeKind: "native",
           acpAgentId: null,
           acpSessionId: null,
+          integrationThread: null,
           createdAtMs: now + idx,
           updatedAtMs: now + idx + 1000,
         };

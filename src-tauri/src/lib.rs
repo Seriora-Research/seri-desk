@@ -253,6 +253,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::start_connector_pairing,
             commands::list_pending_pairings,
             commands::confirm_connector_pairing,
+            commands::attach_integration_thread,
+            commands::update_integration_thread,
+            commands::mark_integration_thread_read,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()

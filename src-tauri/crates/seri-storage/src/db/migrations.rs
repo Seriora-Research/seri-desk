@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 20;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 21;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -785,6 +785,27 @@ CREATE INDEX IF NOT EXISTS idx_connector_dedupe_expires
     ON connector_dedupe(expires_at_ms);
 "#;
 
+pub(super) const MIGRATION_V21_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS session_integration_threads (
+    session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    connector_id TEXT NOT NULL,
+    account_id TEXT REFERENCES connector_accounts(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('bridge', 'mcp-thread')),
+    scope_label TEXT NOT NULL DEFAULT '',
+    scoped_tools_only INTEGER NOT NULL DEFAULT 1,
+    read_only INTEGER NOT NULL DEFAULT 0,
+    watch_interval_mins INTEGER,
+    unread_count INTEGER NOT NULL DEFAULT 0,
+    digest_summary TEXT NOT NULL DEFAULT '',
+    digest_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_integration_threads_connector
+    ON session_integration_threads(connector_id, account_id);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -964,6 +985,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V20_SQL)?;
         tx.pragma_update(None, "user_version", 20i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 21 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V21_SQL)?;
+        tx.pragma_update(None, "user_version", 21i64)?;
         tx.commit()?;
         migrated = true;
     }

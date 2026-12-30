@@ -208,6 +208,7 @@ pub struct SendSessionMessageArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ReadSessionSummaryArgs {
     pub target: String,
+    pub recent_messages_limit: Option<u32>,
 }
 
 pub fn parse_spawn_agent_session_args(args: &Value) -> Result<SpawnAgentSessionArgs, String> {
@@ -350,7 +351,14 @@ pub fn parse_read_session_summary_args(args: &Value) -> Result<ReadSessionSummar
                 .to_string()
         })?
         .to_string();
-    Ok(ReadSessionSummaryArgs { target })
+    let recent_messages_limit = args
+        .get("recent_messages_limit")
+        .and_then(Value::as_u64)
+        .map(|n| (n.clamp(1, 20)) as u32);
+    Ok(ReadSessionSummaryArgs {
+        target,
+        recent_messages_limit,
+    })
 }
 
 pub fn coordinator_tool_definitions() -> Vec<ToolDefinition> {
@@ -465,13 +473,19 @@ pub fn coordinator_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: READ_SESSION_SUMMARY_TOOL_NAME.to_string(),
-            description: "Read the status, latest final assistant reply, and compact recap of another session in the same project without loading its raw tool-call history.".to_string(),
+            description: "Read the status, latest final assistant reply, compact recap, and optional recent verbatim messages of another session or attached integration sub-thread in the same project.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "target": {
                         "type": "string",
                         "description": "Target session_id or @agent_name within the current project."
+                    },
+                    "recent_messages_limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "Optional number of recent user/assistant messages to include verbatim (useful for inspecting attached Telegram/Slack/WhatsApp/MCP sub-threads)."
                     }
                 },
                 "required": ["target"],

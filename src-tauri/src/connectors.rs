@@ -16,8 +16,9 @@ use seri_connectors::{
 use seri_core::{InterruptResponse, TurnEvent};
 use seri_storage::models::{
     ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
-    CreateConnectorAccountInput, UpdateConnectorAccountInput, UpsertConnectorBindingInput,
-    GENERAL_PROJECT_ID,
+    CreateConnectorAccountInput, CreateIntegrationThreadInput, IntegrationThreadKind,
+    SessionSummary, UpdateConnectorAccountInput, UpdateIntegrationThreadInput,
+    UpsertConnectorBindingInput, GENERAL_PROJECT_ID,
 };
 use seri_storage::secrets::{mask_secret, SecretKey};
 use tokio_util::sync::CancellationToken;
@@ -1142,6 +1143,188 @@ pub async fn list_connector_tools_impl(
             fingerprint: spec.fingerprint,
         })
         .collect())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachIntegrationThreadInput {
+    pub parent_session_id: String,
+    pub connector_id: String,
+    pub account_id: Option<String>,
+    pub scope_label: Option<String>,
+    #[serde(default)]
+    pub scoped_tools_only: Option<bool>,
+    #[serde(default)]
+    pub read_only: bool,
+    pub watch_interval_mins: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateIntegrationThreadCmdInput {
+    pub session_id: String,
+    pub scope_label: Option<String>,
+    pub scoped_tools_only: Option<bool>,
+    pub read_only: Option<bool>,
+    pub watch_interval_mins: Option<Option<u32>>,
+}
+
+pub async fn attach_integration_thread_impl(
+    state: &AppState,
+    input: AttachIntegrationThreadInput,
+) -> Result<SessionSummary, String> {
+    let parent = state
+        .db
+        .get_session(&input.parent_session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Parent session '{}' not found.", input.parent_session_id))?;
+
+    let root_parent_id = if parent.integration_thread.is_some() {
+        parent
+            .parent_session_id
+            .clone()
+            .unwrap_or_else(|| parent.id.clone())
+    } else {
+        parent.id.clone()
+    };
+
+    let connector = state
+        .connectors_registry
+        .get(&input.connector_id)
+        .ok_or_else(|| format!("Unknown connector '{}'.", input.connector_id))?;
+    let desc = connector.descriptor().clone();
+
+    let resolved_account = match input
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(aid) => state
+            .db
+            .get_connector_account(aid)
+            .map_err(|err| err.to_string())?,
+        None => state
+            .db
+            .list_connector_accounts()
+            .map_err(|err| err.to_string())?
+            .into_iter()
+            .find(|acc| acc.connector_id == input.connector_id && acc.enabled),
+    };
+
+    let kind = if desc.capabilities.chat_channel {
+        IntegrationThreadKind::Bridge
+    } else {
+        IntegrationThreadKind::McpThread
+    };
+    let scoped_tools_only = input
+        .scoped_tools_only
+        .unwrap_or(kind == IntegrationThreadKind::McpThread);
+    let scope_label = input
+        .scope_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| desc.display_name.clone());
+
+    if let Some(ref account) = resolved_account {
+        if desc.capabilities.tools {
+            let existing_tools = state
+                .db
+                .list_connector_bindings_for_account(&account.id)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|b| {
+                    b.project_id == parent.project_id && b.kind == ConnectorBindingKind::Tools
+                });
+            if existing_tools.as_ref().is_none_or(|b| !b.enabled) {
+                let _ = state
+                    .db
+                    .upsert_connector_binding(UpsertConnectorBindingInput {
+                        id: existing_tools.map(|b| b.id),
+                        account_id: account.id.clone(),
+                        project_id: parent.project_id.clone(),
+                        kind: ConnectorBindingKind::Tools,
+                        enabled: true,
+                        external_scope_json: "{}".to_string(),
+                        routing_policy_json: "{}".to_string(),
+                    });
+            }
+        }
+        if kind == IntegrationThreadKind::Bridge {
+            let existing_channel = state
+                .db
+                .list_connector_bindings_for_account(&account.id)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|b| b.kind == ConnectorBindingKind::Channel);
+            if let Some(binding) = existing_channel {
+                let mut policy = BridgeRoutingPolicy::from_json(&binding.routing_policy_json);
+                policy.parent_session_id = Some(root_parent_id.clone());
+                if let Ok(policy_json) = serde_json::to_string(&policy) {
+                    let _ = state
+                        .db
+                        .upsert_connector_binding(UpsertConnectorBindingInput {
+                            id: Some(binding.id),
+                            account_id: binding.account_id,
+                            project_id: parent.project_id.clone(),
+                            kind: ConnectorBindingKind::Channel,
+                            enabled: binding.enabled,
+                            external_scope_json: binding.external_scope_json,
+                            routing_policy_json: policy_json,
+                        });
+                }
+            }
+        }
+    }
+
+    let created = state
+        .db
+        .create_integration_thread_session(CreateIntegrationThreadInput {
+            project_id: parent.project_id.clone(),
+            parent_session_id: Some(root_parent_id),
+            title: Some(scope_label.clone()),
+            connector_id: input.connector_id,
+            account_id: resolved_account.map(|a| a.id),
+            kind,
+            scope_label,
+            scoped_tools_only,
+            read_only: input.read_only,
+            watch_interval_mins: input.watch_interval_mins,
+        })
+        .map_err(|err| err.to_string())?;
+
+    state.reconcile_connectors().await;
+    Ok(created)
+}
+
+pub fn update_integration_thread_impl(
+    state: &AppState,
+    input: UpdateIntegrationThreadCmdInput,
+) -> Result<SessionSummary, String> {
+    state
+        .db
+        .update_integration_thread(
+            &input.session_id,
+            UpdateIntegrationThreadInput {
+                scope_label: input.scope_label,
+                scoped_tools_only: input.scoped_tools_only,
+                read_only: input.read_only,
+                watch_interval_mins: input.watch_interval_mins,
+            },
+        )
+        .map_err(|err| err.to_string())
+}
+
+pub fn mark_integration_thread_read_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<SessionSummary, String> {
+    state
+        .db
+        .mark_integration_thread_read(session_id)
+        .map_err(|err| err.to_string())
 }
 
 pub fn summarize_connector_identity(identity_json: &str) -> Value {

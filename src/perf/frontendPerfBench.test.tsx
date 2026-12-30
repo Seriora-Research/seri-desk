@@ -328,6 +328,7 @@ function makeSession(
     runtimeKind: "native",
     acpAgentId: null,
     acpSessionId: null,
+    integrationThread: null,
     createdAtMs: now - (sessIdx + 1) * 7_200_000,
     updatedAtMs: now - (sessIdx + 2) * 3_600_000,
   };
