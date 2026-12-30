@@ -440,6 +440,15 @@ export function DevicesSettings() {
                 {activePairing.confirmationCode}
               </span>
             </p>
+            {activePairing.pairUrl.startsWith("http://") && (
+              <p
+                data-testid="remote-pairing-lan-hint"
+                className="mt-1 max-w-[340px] text-[11px] leading-relaxed text-[var(--ds-text-muted)]"
+              >
+                Works on the same Wi-Fi. For 4G/5G and installing Seri as an app, add an HTTPS URL
+                (e.g. Tailscale Serve) in Advanced.
+              </p>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
