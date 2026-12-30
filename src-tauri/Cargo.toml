@@ -36,6 +36,7 @@ grep-searcher = "0.1"
 hkdf = "0.12"
 hmac = "0.12"
 ignore = "0.4"
+iroh = "1"
 qrcode = { version = "0.14", default-features = false }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
