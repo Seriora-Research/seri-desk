@@ -70,6 +70,7 @@ impl TurnOrigin {
 #[derive(Debug, Clone)]
 pub struct GateContext {
     pub workspace_roots: Vec<PathBuf>,
+    pub protected_system_roots: Vec<PathBuf>,
     pub policy: PermissionPolicy,
     pub turn_denied_targets: Vec<PathBuf>,
     pub consecutive_human_denials: u32,
@@ -84,6 +85,7 @@ impl GateContext {
     pub fn new(workspace_roots: Vec<PathBuf>, policy: PermissionPolicy) -> Self {
         Self {
             workspace_roots,
+            protected_system_roots: Vec::new(),
             policy,
             turn_denied_targets: Vec::new(),
             consecutive_human_denials: 0,
@@ -93,6 +95,11 @@ impl GateContext {
             tainted_untrusted: false,
             private_data_read: false,
         }
+    }
+
+    pub fn with_protected_system_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.protected_system_roots = roots;
+        self
     }
 
     pub fn with_turn_origin(mut self, origin: TurnOrigin) -> Self {
@@ -236,7 +243,7 @@ fn classify_tool(tool_name: &str) -> ToolKind {
     match lower.as_str() {
         "read_file" | "read_artifact" | "glob" | "grep" | "lsp" | "lsp_diagnostics"
         | "lsp_definition" | "lsp_references" | "lsp_hover" | "bg_status" | "bg_wait"
-        | "bg_stop" => ToolKind::FsRead,
+        | "bg_stop" | "terminal_read" | "terminal_wait" | "terminal_list" => ToolKind::FsRead,
         "write_file" | "edit" => ToolKind::FsWrite,
         "web_fetch"
         | "browser_open"
@@ -300,6 +307,89 @@ fn deny_blocked(reason: impl Into<String>, stop_turn: Option<DoneReason>) -> Gat
     }
 }
 
+fn check_system_protected_paths(
+    ctx: &GateContext,
+    tool_name: &str,
+    tool_kind: ToolKind,
+    args_json: &Value,
+    shell_analysis: Option<&ShellAnalysis>,
+) -> Option<GateVerdict> {
+    let check_target = |target: &Path, is_mutating_or_shell: bool| -> Option<GateVerdict> {
+        let resolved = if target.is_absolute() {
+            Some(target.to_path_buf())
+        } else {
+            ctx.workspace_roots
+                .first()
+                .map(|root| resolve_against_root(root, target))
+        };
+        if let Some(ref abs) = resolved {
+            if !ctx.protected_system_roots.is_empty()
+                && is_inside_roots(abs, &ctx.protected_system_roots)
+            {
+                return Some(deny_blocked(
+                    format!(
+                        "Tool \"{tool_name}\" targeting Seri protected data directory (\"{}\") is permanently blocked.",
+                        abs.display()
+                    ),
+                    None,
+                ));
+            }
+        }
+        if is_mutating_or_shell {
+            let check_path = resolved.as_deref().unwrap_or(target);
+            let normalized = to_posix_lower(check_path);
+            if normalized.contains("/.git/hooks/")
+                || normalized.ends_with("/.git/hooks")
+                || normalized.contains("/.seri/hooks/")
+                || normalized.ends_with("/.seri/hooks")
+            {
+                return Some(deny_blocked(
+                    format!(
+                        "Tool \"{tool_name}\" modifying protected metadata path (\"{}\") is blocked.",
+                        check_path.display()
+                    ),
+                    None,
+                ));
+            }
+        }
+        None
+    };
+
+    if matches!(tool_kind, ToolKind::FsRead | ToolKind::FsWrite) {
+        if let Some(raw_path) = path_from_args(args_json) {
+            if let Some(hit) = check_target(Path::new(raw_path), tool_kind == ToolKind::FsWrite) {
+                return Some(hit);
+            }
+        }
+    }
+
+    if let Some(analysis) = shell_analysis {
+        for target in analysis
+            .destructive_targets
+            .iter()
+            .chain(analysis.named_paths.iter())
+        {
+            if let Some(hit) = check_target(target, true) {
+                return Some(hit);
+            }
+        }
+    }
+
+    None
+}
+
+fn to_posix_lower(path: &Path) -> String {
+    let raw = normalize_lexical(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if raw.starts_with('/') {
+        raw
+    } else {
+        format!("/{raw}")
+    }
+}
+
 fn check_path_denials(
     ctx: &GateContext,
     tool_name: &str,
@@ -307,6 +397,11 @@ fn check_path_denials(
     args_json: &Value,
     shell_analysis: Option<&ShellAnalysis>,
 ) -> Option<GateVerdict> {
+    if let Some(sys_denied) =
+        check_system_protected_paths(ctx, tool_name, tool_kind, args_json, shell_analysis)
+    {
+        return Some(sys_denied);
+    }
     if ctx.policy.deny_rules.is_empty() {
         return None;
     }
@@ -614,7 +709,13 @@ fn evaluate_tool_call_with_kind(
             }
             None if matches!(
                 tool_name.trim().to_ascii_lowercase().as_str(),
-                "bg_status" | "bg_wait" | "bg_stop" | "read_artifact"
+                "bg_status"
+                    | "bg_wait"
+                    | "bg_stop"
+                    | "read_artifact"
+                    | "terminal_read"
+                    | "terminal_wait"
+                    | "terminal_list"
             ) =>
             {
                 false
@@ -803,19 +904,24 @@ fn evaluate_tool_call_with_kind(
             let is_destructive = shell_analysis
                 .as_ref()
                 .is_some_and(|analysis| analysis.is_destructive);
-            let suggested_prefix = if !is_destructive && !is_outside && !untrusted_origin {
-                suggest_shell_prefix(cmd)
-            } else {
-                None
-            };
+            let is_stateful_mutation = shell_analysis
+                .as_ref()
+                .is_some_and(|analysis| analysis.has_stateful_shell_mutation);
+            let suggested_prefix =
+                if !is_destructive && !is_stateful_mutation && !is_outside && !untrusted_origin {
+                    suggest_shell_prefix(cmd)
+                } else {
+                    None
+                };
 
-            let effective_shell = if (external_origin || (tainted && !turbo))
-                && ctx.policy.shell == CategoryAction::Allow
-            {
-                CategoryAction::Ask
-            } else {
-                ctx.policy.shell
-            };
+            let effective_shell =
+                if (external_origin || is_stateful_mutation || (tainted && !turbo))
+                    && ctx.policy.shell == CategoryAction::Allow
+                {
+                    CategoryAction::Ask
+                } else {
+                    ctx.policy.shell
+                };
 
             match effective_shell {
                 CategoryAction::Deny => deny_blocked("Shell execution is denied by policy.", None),
@@ -839,6 +945,7 @@ fn evaluate_tool_call_with_kind(
                         || (!is_outside
                             && !external_origin
                             && !tainted
+                            && !is_stateful_mutation
                             && (mode == PermissionMode::Auto
                                 || (!is_destructive
                                     && match_shell_prefix(

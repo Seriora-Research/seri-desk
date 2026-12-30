@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use seri_core::{apply_sanitized_env_to_tokio_command, ChildEnvMode};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -37,115 +39,6 @@ impl Drop for EolClearGuard<'_> {
     }
 }
 
-#[cfg(windows)]
-mod process_tree {
-    use std::ffi::c_void;
-    use std::mem::size_of;
-
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
-
-    pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    pub struct ProcessTreeGuard {
-        job: HANDLE,
-    }
-
-    // SAFETY: Win32 job object handles are process-wide kernel handles safe to send across threads.
-    unsafe impl Send for ProcessTreeGuard {}
-
-    impl ProcessTreeGuard {
-        pub fn attach(child: &tokio::process::Child) -> Option<Self> {
-            let raw_proc = child.raw_handle()?;
-            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if job.is_null() {
-                return None;
-            }
-
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-
-            let configured = unsafe {
-                SetInformationJobObject(
-                    job,
-                    JobObjectExtendedLimitInformation,
-                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
-                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                )
-            };
-            if configured == 0 {
-                unsafe {
-                    CloseHandle(job);
-                }
-                return None;
-            }
-
-            let assigned = unsafe { AssignProcessToJobObject(job, raw_proc as HANDLE) };
-            if assigned == 0 {
-                unsafe {
-                    CloseHandle(job);
-                }
-                return None;
-            }
-
-            Some(Self { job })
-        }
-
-        pub fn kill_tree(&self) {
-            if !self.job.is_null() {
-                unsafe {
-                    TerminateJobObject(self.job, 1);
-                }
-            }
-        }
-    }
-
-    impl Drop for ProcessTreeGuard {
-        fn drop(&mut self) {
-            if !self.job.is_null() {
-                unsafe {
-                    CloseHandle(self.job);
-                }
-                self.job = std::ptr::null_mut();
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-mod process_tree {
-    pub struct ProcessTreeGuard {
-        pgid: Option<libc::pid_t>,
-    }
-
-    impl ProcessTreeGuard {
-        pub fn attach(child: &tokio::process::Child) -> Option<Self> {
-            let pgid = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok());
-            Some(Self { pgid })
-        }
-
-        pub fn kill_tree(&self) {
-            if let Some(pgid) = self.pgid {
-                if pgid > 0 {
-                    unsafe {
-                        libc::kill(-pgid, libc::SIGKILL);
-                    }
-                }
-            }
-        }
-    }
-
-    impl Drop for ProcessTreeGuard {
-        fn drop(&mut self) {
-            self.kill_tree();
-        }
-    }
-}
-
 async fn drain_bounded<R>(mut reader: R, max_utf16: usize) -> String
 where
     R: AsyncRead + Unpin,
@@ -161,14 +54,19 @@ where
     sink.finish()
 }
 
-pub(crate) use process_tree::ProcessTreeGuard;
+pub(crate) use seri_core::ProcessTreeGuard;
 
 pub(crate) fn build_shell_command(command: &str, working_dir: &std::path::Path) -> Command {
     #[cfg(windows)]
     {
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NonInteractive", "-NoProfile", "-Command", command]);
-        cmd.creation_flags(process_tree::CREATE_NO_WINDOW);
+        cmd.creation_flags(seri_core::process::CREATE_NO_WINDOW);
+        apply_sanitized_env_to_tokio_command(
+            &mut cmd,
+            ChildEnvMode::SanitizedShell,
+            &BTreeMap::new(),
+        );
         cmd.current_dir(working_dir);
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
@@ -185,6 +83,11 @@ pub(crate) fn build_shell_command(command: &str, working_dir: &std::path::Path) 
         };
         let mut cmd = Command::new(shell_bin);
         cmd.args(["-c", command]);
+        apply_sanitized_env_to_tokio_command(
+            &mut cmd,
+            ChildEnvMode::SanitizedShell,
+            &BTreeMap::new(),
+        );
         cmd.current_dir(working_dir);
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
@@ -230,7 +133,7 @@ pub async fn run_shell(
 
     let mut cmd = build_shell_command(&options.command, &options.working_dir);
     let mut child = cmd.spawn()?;
-    let tree_guard = process_tree::ProcessTreeGuard::attach(&child);
+    let tree_guard = ProcessTreeGuard::attach(&child);
 
     let stdout_task = child
         .stdout
@@ -482,6 +385,39 @@ mod tests {
         assert!(
             dead,
             "grandchild PID {pid} should be terminated by process-tree kill"
+        );
+    }
+
+    #[tokio::test]
+    async fn shell_sanitizes_seri_and_dangerous_env_vars_from_child() {
+        let dir = TempDir::new().unwrap();
+        let cache = EolCache::new();
+
+        #[cfg(windows)]
+        let command = "Write-Output \"PY=$($env:PYTHONUTF8) SERI=$($env:SERI_DATA_DIR)\"";
+        #[cfg(unix)]
+        let command = "printf 'PY=%s SERI=%s\\n' \"$PYTHONUTF8\" \"$SERI_DATA_DIR\"";
+
+        let out = run_shell(
+            ShellOptions {
+                command: command.to_string(),
+                working_dir: dir.path().to_path_buf(),
+                timeout_secs: Some(30),
+            },
+            &cache,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.contains("PY=1"), "stdout: {:?}", out.stdout);
+        assert!(
+            out.stdout.contains("SERI=\r\n")
+                || out.stdout.contains("SERI=\n")
+                || out.stdout.trim_end().ends_with("SERI="),
+            "SERI_DATA_DIR must not leak into shell child: {:?}",
+            out.stdout
         );
     }
 }

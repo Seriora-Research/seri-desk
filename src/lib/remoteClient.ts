@@ -944,6 +944,21 @@ export function createRemoteClient(
     disableSync: () => desktopOnlyError("Sync settings"),
     runSyncNow: () => desktopOnlyError("Sync settings"),
     subscribeSyncStatusEvents: () => () => {},
+    terminalListShells: async () => [],
+    terminalList: async () => [],
+    terminalCreate: () => desktopOnlyError("Opening a local terminal"),
+    terminalAttach: () => desktopOnlyError("Attaching to a local terminal"),
+    terminalDetach: async () => {},
+    terminalWriteUser: () => desktopOnlyError("Writing to a local terminal"),
+    terminalResize: async () => {},
+    terminalAck: async () => {},
+    terminalTakeControl: () => desktopOnlyError("Terminal control"),
+    terminalHandBack: () => desktopOnlyError("Terminal control"),
+    terminalSetShare: () => desktopOnlyError("Terminal sharing"),
+    terminalSignal: () => desktopOnlyError("Terminal signals"),
+    terminalClose: async () => {},
+    getTerminalConfig: () => desktopOnlyError("Terminal settings"),
+    updateTerminalConfig: () => desktopOnlyError("Terminal settings"),
   };
 
   return client;

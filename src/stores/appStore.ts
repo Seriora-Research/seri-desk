@@ -15,6 +15,7 @@ import { createExtensionsSlice } from "./slices/extensionsSlice";
 import { createModelsSlice } from "./slices/modelsSlice";
 import { createModesSlice } from "./slices/modesSlice";
 import { createStoreSliceContext } from "./slices/runtime";
+import { createTerminalSlice } from "./slices/terminalSlice";
 import {
   type AppStore,
   type AppStoreHook,
@@ -54,6 +55,7 @@ export type {
   SettingsSubTab,
   SliceCreator,
   StoreSliceContext,
+  TerminalSlice,
   WorkspaceSlice,
 } from "./slices/types";
 export { evictSessionData, MAX_CACHED_TRANSCRIPTS } from "./slices/types";
@@ -72,6 +74,7 @@ export function createAppStore(
       ...createExtensionsSlice(ctx),
       ...createModesSlice(ctx),
       ...createConnectorsSlice(ctx),
+      ...createTerminalSlice(ctx),
     };
   });
 

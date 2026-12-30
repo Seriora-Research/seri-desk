@@ -8,6 +8,7 @@ import type {
   ScheduleRecord_Serialize,
   ScheduleRunRecord_Serialize,
   SessionQueueChangedPayload,
+  TerminalMeta_Serialize,
   UpdateProgressEvent,
   WakeLockChangedPayload,
 } from "./bindings/tauri";
@@ -48,6 +49,9 @@ const BrowserSplitPane = lazy(() =>
 );
 const CodeSplitPane = lazy(() =>
   import("./features/chat/CodeSplitPane").then((m) => ({ default: m.CodeSplitPane })),
+);
+const TerminalSplitPane = lazy(() =>
+  import("./features/terminal/TerminalSplitPane").then((m) => ({ default: m.TerminalSplitPane })),
 );
 const EvolveModal = lazy(() =>
   import("./features/settings/EvolveModal").then((m) => ({ default: m.EvolveModal })),
@@ -124,6 +128,8 @@ function DesktopShell() {
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const toggleTerminalSplit = useAppSelector((s) => s.toggleTerminalSplit);
+  const createUserTerminal = useAppSelector((s) => s.createUserTerminal);
   const activeMainView = useAppSelector((s) => s.activeMainView);
   const newProjectModalOpen = useAppSelector((s) => s.newProjectModalOpen);
   const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
@@ -132,6 +138,7 @@ function DesktopShell() {
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
   const activeCodeFilePath = useAppSelector((s) => s.activeCodeFilePath);
   const browserSplitOpen = useAppSelector((s) => s.browserSplitOpen);
+  const terminalSplitOpen = useAppSelector((s) => s.terminalSplitOpen);
   const activeBrowserUrl = useAppSelector((s) =>
     s.activeSessionId ? (s.activeBrowserUrlBySession[s.activeSessionId] ?? null) : null,
   );
@@ -170,13 +177,30 @@ function DesktopShell() {
       } else if (!event.shiftKey && event.key.toLowerCase() === "n") {
         event.preventDefault();
         void startNewConversation();
+      } else if (event.ctrlKey && !event.metaKey && event.shiftKey && event.key === "`") {
+        event.preventDefault();
+        void createUserTerminal();
+      } else if (
+        (event.ctrlKey && !event.metaKey && !event.shiftKey && event.key === "`") ||
+        (event.metaKey && !event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === "j")
+      ) {
+        event.preventDefault();
+        toggleTerminalSplit();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [openSettings, startNewConversation, toggleCommandPalette, togglePlanMode, toggleSidebar]);
+  }, [
+    createUserTerminal,
+    openSettings,
+    startNewConversation,
+    toggleCommandPalette,
+    togglePlanMode,
+    toggleSidebar,
+    toggleTerminalSplit,
+  ]);
 
   return (
     <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--ds-bg-canvas)] text-[var(--ds-text-primary)]">
@@ -207,6 +231,10 @@ function DesktopShell() {
             {showBrowserSplit && activeSessionId ? (
               <Suspense fallback={null}>
                 <BrowserSplitPane sessionId={activeSessionId} />
+              </Suspense>
+            ) : terminalSplitOpen ? (
+              <Suspense fallback={null}>
+                <TerminalSplitPane />
               </Suspense>
             ) : activeCodeFilePath ? (
               <Suspense fallback={null}>
@@ -324,6 +352,9 @@ export function App({ store = useAppStore }: AppProps) {
       sub<BackgroundProcessSummary_Serialize[]>("seri:bg-processes-updated", (payload) => {
         store.getState().handleBackgroundProcessesUpdated(payload);
       }),
+      sub<TerminalMeta_Serialize[]>("seri:terminals-updated", (payload) => {
+        store.getState().handleTerminalsUpdated(payload);
+      }),
       sub<SessionQueueChangedPayload>("seri:session-queue-changed", (payload) => {
         store.getState().handleSessionQueueChanged(payload);
       }),
@@ -387,6 +418,7 @@ export function App({ store = useAppStore }: AppProps) {
   useEffect(() => {
     void store.getState().loadRecoveryState();
     void store.getState().loadBackgroundProcesses();
+    void store.getState().loadTerminals();
     void store.getState().loadConnectorsOverview();
     void store.getState().loadSchedules(null);
     void store
