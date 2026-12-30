@@ -16,6 +16,9 @@ import type {
   AttachedImageView,
   AttachIntegrationThreadInput_Deserialize,
   AudioInputDeviceView,
+  AutomationCapabilitiesCatalog_Serialize,
+  AutomationDraft_Serialize,
+  AutomationPreviewResult_Serialize,
   BackgroundProcessLogsView_Serialize,
   BackgroundProcessSummary_Serialize,
   BrowserConfig_Deserialize,
@@ -187,7 +190,7 @@ export interface ActiveModeRunningIds {
   swarm: Record<string, boolean>;
 }
 
-export type MainView = "chat" | "integrations";
+export type MainView = "chat" | "integrations" | "automations";
 
 export type IntegrationsTab = "catalog" | "installed";
 
@@ -332,6 +335,13 @@ export interface AppState {
   integrationsFocusConnectorId: string | null;
   integrationsFocusAccountId: string | null;
   integrationsOpenAddMcpNonce: number;
+  selectedAutomationId: string | null;
+  automationsCreateModalOpen: boolean;
+  automationsCreateModalInitialPrompt: string;
+  automationsEditingId: string | null;
+  automationCapabilities: AutomationCapabilitiesCatalog_Serialize | null;
+  automationCapabilitiesLoading: boolean;
+  seenAutomationRunAtById: Record<string, number>;
   sidebarOpen: boolean;
   settingsOpen: boolean;
   activeSettingsSection: SettingsSection;
@@ -790,6 +800,31 @@ export interface AppActions {
   pauseSchedule: (id: string, reason?: string | null) => Promise<ScheduleRecord_Serialize>;
   resumeSchedule: (id: string) => Promise<ScheduleRecord_Serialize>;
   runScheduleNow: (id: string) => Promise<ScheduleRunRecord_Serialize>;
+  runSchedulePreview: (id: string) => Promise<AutomationPreviewResult_Serialize>;
+  cancelScheduleRun: (scheduleId: string) => Promise<boolean>;
+  promoteAutomationSession: (sessionId: string) => Promise<SessionSummary | null>;
+  loadAutomationCapabilities: (
+    projectId?: string | null,
+  ) => Promise<AutomationCapabilitiesCatalog_Serialize | null>;
+  draftAutomationFromPrompt: (
+    naturalLanguage: string,
+    activeProjectId?: string | null,
+  ) => Promise<AutomationDraft_Serialize>;
+  setActiveMainView: (view: MainView) => void;
+  openAutomationsHub: (scheduleId?: string | null) => void;
+  selectAutomation: (scheduleId: string | null) => void;
+  openCreateAutomationModal: (options?: {
+    initialPrompt?: string;
+    editScheduleId?: string | null;
+  }) => void;
+  closeCreateAutomationModal: () => void;
+  handleScheduleUpdated: (
+    payload: ScheduleRecord_Serialize | { id: string; deleted: true },
+  ) => void;
+  handleScheduleRunUpdated: (payload: {
+    scheduleId: string;
+    run: ScheduleRunRecord_Serialize;
+  }) => void;
   loadScheduleRuns: (
     scheduleId: string,
     limit?: number | null,
@@ -1354,6 +1389,13 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     integrationsFocusConnectorId: null,
     integrationsFocusAccountId: null,
     integrationsOpenAddMcpNonce: 0,
+    selectedAutomationId: null,
+    automationsCreateModalOpen: false,
+    automationsCreateModalInitialPrompt: "",
+    automationsEditingId: null,
+    automationCapabilities: null,
+    automationCapabilitiesLoading: false,
+    seenAutomationRunAtById: {},
     sidebarOpen: true,
     settingsOpen: false,
     activeSettingsSection: "general",
@@ -1801,6 +1843,18 @@ export type ExtensionsSlice = Pick<
   | "pauseSchedule"
   | "resumeSchedule"
   | "runScheduleNow"
+  | "runSchedulePreview"
+  | "cancelScheduleRun"
+  | "promoteAutomationSession"
+  | "loadAutomationCapabilities"
+  | "draftAutomationFromPrompt"
+  | "setActiveMainView"
+  | "openAutomationsHub"
+  | "selectAutomation"
+  | "openCreateAutomationModal"
+  | "closeCreateAutomationModal"
+  | "handleScheduleUpdated"
+  | "handleScheduleRunUpdated"
   | "loadScheduleRuns"
   | "loadProjectHooks"
   | "approveHooksDir"

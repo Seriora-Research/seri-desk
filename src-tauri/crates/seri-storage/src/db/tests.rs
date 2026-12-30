@@ -1790,6 +1790,7 @@ fn migrates_v4_to_v5_and_exercises_schedules_runs_hooks_trust_and_cascades() {
             max_duration_seconds: Some(180),
             enabled: Some(true),
             next_run_at_ms: Some(5_000),
+            ..Default::default()
         })
         .unwrap();
     assert!(sched.name.contains("[redacted:github-pat:WXYZ]"));
@@ -1831,6 +1832,7 @@ fn migrates_v4_to_v5_and_exercises_schedules_runs_hooks_trust_and_cascades() {
                     "Done, redacted ghp_1234567890abcdefghijWXYZ".to_string(),
                 )),
                 error: Some(None),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -3403,6 +3405,7 @@ fn migration_v16_upgrades_v15_schedules_and_persists_reflex_schedule() {
             max_duration_seconds: None,
             enabled: Some(true),
             next_run_at_ms: Some(5_000),
+            ..Default::default()
         })
         .unwrap_err();
     assert!(matches!(err, StorageError::InvalidInput(_)));
@@ -3423,6 +3426,7 @@ fn migration_v16_upgrades_v15_schedules_and_persists_reflex_schedule() {
             max_duration_seconds: Some(120),
             enabled: Some(true),
             next_run_at_ms: Some(6_000),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(reflex_sched.target_kind, ScheduleTargetKind::Reflex);

@@ -1305,6 +1305,7 @@ pub(crate) fn sync_integration_watch_schedule(state: &AppState, session: &Sessio
                         max_duration_seconds: Some(180),
                         enabled: Some(true),
                         next_run_at_ms: None,
+                        ..Default::default()
                     },
                     now_ms,
                 );
@@ -1324,6 +1325,7 @@ pub(crate) fn sync_integration_watch_schedule(state: &AppState, session: &Sessio
                     max_duration_seconds: Some(180),
                     enabled: Some(true),
                     next_run_at_ms: None,
+                    ..Default::default()
                 },
                 now_ms,
             ) {
