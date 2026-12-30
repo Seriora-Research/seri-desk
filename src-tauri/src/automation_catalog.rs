@@ -778,16 +778,8 @@ pub fn draft_automation_from_prompt_impl(
         }
     }
 
-    // Concise human title from the user's description.
-    let title_words: Vec<&str> = trimmed.split_whitespace().take(6).collect();
-    let mut name = title_words.join(" ");
-    if let Some(first) = name.chars().next() {
-        let rest: String = name.chars().skip(1).collect();
-        name = format!("{}{}", first.to_uppercase(), rest);
-    }
-    if name.chars().count() > 54 {
-        name = format!("{}…", name.chars().take(53).collect::<String>().trim_end());
-    }
+    // Concise human title derived from the core task (stripping leading schedule clauses & delivery tail).
+    let name = derive_concise_automation_title(trimmed);
 
     Ok(AutomationDraft {
         project_id,
@@ -803,6 +795,411 @@ pub fn draft_automation_from_prompt_impl(
         notify_only_on_actionable,
         missing_connections,
     })
+}
+
+const TRAILING_PUNCT: [char; 4] = [',', ':', ';', '.'];
+const TOKEN_PUNCT: [char; 6] = [',', ':', ';', '.', '!', '?'];
+
+fn strip_leading_punctuation(input: &str) -> &str {
+    input.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | ':' | ';' | '-' | '–' | '—' | '.')
+    })
+}
+
+fn is_time_token(token: &str) -> bool {
+    let clean = token.trim_end_matches(TRAILING_PUNCT);
+    if clean.is_empty() {
+        return false;
+    }
+    let lowered = clean.to_lowercase();
+    let core = lowered
+        .strip_suffix("am")
+        .or_else(|| lowered.strip_suffix("pm"))
+        .or_else(|| lowered.strip_suffix("hs"))
+        .or_else(|| lowered.strip_suffix("hrs"))
+        .or_else(|| lowered.strip_suffix("hr"))
+        .or_else(|| lowered.strip_suffix('h'))
+        .unwrap_or(&lowered);
+    if core.is_empty() {
+        return false;
+    }
+    let mut parts = core.split(':');
+    let Some(h) = parts.next() else {
+        return false;
+    };
+    if h.is_empty() || h.len() > 2 || !h.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    match parts.next() {
+        None => true,
+        Some(m) => parts.next().is_none() && m.len() == 2 && m.chars().all(|c| c.is_ascii_digit()),
+    }
+}
+
+fn is_time_unit_token(token: &str) -> bool {
+    let clean = token.trim_end_matches(TRAILING_PUNCT).to_lowercase();
+    matches!(
+        clean.as_str(),
+        "am" | "pm"
+            | "hs"
+            | "h"
+            | "hr"
+            | "hrs"
+            | "hora"
+            | "horas"
+            | "hour"
+            | "hours"
+            | "min"
+            | "mins"
+            | "minuto"
+            | "minutos"
+            | "minute"
+            | "minutes"
+            | "día"
+            | "dia"
+            | "días"
+            | "dias"
+            | "day"
+            | "days"
+            | "semana"
+            | "semanas"
+            | "week"
+            | "weeks"
+    )
+}
+
+fn strip_leading_schedule_clause(input: &str) -> Option<&str> {
+    let s = strip_leading_punctuation(input);
+    if s.is_empty() {
+        return None;
+    }
+    let tokens: Vec<(usize, usize, &str)> = s
+        .split_whitespace()
+        .map(|w| {
+            let start = w.as_ptr() as usize - s.as_ptr() as usize;
+            (start, start + w.len(), w)
+        })
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let norm: Vec<String> = tokens
+        .iter()
+        .map(|(_, _, w)| w.trim_matches(TOKEN_PUNCT).to_lowercase())
+        .collect();
+
+    let take_after = |count: usize| -> Option<&str> {
+        if count == 0 || count > tokens.len() {
+            return None;
+        }
+        let end = tokens[count - 1].1;
+        Some(strip_leading_punctuation(&s[end..]))
+    };
+
+    const WEEKDAYS: &[&str] = &[
+        "lunes",
+        "martes",
+        "miércoles",
+        "miercoles",
+        "jueves",
+        "viernes",
+        "sábado",
+        "sabado",
+        "domingo",
+        "monday",
+        "mondays",
+        "tuesday",
+        "tuesdays",
+        "wednesday",
+        "wednesdays",
+        "thursday",
+        "thursdays",
+        "friday",
+        "fridays",
+        "saturday",
+        "saturdays",
+        "sunday",
+        "sundays",
+    ];
+
+    const FIXED_PREFIXES: &[&[&str]] = &[
+        &["de", "lunes", "a", "viernes"],
+        &["todos", "los", "días", "laborales"],
+        &["todos", "los", "dias", "laborales"],
+        &["todos", "los", "días"],
+        &["todos", "los", "dias"],
+        &["lunes", "a", "viernes"],
+        &["cada", "media", "hora"],
+        &["every", "half", "hour"],
+        &["fines", "de", "semana"],
+        &["días", "laborales"],
+        &["dias", "laborales"],
+        &["entre", "semana"],
+        &["cada", "mañana"],
+        &["cada", "manana"],
+        &["cada", "tarde"],
+        &["cada", "noche"],
+        &["cada", "día"],
+        &["cada", "dia"],
+        &["cada", "hora"],
+        &["cada", "semana"],
+        &["cada", "mes"],
+        &["por", "hora"],
+        &["a", "mediodía"],
+        &["a", "mediodia"],
+        &["a", "medianoche"],
+        &["every", "weekday"],
+        &["every", "weekdays"],
+        &["every", "weekend"],
+        &["every", "morning"],
+        &["every", "afternoon"],
+        &["every", "evening"],
+        &["every", "night"],
+        &["every", "day"],
+        &["every", "hour"],
+        &["every", "week"],
+        &["every", "month"],
+        &["at", "noon"],
+        &["at", "midnight"],
+        &["por", "favor"],
+        &["quiero", "que"],
+        &["necesito", "que"],
+        &["help", "me"],
+        &["can", "you"],
+        &["please"],
+        &["diariamente"],
+        &["semanalmente"],
+        &["mensualmente"],
+        &["daily"],
+        &["weekly"],
+        &["monthly"],
+        &["hourly"],
+        &["weekdays"],
+        &["weekends"],
+    ];
+
+    for prefix in FIXED_PREFIXES {
+        if norm.len() >= prefix.len()
+            && prefix
+                .iter()
+                .enumerate()
+                .all(|(i, expected)| norm[i] == *expected)
+        {
+            return take_after(prefix.len());
+        }
+    }
+
+    if norm.len() >= 2
+        && matches!(norm[0].as_str(), "cada" | "los" | "every" | "on")
+        && WEEKDAYS.contains(&norm[1].as_str())
+    {
+        return take_after(2);
+    }
+
+    if norm.len() >= 2 && matches!(norm[0].as_str(), "cada" | "every") {
+        let second = &norm[1];
+        let is_compact_dur = (second.ends_with('m') || second.ends_with('h'))
+            && second.len() >= 2
+            && second[..second.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_digit());
+        if is_compact_dur {
+            return take_after(2);
+        }
+        if second.chars().all(|c| c.is_ascii_digit())
+            && norm.len() >= 3
+            && is_time_unit_token(tokens[2].2)
+        {
+            return take_after(3);
+        }
+    }
+
+    if norm.len() >= 3
+        && norm[0] == "a"
+        && matches!(norm[1].as_str(), "las" | "la")
+        && is_time_token(tokens[2].2)
+    {
+        let mut consumed = 3;
+        if norm.len() >= 4 && matches!(norm[3].as_str(), "am" | "pm" | "hs" | "h" | "de") {
+            if norm[3] == "de"
+                && norm.len() >= 6
+                && norm[4] == "la"
+                && matches!(norm[5].as_str(), "mañana" | "manana" | "tarde" | "noche")
+            {
+                consumed = 6;
+            } else if norm[3] != "de" {
+                consumed = 4;
+            }
+        }
+        return take_after(consumed);
+    }
+
+    if norm.len() >= 2 && norm[0] == "at" && is_time_token(tokens[1].2) {
+        let mut consumed = 2;
+        if norm.len() >= 3 && matches!(norm[2].as_str(), "am" | "pm") {
+            consumed = 3;
+        }
+        return take_after(consumed);
+    }
+
+    None
+}
+
+fn strip_trailing_delivery_clause(input: &str) -> &str {
+    const DELIVERY_MARKERS: &[&str] = &[
+        " y mandame ",
+        " y mándame ",
+        " y mandamelas ",
+        " y mándamelas ",
+        " y mandamelo ",
+        " y mándamelo ",
+        " y enviame ",
+        " y envíame ",
+        " y enviar ",
+        " y avisame ",
+        " y avísame ",
+        " y alertame ",
+        " y alértame ",
+        " and send ",
+        " and notify ",
+        " and alert ",
+        " and message ",
+        " and post ",
+        " and dm ",
+        ", send ",
+        ", notify ",
+        ", alert ",
+        ", mandame ",
+        ", mándame ",
+        ", enviame ",
+        ", envíame ",
+        ", avisame ",
+        ", avísame ",
+    ];
+
+    let lower = input.to_lowercase();
+    let mut best_cut: Option<usize> = None;
+    for marker in DELIVERY_MARKERS {
+        if let Some(byte_idx) = lower.find(marker) {
+            let char_idx = lower[..byte_idx].chars().count();
+            if let Some((orig_byte, _)) = input.char_indices().nth(char_idx) {
+                let prefix = input[..orig_byte].trim();
+                if prefix.split_whitespace().count() >= 2 {
+                    best_cut = Some(match best_cut {
+                        Some(prev) => prev.min(orig_byte),
+                        None => orig_byte,
+                    });
+                }
+            }
+        }
+    }
+    match best_cut {
+        Some(idx) => input[..idx].trim_end_matches(|c: char| c.is_whitespace() || c == ','),
+        None => input,
+    }
+}
+
+fn is_dangling_title_stopword(word: &str) -> bool {
+    let clean = word.trim_matches(TRAILING_PUNCT).to_lowercase();
+    matches!(
+        clean.as_str(),
+        "y" | "e"
+            | "o"
+            | "de"
+            | "del"
+            | "en"
+            | "a"
+            | "al"
+            | "con"
+            | "para"
+            | "por"
+            | "el"
+            | "la"
+            | "los"
+            | "las"
+            | "un"
+            | "una"
+            | "and"
+            | "or"
+            | "to"
+            | "for"
+            | "of"
+            | "in"
+            | "on"
+            | "at"
+            | "with"
+            | "from"
+            | "the"
+            | "an"
+            | "if"
+            | "si"
+    )
+}
+
+pub(crate) fn derive_concise_automation_title(prompt: &str) -> String {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return "Untitled Automation".to_string();
+    }
+
+    let mut stripped = trimmed;
+    for _ in 0..6 {
+        let Some(next) = strip_leading_schedule_clause(stripped) else {
+            break;
+        };
+        if next.split_whitespace().count() < 2 {
+            break;
+        }
+        stripped = next;
+    }
+
+    let core = strip_trailing_delivery_clause(stripped);
+    let source = if core.split_whitespace().count() >= 2 {
+        core
+    } else {
+        trimmed
+    };
+
+    const MAX_WORDS: usize = 7;
+    const MAX_CHARS: usize = 48;
+
+    let all_words: Vec<&str> = source.split_whitespace().collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut char_len = 0usize;
+    let mut truncated = false;
+
+    for (idx, word) in all_words.iter().enumerate() {
+        if idx >= MAX_WORDS {
+            truncated = true;
+            break;
+        }
+        let add_len = word.chars().count() + usize::from(!kept.is_empty());
+        if !kept.is_empty() && char_len + add_len > MAX_CHARS {
+            truncated = true;
+            break;
+        }
+        kept.push(word);
+        char_len += add_len;
+    }
+
+    if truncated {
+        while kept.len() > 2 && is_dangling_title_stopword(kept[kept.len() - 1]) {
+            kept.pop();
+        }
+    }
+
+    let mut title = kept.join(" ").trim_end_matches(TRAILING_PUNCT).to_string();
+
+    if let Some(first) = title.chars().next() {
+        let rest: String = title.chars().skip(1).collect();
+        title = format!("{}{}", first.to_uppercase(), rest);
+    }
+
+    if truncated && !title.ends_with('…') {
+        title.push('…');
+    }
+
+    title
 }
 
 #[cfg(test)]
@@ -930,6 +1327,44 @@ mod tests {
             .missing_connections
             .iter()
             .any(|m| m.connector_id == "slack" && m.role == "delivery"));
+        assert_eq!(es_draft.name, "Busca noticias de IA");
+        assert_eq!(en_draft.name, "Check open GitHub PRs");
+    }
+
+    #[test]
+    fn concise_title_strips_bilingual_schedule_clauses_and_delivery_tails() {
+        assert_eq!(
+            derive_concise_automation_title(
+                "Cada lunes a las 9am revisá pagos fallidos en Stripe y mandame resumen por Telegram"
+            ),
+            "Revisá pagos fallidos en Stripe"
+        );
+        assert_eq!(
+            derive_concise_automation_title(
+                "Every weekday at 9:00 AM, check my GitHub PRs and send a summary to Telegram"
+            ),
+            "Check my GitHub PRs"
+        );
+        assert_eq!(
+            derive_concise_automation_title(
+                "Todos los días a las 8:30 hs, por favor revisar errores de producción en Sentry"
+            ),
+            "Revisar errores de producción en Sentry"
+        );
+        assert_eq!(
+            derive_concise_automation_title(
+                "De lunes a viernes a las 18:00 resumir tickets de Linear"
+            ),
+            "Resumir tickets de Linear"
+        );
+        assert_eq!(
+            derive_concise_automation_title("Every 15 minutes monitor Vercel deployments"),
+            "Monitor Vercel deployments"
+        );
+        assert_eq!(
+            derive_concise_automation_title("Daily digest"),
+            "Daily digest"
+        );
     }
 
     #[tokio::test]

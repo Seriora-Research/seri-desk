@@ -93,12 +93,29 @@ export const CATALOG_FILTER_OPTIONS: readonly { id: CatalogShelfFilter; label: s
 ];
 
 const CONNECTOR_SEARCH_ALIASES: Readonly<Record<string, readonly string[]>> = {
-  whatsapp: ["wsp", "wpp", "chat", "mobile"],
-  telegram: ["tg", "bot", "chat"],
-  github: ["pr", "prs", "pull requests", "repos", "actions"],
-  gitlab: ["mr", "mrs", "merge requests", "pipelines", "repos"],
-  "google-workspace": ["gmail", "google calendar", "calendar", "drive", "docs", "sheets", "email"],
-  atlassian: ["jira", "confluence", "tickets", "wiki"],
+  whatsapp: ["wsp", "wpp", "chat", "mobile", "mensajes", "whatsapp"],
+  telegram: ["tg", "bot", "chat", "mensajes"],
+  slack: ["chat", "channels", "canales", "messages", "mensajes", "team"],
+  discord: ["chat", "servers", "channels", "canales", "messages", "mensajes"],
+  github: ["pr", "prs", "pull requests", "repos", "actions", "issues", "code", "git"],
+  gitlab: ["mr", "mrs", "merge requests", "pipelines", "repos", "git"],
+  sentry: ["errors", "errores", "exceptions", "stack traces", "bugs", "crashes", "alerts"],
+  linear: ["issues", "tickets", "sprints", "roadmap", "tasks", "tareas"],
+  vercel: ["deploy", "deployments", "hosting", "preview", "logs", "domains", "edge"],
+  cloudflare: ["workers", "dns", "r2", "d1", "kv", "edge", "cdn", "pages"],
+  notion: ["docs", "wiki", "notes", "notas", "pages", "knowledge", "documentos"],
+  "google-workspace": [
+    "gmail",
+    "google calendar",
+    "calendar",
+    "calendario",
+    "drive",
+    "docs",
+    "sheets",
+    "email",
+    "correo",
+  ],
+  atlassian: ["jira", "confluence", "tickets", "wiki", "issues"],
   stripe: ["payments", "billing", "mrr", "invoices", "subscriptions", "pagos", "facturas"],
   hubspot: ["crm", "contacts", "deals", "leads", "sales", "ventas"],
   intercom: ["support", "tickets", "customers", "helpdesk", "soporte"],
@@ -112,20 +129,20 @@ const CONNECTOR_SEARCH_ALIASES: Readonly<Record<string, readonly string[]>> = {
   granola: ["meetings", "transcripts", "notes", "reuniones", "notas"],
   dropbox: ["files", "cloud storage", "folders", "archivos"],
   box: ["files", "enterprise storage", "documents", "archivos"],
-  figma: ["design", "frames", "components", "tokens", "ui"],
-  canva: ["design", "presentations", "decks", "brand", "graphics"],
-  miro: ["whiteboard", "diagrams", "sticky notes", "roadmap"],
-  webflow: ["cms", "website", "landing page", "publish"],
-  neon: ["postgres", "postgresql", "database", "branches", "sql"],
-  supabase: ["postgres", "postgresql", "database", "auth", "sql"],
+  figma: ["design", "frames", "components", "tokens", "ui", "diseño"],
+  canva: ["design", "presentations", "decks", "brand", "graphics", "diseño"],
+  miro: ["whiteboard", "diagrams", "sticky notes", "roadmap", "diagramas"],
+  webflow: ["cms", "website", "landing page", "publish", "web"],
+  neon: ["postgres", "postgresql", "database", "branches", "sql", "db"],
+  supabase: ["postgres", "postgresql", "database", "auth", "sql", "db"],
   netlify: ["deploy", "hosting", "sites", "functions"],
   render: ["deploy", "hosting", "services", "logs", "backend"],
   datadog: ["logs", "metrics", "apm", "traces", "monitors", "incidents"],
   honeycomb: ["observability", "traces", "telemetry", "slo"],
-  posthog: ["analytics", "funnels", "flags", "experiments"],
+  posthog: ["analytics", "funnels", "flags", "experiments", "metricas"],
   context7: ["docs", "documentation", "libraries", "sdk"],
   firecrawl: ["scrape", "scraping", "crawl", "markdown", "extract"],
-  exa: ["search", "research", "neural search", "companies", "web"],
+  exa: ["search", "research", "neural search", "companies", "web", "buscar"],
 };
 
 export function shelfIdForCategory(category: ConnectorCategory): BuiltinShelfId | "more" {
@@ -137,32 +154,60 @@ export function shelfIdForCategory(category: ConnectorCategory): BuiltinShelfId 
   return "more";
 }
 
-export function matchesCatalogQuery(
+function matchesCatalogToken(
   descriptor: ConnectorDescriptor_Serialize,
-  normalizedQuery: string,
+  token: string,
+  shelf: ShelfSpec | undefined,
 ): boolean {
-  if (!normalizedQuery) return true;
   if (
-    descriptor.displayName.toLowerCase().includes(normalizedQuery) ||
-    descriptor.id.toLowerCase().includes(normalizedQuery) ||
-    descriptor.tagline.toLowerCase().includes(normalizedQuery) ||
-    descriptor.category.toLowerCase().includes(normalizedQuery)
+    descriptor.displayName.toLowerCase().includes(token) ||
+    descriptor.id.toLowerCase().includes(token) ||
+    descriptor.tagline.toLowerCase().includes(token) ||
+    descriptor.category.toLowerCase().includes(token)
   ) {
     return true;
   }
   const aliases = CONNECTOR_SEARCH_ALIASES[descriptor.id];
-  if (aliases?.some((alias) => alias.includes(normalizedQuery))) {
+  if (aliases?.some((alias) => alias.includes(token))) {
     return true;
   }
-  const shelf = BUILTIN_SHELVES.find((s) => s.categories.includes(descriptor.category));
   if (
     shelf &&
-    (shelf.title.toLowerCase().includes(normalizedQuery) ||
-      shelf.searchKeywords.some((kw) => kw.includes(normalizedQuery)))
+    (shelf.title.toLowerCase().includes(token) ||
+      shelf.searchKeywords.some((kw) => kw.includes(token)))
   ) {
     return true;
   }
   return false;
+}
+
+export function matchesCatalogQuery(
+  descriptor: ConnectorDescriptor_Serialize,
+  normalizedQuery: string,
+): boolean {
+  const trimmed = normalizedQuery.trim().toLowerCase();
+  if (!trimmed) return true;
+  const shelf = BUILTIN_SHELVES.find((s) => s.categories.includes(descriptor.category));
+  if (matchesCatalogToken(descriptor, trimmed, shelf)) {
+    return true;
+  }
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length <= 1) return false;
+  return tokens.every((token) => matchesCatalogToken(descriptor, token, shelf));
+}
+
+export function matchesMcpServerQuery(
+  server: { name: string; displayTarget: string; transportKind: string },
+  normalizedQuery: string,
+): boolean {
+  const trimmed = normalizedQuery.trim().toLowerCase();
+  if (!trimmed) return true;
+  const haystack =
+    `${server.name} ${server.displayTarget} ${server.transportKind} mcp custom`.toLowerCase();
+  return trimmed
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((token) => haystack.includes(token));
 }
 
 export function sortDescriptorsForShelf(
