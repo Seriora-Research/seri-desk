@@ -329,7 +329,7 @@ export function AutomationDetailPane({ schedule }: AutomationDetailPaneProps) {
               }`}
             >
               <span
-                className={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+                className={`inline-block h-4 w-4 rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                   schedule.enabled ? "translate-x-5" : "translate-x-1"
                 }`}
               />
@@ -415,7 +415,7 @@ export function AutomationDetailPane({ schedule }: AutomationDetailPaneProps) {
               : schedule.prompt}
           </p>
 
-          <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--ds-border-color)] pt-3">
+          <div className="mt-3.5 flex flex-wrap items-center gap-1.5 pt-2">
             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11px] text-[var(--ds-text-secondary)]">
               <Shield className="h-3 w-3 text-[var(--ds-status-green-mid)]" strokeWidth={1.7} />
               <span>
@@ -526,7 +526,7 @@ export function AutomationDetailPane({ schedule }: AutomationDetailPaneProps) {
               </div>
             )}
 
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ds-border-color)] pt-2.5 text-[11px] text-[var(--ds-text-muted)]">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-[var(--ds-text-muted)]">
               <span className="inline-flex items-center gap-1.5">
                 <Send className="h-3 w-3" strokeWidth={1.6} />
                 <span>
@@ -610,7 +610,7 @@ export function AutomationDetailPane({ schedule }: AutomationDetailPaneProps) {
               data-testid="automation-latest-report"
               className="rounded-[12px] bg-[var(--ds-bg-elevated)] p-4"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--ds-border-color)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge dotColor={runStatusMeta(activeRun.status).dotColor}>
                     {runStatusMeta(activeRun.status).label}

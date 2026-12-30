@@ -761,7 +761,7 @@ export function CommandPalette() {
         data-testid="command-palette"
         className="ds-modal ds-animate-modal relative z-10 flex w-full max-w-[600px] flex-col overflow-visible rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
       >
-        <div className="flex items-center gap-2.5 border-b border-[var(--ds-border-color)] px-3 py-2.5">
+        <div className="flex items-center gap-2.5 px-3.5 py-3">
           <div ref={categoryMenuRef} className="relative shrink-0">
             <button
               type="button"

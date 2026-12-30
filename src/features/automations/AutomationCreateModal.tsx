@@ -539,7 +539,7 @@ export function AutomationCreateModal() {
       className="max-w-[660px]"
       testId="automation-create-modal"
     >
-      <div className="flex items-center justify-between border-b border-[var(--ds-border-color)] px-5 py-3.5">
+      <div className="flex items-center justify-between px-5 pt-4 pb-3">
         <h2
           id="automation-create-modal-title"
           className="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]"
@@ -662,7 +662,7 @@ export function AutomationCreateModal() {
             {draft && (
               <div
                 data-testid="automation-draft-preview"
-                className="flex flex-col gap-3 rounded-[12px] border border-[var(--ds-border-strong)] bg-[var(--ds-bg-recessed)] p-4"
+                className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -1012,7 +1012,7 @@ export function AutomationCreateModal() {
                           onClick={() => applyPresetChange("weekly", timeHHMM, day.value, onceIso)}
                           className={`rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors ${
                             weekday === day.value
-                              ? "bg-[var(--ds-accent)] text-white"
+                              ? "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)]"
                               : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
                           }`}
                         >
@@ -1064,8 +1064,8 @@ export function AutomationCreateModal() {
                   onClick={() => setAllowWebTools((prev) => !prev)}
                   className={`ds-focus-ring flex items-center justify-between rounded-[10px] px-3 py-2 text-left transition-colors ${
                     allowWebTools
-                      ? "bg-[var(--ds-accent-soft)] text-[var(--ds-text-primary)]"
-                      : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
+                      ? "bg-[var(--ds-bg-selected)] text-[var(--ds-text-primary)]"
+                      : "bg-[var(--ds-bg-surface)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
                   }`}
                 >
                   <span className="flex items-center gap-2 text-[12px] font-medium">
@@ -1129,7 +1129,7 @@ export function AutomationCreateModal() {
                                     }
                                     className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                                       selected
-                                        ? "bg-[var(--ds-accent)] text-white"
+                                        ? "bg-[var(--ds-bg-selected)] text-[var(--ds-text-primary)]"
                                         : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
                                     }`}
                                   >
@@ -1143,7 +1143,12 @@ export function AutomationCreateModal() {
                                         ? `${cap.displayName} · ${acc.label}`
                                         : cap.displayName}
                                     </span>
-                                    {selected && <Check className="h-3 w-3" strokeWidth={2.2} />}
+                                    {selected && (
+                                      <Check
+                                        className="h-3 w-3 text-[var(--ds-accent)]"
+                                        strokeWidth={2.2}
+                                      />
+                                    )}
                                   </button>
                                 );
                               });
@@ -1247,7 +1252,7 @@ export function AutomationCreateModal() {
                                 }
                                 className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors disabled:opacity-45 ${
                                   selected
-                                    ? "bg-[var(--ds-accent)] text-white"
+                                    ? "bg-[var(--ds-bg-selected)] text-[var(--ds-text-primary)]"
                                     : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
                                 }`}
                               >
@@ -1256,7 +1261,12 @@ export function AutomationCreateModal() {
                                 {!mcp.approved && (
                                   <span className="text-[10px] opacity-75">(unapproved)</span>
                                 )}
-                                {selected && <Check className="h-3 w-3" strokeWidth={2.2} />}
+                                {selected && (
+                                  <Check
+                                    className="h-3 w-3 text-[var(--ds-accent)]"
+                                    strokeWidth={2.2}
+                                  />
+                                )}
                               </button>
                             );
                           })}
@@ -1326,7 +1336,7 @@ export function AutomationCreateModal() {
                         }
                         className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
                           selected
-                            ? "bg-[var(--ds-accent)] text-white"
+                            ? "bg-[var(--ds-bg-selected)] text-[var(--ds-text-primary)]"
                             : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
                         }`}
                       >
@@ -1340,7 +1350,9 @@ export function AutomationCreateModal() {
                             ? `${cap.displayName} · ${acc.label}`
                             : cap.displayName}
                         </span>
-                        {selected && <Check className="h-3 w-3" strokeWidth={2.2} />}
+                        {selected && (
+                          <Check className="h-3 w-3 text-[var(--ds-accent)]" strokeWidth={2.2} />
+                        )}
                       </button>
                     );
                   });
@@ -1376,7 +1388,7 @@ export function AutomationCreateModal() {
               </button>
 
               {advancedOpen && (
-                <div className="mt-3 grid grid-cols-1 gap-3 border-t border-[var(--ds-border-color)] pt-3 sm:grid-cols-2">
+                <div className="mt-3 grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
                   {!editingSchedule && (
                     <label className="flex flex-col gap-1">
                       <span className="text-[11px] text-[var(--ds-text-muted)]">Project scope</span>
@@ -1572,7 +1584,7 @@ export function AutomationCreateModal() {
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-[var(--ds-border-color)] pt-3">
+            <div className="flex items-center justify-end gap-2 pt-3">
               <Button type="button" variant="ghost" size="sm" onClick={closeCreateAutomationModal}>
                 Cancel
               </Button>
