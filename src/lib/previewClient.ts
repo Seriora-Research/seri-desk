@@ -20,6 +20,7 @@ import type {
   CheckpointRecord,
   CodexOAuthConfig,
   CompiledReflexDraft_Serialize,
+  ConfigureSyncResult_Serialize,
   ConnectorAccountView_Serialize,
   ConnectorAuthProgressEvent_Deserialize,
   ConnectorAuthProgressEvent_Serialize,
@@ -104,6 +105,8 @@ import type {
   SubscriptionStatus_Serialize,
   SwarmDefaultsConfig_Serialize,
   SwarmRunView_Serialize,
+  SyncFolderProbe_Serialize,
+  SyncRunReport,
   SyncStatusView_Serialize,
   TerminalCreateInput_Deserialize,
   TerminalMeta_Serialize,
@@ -8891,6 +8894,184 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async claimConnectorOwnership(): Promise<boolean> {
       return true;
+    },
+    async probeSyncFolder(folderPath): Promise<SyncFolderProbe_Serialize> {
+      const clean = folderPath.trim();
+      const parts = clean.split(/[\\/]+/).filter(Boolean);
+      const folderName = parts[parts.length - 1] || clean || "Sync folder";
+      return {
+        path: clean,
+        folderName,
+        existingVaultId: clean.toLowerCase().includes("existing") ? "vault-preview-existing" : null,
+      };
+    },
+    async configureSyncFolder(input): Promise<ConfigureSyncResult_Serialize> {
+      const clean = input.folderPath.trim();
+      const parts = clean.split(/[\\/]+/).filter(Boolean);
+      const label = parts[parts.length - 1] || clean;
+      const isJoining = Boolean(input.recoveryCode?.trim());
+      const now = Date.now();
+      const createdCode =
+        isJoining || previewSyncRecoveryCode
+          ? null
+          : "SERI-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN";
+      if (createdCode) {
+        previewSyncRecoveryCode = createdCode;
+      } else if (input.recoveryCode?.trim()) {
+        previewSyncRecoveryCode = input.recoveryCode.trim();
+      }
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: previewSyncStatus.vaultId ?? `vault-preview-${now}`,
+        deviceName: input.deviceName?.trim() || previewSyncStatus.deviceName,
+        transportKind: "folder",
+        transportLabel: label,
+        lastSyncAtMs: now,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        status: { ...previewSyncStatus },
+        createdRecoveryCode: createdCode,
+        report: {
+          pushedSegment: true,
+          pushedOps: 2,
+          pushedBlobs: 0,
+          pulledSegments: isJoining ? 1 : 0,
+          appliedOps: isJoining ? 2 : 0,
+          pulledBlobs: 0,
+          autoForkedSessions: 0,
+          policyConflictsStaged: 0,
+          syncedAtMs: now,
+        },
+      };
+    },
+    async configureSyncS3(input): Promise<ConfigureSyncResult_Serialize> {
+      const now = Date.now();
+      const createdCode = previewSyncRecoveryCode
+        ? null
+        : "SERI-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN";
+      if (createdCode) previewSyncRecoveryCode = createdCode;
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: previewSyncStatus.vaultId ?? `vault-preview-${now}`,
+        transportKind: "s3",
+        transportLabel: `S3 · ${input.bucket.trim()}`,
+        lastSyncAtMs: now,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        status: { ...previewSyncStatus },
+        createdRecoveryCode: createdCode,
+        report: {
+          pushedSegment: true,
+          pushedOps: 1,
+          pushedBlobs: 0,
+          pulledSegments: 0,
+          appliedOps: 0,
+          pulledBlobs: 0,
+          autoForkedSessions: 0,
+          policyConflictsStaged: 0,
+          syncedAtMs: now,
+        },
+      };
+    },
+    async configureSyncWebdav(input): Promise<ConfigureSyncResult_Serialize> {
+      const now = Date.now();
+      const createdCode = previewSyncRecoveryCode
+        ? null
+        : "SERI-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN";
+      if (createdCode) previewSyncRecoveryCode = createdCode;
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: previewSyncStatus.vaultId ?? `vault-preview-${now}`,
+        transportKind: "web-dav",
+        transportLabel: `WebDAV · ${input.baseUrl.trim()}`,
+        lastSyncAtMs: now,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        status: { ...previewSyncStatus },
+        createdRecoveryCode: createdCode,
+        report: {
+          pushedSegment: true,
+          pushedOps: 1,
+          pushedBlobs: 0,
+          pulledSegments: 0,
+          appliedOps: 0,
+          pulledBlobs: 0,
+          autoForkedSessions: 0,
+          policyConflictsStaged: 0,
+          syncedAtMs: now,
+        },
+      };
+    },
+    async configureSyncGoogleDrive(): Promise<ConfigureSyncResult_Serialize> {
+      const now = Date.now();
+      const createdCode = previewSyncRecoveryCode
+        ? null
+        : "SERI-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN";
+      if (createdCode) previewSyncRecoveryCode = createdCode;
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: previewSyncStatus.vaultId ?? `vault-preview-${now}`,
+        transportKind: "google-drive",
+        transportLabel: "Google Drive",
+        lastSyncAtMs: now,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        status: { ...previewSyncStatus },
+        createdRecoveryCode: createdCode,
+        report: {
+          pushedSegment: true,
+          pushedOps: 1,
+          pushedBlobs: 0,
+          pulledSegments: 0,
+          appliedOps: 0,
+          pulledBlobs: 0,
+          autoForkedSessions: 0,
+          policyConflictsStaged: 0,
+          syncedAtMs: now,
+        },
+      };
+    },
+    async cancelSyncGoogleDriveAuth(): Promise<boolean> {
+      return true;
+    },
+    async disableSync(): Promise<SyncStatusView_Serialize> {
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: false,
+        transportKind: "none",
+        transportLabel: null,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return { ...previewSyncStatus };
+    },
+    async runSyncNow(): Promise<SyncRunReport> {
+      const now = Date.now();
+      previewSyncStatus = { ...previewSyncStatus, lastSyncAtMs: now, lastError: null };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        pushedSegment: false,
+        pushedOps: 0,
+        pushedBlobs: 0,
+        pulledSegments: 0,
+        appliedOps: 0,
+        pulledBlobs: 0,
+        autoForkedSessions: 0,
+        policyConflictsStaged: 0,
+        syncedAtMs: now,
+      };
     },
     subscribeSyncStatusEvents(listener) {
       syncStatusListeners.add(listener);

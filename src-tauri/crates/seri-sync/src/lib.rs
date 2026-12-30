@@ -7,6 +7,7 @@ pub mod hlc;
 pub mod memory_merge;
 pub mod protocol;
 pub mod transport;
+pub mod transports;
 
 pub use crypto::VaultKey;
 pub use engine::SyncEngine;
@@ -18,3 +19,9 @@ pub use protocol::{
     SyncTransportKind, SYNC_PROTOCOL_VERSION,
 };
 pub use transport::{BoxFuture, MemoryTransport, SyncTransport};
+pub use transports::{
+    discover_vault_id_in_keys, probe_vault_folder, FolderTransport, GoogleDriveConfig,
+    GoogleDriveSecret, GoogleDriveTransport, S3CompatibleTransport, S3Secret, S3TransportConfig,
+    SyncFolderProbe, SyncTransportConfig, SyncTransportCredentials, WebDavSecret, WebDavTransport,
+    WebDavTransportConfig, SYNC_TRANSPORT_CONFIG_SETTING_KEY, SYNC_TRANSPORT_CRED_ID,
+};

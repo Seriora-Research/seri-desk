@@ -8,6 +8,7 @@ import {
   Columns2,
   Copy,
   Download,
+  FolderPlus,
   GitBranch,
   GitFork,
   Globe,
@@ -82,6 +83,9 @@ export const ChatHeader = memo(function ChatHeader() {
   const wakeLockActive = useAppSelector((s) => s.wakeLockActive);
 
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
+  const runtimeMode = useAppSelector((s) => s.runtime);
+  const pickFolders = useAppSelector((s) => s.pickFolders);
+  const bindProjectLocalRoots = useAppSelector((s) => s.bindProjectLocalRoots);
   const toggleTerminalSplit = useAppSelector((s) => s.toggleTerminalSplit);
   const openTerminalSplit = useAppSelector((s) => s.openTerminalSplit);
   const selectProject = useAppSelector((s) => s.selectProject);
@@ -693,6 +697,27 @@ export const ChatHeader = memo(function ChatHeader() {
             >
               {activeProject?.name ?? "General"}
             </span>
+
+            {activeProject &&
+              activeProject.kind === "workspace" &&
+              activeProject.roots.length === 0 &&
+              runtimeMode !== "remote" && (
+                <button
+                  type="button"
+                  data-testid="header-bind-project-folder-btn"
+                  title="This project is chat-only on this computer. Choose a local folder to enable file tools."
+                  onClick={async () => {
+                    const picked = await pickFolders();
+                    if (picked.length > 0) {
+                      await bindProjectLocalRoots(activeProject.id, picked);
+                    }
+                  }}
+                  className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <FolderPlus className="h-3 w-3" strokeWidth={1.6} />
+                  <span>Choose folder</span>
+                </button>
+              )}
 
             {activeSession && (
               <>

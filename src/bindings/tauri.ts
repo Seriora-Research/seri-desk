@@ -272,6 +272,14 @@ export const commands = {
 	bindProjectLocalRoots: (projectId: string, roots: string[], options?: InvokeOptions) => __TAURI_INVOKE<Project_Serialize>("bind_project_local_roots", { projectId, roots }, options),
 	claimScheduleOwnership: (scheduleId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("claim_schedule_ownership", { scheduleId }, options),
 	claimConnectorOwnership: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("claim_connector_ownership", { accountId }, options),
+	probeSyncFolder: (folderPath: string, options?: InvokeOptions) => __TAURI_INVOKE<SyncFolderProbe_Serialize>("probe_sync_folder", { folderPath }, options),
+	configureSyncFolder: (input: ConfigureSyncFolderInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("configure_sync_folder", { input }, options),
+	configureSyncS3: (input: ConfigureSyncS3Input_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("configure_sync_s3", { input }, options),
+	configureSyncWebdav: (input: ConfigureSyncWebDavInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("configure_sync_webdav", { input }, options),
+	configureSyncGoogleDrive: (input: ConfigureSyncGoogleDriveInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("configure_sync_google_drive", { input }, options),
+	cancelSyncGoogleDriveAuth: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_sync_google_drive_auth", undefined, options),
+	disableSync: (options?: InvokeOptions) => __TAURI_INVOKE<SyncStatusView_Serialize>("disable_sync", undefined, options),
+	runSyncNow: (options?: InvokeOptions) => __TAURI_INVOKE<SyncRunReport>("run_sync_now", undefined, options),
 };
 
 /* Types */
@@ -1091,6 +1099,94 @@ export type ConfigFieldType = ConfigFieldType_Serialize | ConfigFieldType_Deseri
 export type ConfigFieldType_Deserialize = { kind: "text" } | { kind: "secret" } | { kind: "url" } | { kind: "toggle" } | { kind: "number"; min?: number | null; max?: number | null } | { kind: "select"; options: SelectOption[] } | { kind: "string-list" };
 
 export type ConfigFieldType_Serialize = { kind: "text" } | { kind: "secret" } | { kind: "url" } | { kind: "toggle" } | { kind: "number"; min: number | null; max: number | null } | { kind: "select"; options: SelectOption[] } | { kind: "string-list" };
+
+export type ConfigureSyncFolderInput = ConfigureSyncFolderInput_Serialize | ConfigureSyncFolderInput_Deserialize;
+
+export type ConfigureSyncFolderInput_Deserialize = {
+	folderPath: string,
+	deviceName?: string | null,
+	recoveryCode?: string | null,
+};
+
+export type ConfigureSyncFolderInput_Serialize = {
+	folderPath: string,
+	deviceName: string | null,
+	recoveryCode: string | null,
+};
+
+export type ConfigureSyncGoogleDriveInput = ConfigureSyncGoogleDriveInput_Serialize | ConfigureSyncGoogleDriveInput_Deserialize;
+
+export type ConfigureSyncGoogleDriveInput_Deserialize = {
+	clientId?: string | null,
+	clientSecret?: string | null,
+	deviceName?: string | null,
+	recoveryCode?: string | null,
+};
+
+export type ConfigureSyncGoogleDriveInput_Serialize = {
+	clientId: string | null,
+	clientSecret: string | null,
+	deviceName: string | null,
+	recoveryCode: string | null,
+};
+
+export type ConfigureSyncResult = ConfigureSyncResult_Serialize | ConfigureSyncResult_Deserialize;
+
+export type ConfigureSyncResult_Deserialize = {
+	status: SyncStatusView_Deserialize,
+	createdRecoveryCode?: string | null,
+	report: SyncRunReport,
+};
+
+export type ConfigureSyncResult_Serialize = {
+	status: SyncStatusView_Serialize,
+	createdRecoveryCode: string | null,
+	report: SyncRunReport,
+};
+
+export type ConfigureSyncS3Input = ConfigureSyncS3Input_Serialize | ConfigureSyncS3Input_Deserialize;
+
+export type ConfigureSyncS3Input_Deserialize = {
+	endpoint: string,
+	bucket: string,
+	region?: string | null,
+	prefix?: string | null,
+	accessKeyId: string,
+	secretAccessKey: string,
+	deviceName?: string | null,
+	recoveryCode?: string | null,
+};
+
+export type ConfigureSyncS3Input_Serialize = {
+	endpoint: string,
+	bucket: string,
+	region: string | null,
+	prefix: string | null,
+	accessKeyId: string,
+	secretAccessKey: string,
+	deviceName: string | null,
+	recoveryCode: string | null,
+};
+
+export type ConfigureSyncWebDavInput = ConfigureSyncWebDavInput_Serialize | ConfigureSyncWebDavInput_Deserialize;
+
+export type ConfigureSyncWebDavInput_Deserialize = {
+	baseUrl: string,
+	username?: string,
+	password?: string,
+	prefix?: string | null,
+	deviceName?: string | null,
+	recoveryCode?: string | null,
+};
+
+export type ConfigureSyncWebDavInput_Serialize = {
+	baseUrl: string,
+	username: string,
+	password: string,
+	prefix: string | null,
+	deviceName: string | null,
+	recoveryCode: string | null,
+};
 
 export type ConnectConnectorSecretInput = ConnectConnectorSecretInput_Serialize | ConnectConnectorSecretInput_Deserialize;
 
@@ -4191,6 +4287,20 @@ export type SwarmWorkerRecord_Serialize = {
 };
 
 export type SwarmWorkerStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export type SyncFolderProbe = SyncFolderProbe_Serialize | SyncFolderProbe_Deserialize;
+
+export type SyncFolderProbe_Deserialize = {
+	path: string,
+	folderName: string,
+	existingVaultId?: string | null,
+};
+
+export type SyncFolderProbe_Serialize = {
+	path: string,
+	folderName: string,
+	existingVaultId: string | null,
+};
 
 export type SyncRunReport = {
 	pushedSegment: boolean,

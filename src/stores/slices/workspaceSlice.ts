@@ -1732,6 +1732,122 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       return client.subscribeRemoteStatusEvents(listener);
     },
 
+    async loadSyncStatus() {
+      set({ syncLoading: true });
+      try {
+        const status = await client.getSyncStatus();
+        set({ syncStatus: status, syncLoading: false });
+        return status;
+      } catch (err) {
+        set({ syncLoading: false });
+        throw err;
+      }
+    },
+
+    async probeSyncFolder(folderPath) {
+      return client.probeSyncFolder(folderPath);
+    },
+
+    async configureSyncFolder(input) {
+      const result = await client.configureSyncFolder(input);
+      set({ syncStatus: result.status });
+      if (result.report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return result;
+    },
+
+    async configureSyncS3(input) {
+      const result = await client.configureSyncS3(input);
+      set({ syncStatus: result.status });
+      if (result.report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return result;
+    },
+
+    async configureSyncWebdav(input) {
+      const result = await client.configureSyncWebdav(input);
+      set({ syncStatus: result.status });
+      if (result.report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return result;
+    },
+
+    async configureSyncGoogleDrive(input) {
+      const result = await client.configureSyncGoogleDrive(input);
+      set({ syncStatus: result.status });
+      if (result.report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return result;
+    },
+
+    async cancelSyncGoogleDriveAuth() {
+      return client.cancelSyncGoogleDriveAuth();
+    },
+
+    async disableSync() {
+      const status = await client.disableSync();
+      set({ syncStatus: status });
+      return status;
+    },
+
+    async runSyncNow() {
+      const report = await client.runSyncNow();
+      const status = await client.getSyncStatus();
+      set({ syncStatus: status });
+      if (report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return report;
+    },
+
+    async getSyncRecoveryCode() {
+      return client.getSyncRecoveryCode();
+    },
+
+    async bindProjectLocalRoots(projectId, roots) {
+      const updated = await client.bindProjectLocalRoots(projectId, roots);
+      set((state) => ({
+        projects: state.projects.map((p) => (p.id === updated.id ? updated : p)),
+      }));
+      return updated;
+    },
+
+    async refreshSyncedWorkspaceData() {
+      try {
+        const projects = await client.listProjects(get().includeArchived);
+        const sessionEntries = await Promise.all(
+          projects.map(async (project) => {
+            const list = await client.listSessions(project.id).catch(() => []);
+            return [project.id, list] as const;
+          }),
+        );
+        const sessionsByProject: Record<string, SessionSummary[]> = {};
+        for (const [projectId, list] of sessionEntries) {
+          sessionsByProject[projectId] = list;
+        }
+        const pendingReviews = await client.listPendingReviews().catch(() => get().pendingReviews);
+        set({ projects, sessionsByProject, pendingReviews });
+        const activeSessionId = get().activeSessionId;
+        if (activeSessionId && !get().activeStreamingSessionIds[activeSessionId]) {
+          await get().loadTranscript(activeSessionId);
+        }
+      } catch {
+        // Best-effort UI refresh after background sync pull.
+      }
+    },
+
+    handleSyncStatusChanged(status) {
+      set({ syncStatus: status });
+    },
+
+    subscribeSyncStatusEvents(listener) {
+      return client.subscribeSyncStatusEvents(listener);
+    },
+
     subscribeAppEvent(eventName, listener) {
       return client.subscribeAppEvent(eventName, listener);
     },

@@ -32,6 +32,11 @@ import {
   type CodexOAuthConfig,
   type CompactionOutcomeView,
   type CompiledReflexDraft_Serialize,
+  type ConfigureSyncFolderInput_Deserialize,
+  type ConfigureSyncGoogleDriveInput_Deserialize,
+  type ConfigureSyncResult_Serialize,
+  type ConfigureSyncS3Input_Deserialize,
+  type ConfigureSyncWebDavInput_Deserialize,
   type ConnectConnectorSecretInput_Deserialize,
   type ConnectorAccountView_Serialize,
   type ConnectorAuthProgressEvent_Deserialize,
@@ -139,6 +144,8 @@ import {
   type SwarmDefaultsConfig_Deserialize,
   type SwarmDefaultsConfig_Serialize,
   type SwarmRunView_Serialize,
+  type SyncFolderProbe_Serialize,
+  type SyncRunReport,
   type SyncStatusView_Serialize,
   type TerminalCreateInput_Deserialize,
   type TerminalMeta_Serialize,
@@ -631,6 +638,20 @@ export interface DesktopClient {
   bindProjectLocalRoots(projectId: string, roots: string[]): Promise<Project>;
   claimScheduleOwnership(scheduleId: string): Promise<boolean>;
   claimConnectorOwnership(accountId: string): Promise<boolean>;
+  probeSyncFolder(folderPath: string): Promise<SyncFolderProbe_Serialize>;
+  configureSyncFolder(
+    input: ConfigureSyncFolderInput_Deserialize,
+  ): Promise<ConfigureSyncResult_Serialize>;
+  configureSyncS3(input: ConfigureSyncS3Input_Deserialize): Promise<ConfigureSyncResult_Serialize>;
+  configureSyncWebdav(
+    input: ConfigureSyncWebDavInput_Deserialize,
+  ): Promise<ConfigureSyncResult_Serialize>;
+  configureSyncGoogleDrive(
+    input: ConfigureSyncGoogleDriveInput_Deserialize,
+  ): Promise<ConfigureSyncResult_Serialize>;
+  cancelSyncGoogleDriveAuth(): Promise<boolean>;
+  disableSync(): Promise<SyncStatusView_Serialize>;
+  runSyncNow(): Promise<SyncRunReport>;
   subscribeSyncStatusEvents(listener: (status: SyncStatusView_Serialize) => void): () => void;
   terminalListShells(refresh?: boolean | null): Promise<ShellProfile_Serialize[]>;
   terminalList(projectId?: string | null): Promise<TerminalMeta_Serialize[]>;
@@ -1070,6 +1091,14 @@ export function createTauriClient(): DesktopClient {
     bindProjectLocalRoots: (projectId, roots) => commands.bindProjectLocalRoots(projectId, roots),
     claimScheduleOwnership: (scheduleId) => commands.claimScheduleOwnership(scheduleId),
     claimConnectorOwnership: (accountId) => commands.claimConnectorOwnership(accountId),
+    probeSyncFolder: (folderPath) => commands.probeSyncFolder(folderPath),
+    configureSyncFolder: (input) => commands.configureSyncFolder(input),
+    configureSyncS3: (input) => commands.configureSyncS3(input),
+    configureSyncWebdav: (input) => commands.configureSyncWebdav(input),
+    configureSyncGoogleDrive: (input) => commands.configureSyncGoogleDrive(input),
+    cancelSyncGoogleDriveAuth: () => commands.cancelSyncGoogleDriveAuth(),
+    disableSync: () => commands.disableSync(),
+    runSyncNow: () => commands.runSyncNow(),
     subscribeSyncStatusEvents: (listener) =>
       subscribeTauriEvent<SyncStatusView_Serialize>("seri:sync-status-changed", listener),
     terminalListShells: (refresh = null) => commands.terminalListShells(refresh),
