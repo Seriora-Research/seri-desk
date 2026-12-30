@@ -133,9 +133,11 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
             : Promise.resolve();
 
         const activeSessions = await activeSessionsPromise;
+        const firstActiveSession =
+          activeSessions.find((session) => !session.archived) ?? activeSessions[0] ?? null;
         const nextSessionId = activeSessions.some((session) => session.id === get().activeSessionId)
           ? get().activeSessionId
-          : (activeSessions[0]?.id ?? null);
+          : (firstActiveSession?.id ?? null);
 
         set((state) => ({
           appInfo,
@@ -474,6 +476,162 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       } catch (err) {
         set({ error: formatError(err) });
         return [];
+      }
+    },
+
+    async updateSessionMetadata(sessionId, input) {
+      set({ error: null });
+      try {
+        const updated = await client.updateSessionMetadata(sessionId, input);
+        const refreshed = await client.listSessions(updated.projectId);
+        let nextActiveId: string | null | undefined;
+        set((state) => {
+          const nextByProject = {
+            ...state.sessionsByProject,
+            [updated.projectId]: refreshed,
+          };
+          const archivingActive =
+            input.archived === true &&
+            (state.activeSessionId === sessionId ||
+              refreshed.some(
+                (s) => s.id === state.activeSessionId && s.parentSessionId === sessionId,
+              ));
+          let nextSplit = state.splitSessionId;
+          if (
+            input.archived === true &&
+            nextSplit &&
+            (nextSplit === sessionId ||
+              refreshed.some((s) => s.id === nextSplit && s.parentSessionId === sessionId))
+          ) {
+            nextSplit = null;
+          }
+          if (archivingActive) {
+            nextActiveId = refreshed.find((s) => !s.archived)?.id ?? null;
+          }
+          const existingTranscript = state.transcriptsBySession[sessionId];
+          return {
+            sessionsByProject: nextByProject,
+            ...(nextActiveId !== undefined ? { activeSessionId: nextActiveId } : {}),
+            splitSessionId: nextSplit,
+            ...(existingTranscript
+              ? {
+                  transcriptsBySession: {
+                    ...state.transcriptsBySession,
+                    [sessionId]: { ...existingTranscript, session: updated },
+                  },
+                }
+              : {}),
+          };
+        });
+        if (nextActiveId) {
+          await get().loadTranscript(nextActiveId);
+        }
+        return updated;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async markSessionRead(sessionId, includeChildren = true) {
+      set({ error: null });
+      try {
+        const outcome = await client.markSessionRead(sessionId, includeChildren);
+        const target = get().sessionsById[sessionId];
+        if (target) {
+          const refreshed = await client.listSessions(target.projectId);
+          set((state) => ({
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [target.projectId]: refreshed,
+            },
+          }));
+        }
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async markProjectRead(projectId) {
+      set({ error: null });
+      try {
+        const outcome = await client.markProjectRead(projectId);
+        const refreshed = await client.listSessions(projectId);
+        set((state) => ({
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [projectId]: refreshed,
+          },
+        }));
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async markAllSessionsRead() {
+      set({ error: null });
+      try {
+        const outcome = await client.markAllSessionsRead();
+        const projectIds = Object.keys(get().sessionsByProject);
+        const entries = await Promise.all(
+          projectIds.map(async (pid) => [pid, await client.listSessions(pid)] as const),
+        );
+        set((state) => {
+          const nextByProject = { ...state.sessionsByProject };
+          for (const [pid, list] of entries) {
+            nextByProject[pid] = list;
+          }
+          return { sessionsByProject: nextByProject };
+        });
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async reorderSessions(projectId, orderedSessionIds) {
+      set({ error: null });
+      set((state) => {
+        const existing = state.sessionsByProject[projectId];
+        if (!existing) return {};
+        const orderIndex = new Map(orderedSessionIds.map((id, idx) => [id, idx]));
+        return {
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [projectId]: existing.map((s) =>
+              orderIndex.has(s.id) ? { ...s, sortOrder: orderIndex.get(s.id) ?? null } : s,
+            ),
+          },
+        };
+      });
+      try {
+        const refreshed = await client.reorderSessions(projectId, orderedSessionIds);
+        set((state) => ({
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [projectId]: refreshed,
+          },
+        }));
+      } catch (err) {
+        set({ error: formatError(err) });
+      }
+    },
+
+    async forkSessionLatest(sessionId) {
+      set({ error: null });
+      try {
+        const forked = await client.forkSession(sessionId, 0xffffffff, null);
+        upsertSessionInList(forked);
+        await activateSession(forked.projectId, forked.id, "record");
+        return forked;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
       }
     },
 

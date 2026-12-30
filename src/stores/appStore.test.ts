@@ -1065,4 +1065,82 @@ describe("appStore", () => {
     // Direct Vec<CatalogModel> payload updates store without firing an extra listCatalogModels IPC.
     expect(invokedAtT0.length).toBe(beforeCalls);
   });
+
+  it("pins projects/sessions, cascades parent archive to integration children, clears unread on open and globally, and reorders sessions", async () => {
+    const p1 = makeWorkspaceProject({ id: "proj-alpha", name: "Alpha" });
+    const p2 = makeWorkspaceProject({ id: "proj-beta", name: "Beta" });
+    const client = createPreviewClient({
+      projects: [p1, p2],
+      sessions: [
+        makeSession({
+          id: "s-parent",
+          projectId: "proj-alpha",
+          title: "Parent Chat",
+          updatedAtMs: 2_000,
+        }),
+        makeSession({
+          id: "s-child",
+          projectId: "proj-alpha",
+          parentSessionId: "s-parent",
+          title: "Mark",
+          updatedAtMs: 1_900,
+          integrationThread: {
+            connectorId: "telegram",
+            accountId: null,
+            kind: "bridge",
+            scopeLabel: "Mark",
+            scopedToolsOnly: true,
+            readOnly: false,
+            watchIntervalMins: null,
+            unreadCount: 2,
+            digestSummary: "Pinged",
+            digestUpdatedAtMs: 1_900,
+          },
+        }),
+        makeSession({
+          id: "s-sibling",
+          projectId: "proj-alpha",
+          title: "Sibling Chat",
+          updatedAtMs: 1_500,
+        }),
+        makeSession({
+          id: "s-beta",
+          projectId: "proj-beta",
+          title: "Beta Chat",
+          updatedAtMs: 1_000,
+        }),
+      ],
+    });
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+
+    await store.getState().updateProject("proj-beta", { pinned: true });
+    expect(store.getState().projects.find((p) => p.id === "proj-beta")?.pinned).toBe(true);
+
+    await store.getState().updateSessionMetadata("s-sibling", { pinned: true, markedUnread: true });
+    expect(store.getState().sessionsById["s-sibling"]?.pinned).toBe(true);
+    expect(store.getState().sessionsById["s-sibling"]?.markedUnread).toBe(true);
+
+    await store.getState().selectSession("s-sibling", "proj-alpha");
+    expect(store.getState().sessionsById["s-sibling"]?.markedUnread).toBe(false);
+
+    const rejected = await store.getState().updateSessionMetadata("s-child", { archived: true });
+    expect(rejected).toBeNull();
+
+    await store.getState().updateSessionMetadata("s-parent", { archived: true });
+    expect(store.getState().sessionsById["s-parent"]?.archived).toBe(true);
+    expect(store.getState().sessionsById["s-child"]?.archived).toBe(true);
+
+    await store.getState().updateSessionMetadata("s-parent", { archived: false });
+    expect(store.getState().sessionsById["s-child"]?.archived).toBe(false);
+
+    await store.getState().updateSessionMetadata("s-beta", { markedUnread: true });
+    await store.getState().markAllSessionsRead();
+    expect(store.getState().sessionsById["s-beta"]?.markedUnread).toBe(false);
+    expect(store.getState().sessionsById["s-child"]?.integrationThread?.unreadCount).toBe(0);
+
+    await store.getState().reorderSessions("proj-alpha", ["s-sibling", "s-parent"]);
+    expect(store.getState().sessionsById["s-sibling"]?.sortOrder).toBe(0);
+    expect(store.getState().sessionsById["s-parent"]?.sortOrder).toBe(1);
+  });
 });

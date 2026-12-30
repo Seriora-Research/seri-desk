@@ -44,6 +44,7 @@ import type {
   LocalWhisperModelId,
   LspLanguage,
   LspStatusOverview_Serialize,
+  MarkReadOutcome,
   McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
@@ -670,6 +671,11 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
           digestUpdatedAtMs: session.integrationThread.digestUpdatedAtMs,
         }
       : null,
+    pinned: session.pinned ?? false,
+    archived: session.archived ?? false,
+    markedUnread: session.markedUnread ?? false,
+    sortOrder: session.sortOrder ?? null,
+    lastMessageAtMs: session.lastMessageAtMs ?? null,
     createdAtMs: session.createdAtMs,
     updatedAtMs: session.updatedAtMs,
   };
@@ -714,12 +720,17 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     kind: "general",
     roots: [],
     archived: false,
+    pinned: false,
     createdAtMs: baseNow,
     updatedAtMs: baseNow,
   };
   projects.set(generalProject.id, generalProject);
   for (const project of seed.projects ?? []) {
-    projects.set(project.id, { ...project, roots: [...project.roots] });
+    projects.set(project.id, {
+      ...project,
+      pinned: Boolean(project.pinned),
+      roots: [...project.roots],
+    });
   }
 
   const sessions = new Map<string, SessionSummary_Serialize>();
@@ -2508,10 +2519,16 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         .sort((a, b) => {
           if (a.kind === "general" && b.kind !== "general") return -1;
           if (a.kind !== "general" && b.kind === "general") return 1;
+          const pinnedDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+          if (pinnedDiff !== 0) return pinnedDiff;
           if (b.updatedAtMs !== a.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
           return b.createdAtMs - a.createdAtMs;
         })
-        .map((project) => ({ ...project, roots: [...project.roots] }));
+        .map((project) => ({
+          ...project,
+          pinned: Boolean(project.pinned),
+          roots: [...project.roots],
+        }));
     },
     async createProject(input) {
       const name = input.name.trim();
@@ -2525,6 +2542,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         kind: "workspace",
         roots: dedupeRoots(input.roots),
         archived: false,
+        pinned: false,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -2541,6 +2559,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         if (input.archived === true) {
           throw new Error("The default General project cannot be archived.");
         }
+        if (input.pinned === true) {
+          throw new Error("The default General project cannot be pinned.");
+        }
         if (input.roots && dedupeRoots(input.roots).length > 0) {
           throw new Error("The default General project cannot bind workspace roots.");
         }
@@ -2551,6 +2572,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (nextName.length === 0) {
         throw new Error("Project name cannot be empty.");
       }
+      const touchUpdated =
+        input.name !== undefined || input.roots !== undefined || input.archived !== undefined;
 
       const updated: Project = {
         ...existing,
@@ -2563,7 +2586,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           input.archived !== undefined && input.archived !== null
             ? input.archived
             : existing.archived,
-        updatedAtMs: nextTimestamp(),
+        pinned:
+          input.pinned !== undefined && input.pinned !== null
+            ? input.pinned
+            : Boolean(existing.pinned),
+        updatedAtMs: touchUpdated ? nextTimestamp() : existing.updatedAtMs,
       };
       projects.set(id, updated);
       return { ...updated, roots: [...updated.roots] };
@@ -2591,11 +2618,24 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async listSessions(projectId) {
       return Array.from(sessions.values())
         .filter((session) => session.projectId === projectId)
+        .map((session) => {
+          let lastMessageAtMs = session.lastMessageAtMs ?? null;
+          for (const msg of messages) {
+            if (msg.sessionId === session.id) {
+              const ts = msg.createdAtMs ?? session.updatedAtMs;
+              if (lastMessageAtMs === null || ts > lastMessageAtMs) {
+                lastMessageAtMs = ts;
+              }
+            }
+          }
+          return { ...session, lastMessageAtMs };
+        })
         .sort((a, b) => {
+          const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+          if (pinDiff !== 0) return pinDiff;
           if (b.updatedAtMs !== a.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
           return b.createdAtMs - a.createdAtMs;
-        })
-        .map((session) => ({ ...session }));
+        });
     },
     async createSession(input) {
       if (!projects.has(input.projectId)) {
@@ -2626,6 +2666,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         acpAgentId: null,
         acpSessionId: null,
         integrationThread: null,
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        lastMessageAtMs: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -2664,6 +2709,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         acpAgentId: isAcp ? "antigravity" : null,
         acpSessionId: null,
         integrationThread: null,
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        lastMessageAtMs: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -3224,19 +3274,26 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const trimmedTitle = newTitle?.trim() ?? "";
       const title = trimmedTitle.length > 0 ? trimmedTitle : `${parent.title} (fork)`;
       const now = nextTimestamp();
+      const parentMessages = messages
+        .filter((msg) => msg.sessionId === sessionId && msg.seq <= upToSeq)
+        .sort((a, b) => a.seq - b.seq);
+      const effectiveForkSeq =
+        upToSeq >= 0xffffffff ? (parentMessages[parentMessages.length - 1]?.seq ?? 0) : upToSeq;
       const child: SessionSummary_Serialize = {
         ...parent,
         id: nextId("sess"),
         parentSessionId: parent.id,
-        forkFromSeq: upToSeq,
+        forkFromSeq: effectiveForkSeq,
         title,
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        integrationThread: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
       sessions.set(child.id, child);
-      const parentMessages = messages
-        .filter((msg) => msg.sessionId === sessionId && msg.seq <= upToSeq)
-        .sort((a, b) => a.seq - b.seq);
       for (const msg of parentMessages) {
         messages.push({
           ...msg,
@@ -3270,6 +3327,134 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       };
       sessions.set(sessionId, updated);
       return { ...updated };
+    },
+    async updateSessionMetadata(sessionId, input) {
+      const existing = sessions.get(sessionId);
+      if (!existing) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      const isChild = existing.integrationThread !== null;
+      if (isChild) {
+        if (input.archived !== undefined && input.archived !== null) {
+          throw new Error(
+            "integration sub-threads cannot be archived independently; archive the parent conversation instead",
+          );
+        }
+        if (input.pinned === true) {
+          throw new Error("integration sub-threads cannot be pinned independently");
+        }
+      }
+      const updated: SessionSummary_Serialize = {
+        ...existing,
+        pinned: input.pinned ?? existing.pinned,
+        archived: input.archived ?? existing.archived,
+        markedUnread: input.markedUnread ?? existing.markedUnread,
+      };
+      sessions.set(sessionId, updated);
+      if (input.archived !== undefined && input.archived !== null && !isChild) {
+        for (const [id, s] of sessions.entries()) {
+          if (s.parentSessionId === sessionId && s.integrationThread !== null) {
+            sessions.set(id, { ...s, archived: input.archived });
+          }
+        }
+      }
+      return { ...updated };
+    },
+    async markSessionRead(sessionId, includeChildren = true): Promise<MarkReadOutcome> {
+      const existing = sessions.get(sessionId);
+      if (!existing) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      let sessionsCleared = 0;
+      let mailCleared = 0;
+      let integrationThreadsCleared = 0;
+      const clearOne = (s: SessionSummary_Serialize) => {
+        const next = { ...s };
+        if (next.markedUnread) {
+          next.markedUnread = false;
+          sessionsCleared += 1;
+        }
+        if (next.unreadMailCount > 0) {
+          mailCleared += next.unreadMailCount;
+          next.unreadMailCount = 0;
+        }
+        if (next.integrationThread && next.integrationThread.unreadCount > 0) {
+          integrationThreadsCleared += 1;
+          next.integrationThread = { ...next.integrationThread, unreadCount: 0 };
+        }
+        sessions.set(next.id, next);
+      };
+      clearOne(existing);
+      if (includeChildren && existing.integrationThread === null) {
+        for (const s of Array.from(sessions.values())) {
+          if (s.parentSessionId === sessionId && s.integrationThread !== null) {
+            clearOne(s);
+          }
+        }
+      }
+      return { sessionsCleared, mailCleared, integrationThreadsCleared };
+    },
+    async markProjectRead(projectId): Promise<MarkReadOutcome> {
+      if (!projects.has(projectId)) {
+        throw new Error(`Project '${projectId}' not found.`);
+      }
+      let sessionsCleared = 0;
+      let mailCleared = 0;
+      let integrationThreadsCleared = 0;
+      for (const s of Array.from(sessions.values())) {
+        if (s.projectId !== projectId) continue;
+        const next = { ...s };
+        if (next.markedUnread) {
+          next.markedUnread = false;
+          sessionsCleared += 1;
+        }
+        if (next.unreadMailCount > 0) {
+          mailCleared += next.unreadMailCount;
+          next.unreadMailCount = 0;
+        }
+        if (next.integrationThread && next.integrationThread.unreadCount > 0) {
+          integrationThreadsCleared += 1;
+          next.integrationThread = { ...next.integrationThread, unreadCount: 0 };
+        }
+        sessions.set(next.id, next);
+      }
+      return { sessionsCleared, mailCleared, integrationThreadsCleared };
+    },
+    async markAllSessionsRead(): Promise<MarkReadOutcome> {
+      let sessionsCleared = 0;
+      let mailCleared = 0;
+      let integrationThreadsCleared = 0;
+      for (const s of Array.from(sessions.values())) {
+        const next = { ...s };
+        if (next.markedUnread) {
+          next.markedUnread = false;
+          sessionsCleared += 1;
+        }
+        if (next.unreadMailCount > 0) {
+          mailCleared += next.unreadMailCount;
+          next.unreadMailCount = 0;
+        }
+        if (next.integrationThread && next.integrationThread.unreadCount > 0) {
+          integrationThreadsCleared += 1;
+          next.integrationThread = { ...next.integrationThread, unreadCount: 0 };
+        }
+        sessions.set(next.id, next);
+      }
+      return { sessionsCleared, mailCleared, integrationThreadsCleared };
+    },
+    async reorderSessions(projectId, orderedSessionIds) {
+      if (!projects.has(projectId)) {
+        throw new Error(`Project '${projectId}' not found.`);
+      }
+      orderedSessionIds.forEach((sid, idx) => {
+        const existing = sessions.get(sid);
+        if (existing && existing.projectId === projectId) {
+          sessions.set(sid, { ...existing, sortOrder: idx });
+        }
+      });
+      return Array.from(sessions.values())
+        .filter((session) => session.projectId === projectId)
+        .map((session) => ({ ...session }));
     },
     async generateSessionTitle(input) {
       const existing = sessions.get(input.sessionId);
@@ -6343,6 +6528,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           acpAgentId: null,
           acpSessionId: null,
           integrationThread: null,
+          pinned: false,
+          archived: false,
+          markedUnread: false,
+          sortOrder: null,
+          lastMessageAtMs: null,
           createdAtMs: now + idx,
           updatedAtMs: now + idx + 1000,
         };
@@ -7120,6 +7310,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             digestSummary: "",
             digestUpdatedAtMs: 0,
           },
+          pinned: false,
+          archived: false,
+          markedUnread: false,
+          sortOrder: null,
+          lastMessageAtMs: null,
           createdAtMs: now,
           updatedAtMs: now,
         };
@@ -7171,6 +7366,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           digestSummary: "",
           digestUpdatedAtMs: 0,
         },
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        lastMessageAtMs: null,
         createdAtMs: now,
         updatedAtMs: now,
       };

@@ -6,9 +6,9 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	appInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("app_info", undefined, options),
-	listProjects: (includeArchived: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Project[]>("list_projects", { includeArchived }, options),
-	createProject: (input: CreateProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<Project>("create_project", { input }, options),
-	updateProject: (id: string, input: UpdateProjectInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Project>("update_project", { id, input }, options),
+	listProjects: (includeArchived: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Project_Serialize[]>("list_projects", { includeArchived }, options),
+	createProject: (input: CreateProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<Project_Serialize>("create_project", { input }, options),
+	updateProject: (id: string, input: UpdateProjectInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Project_Serialize>("update_project", { id, input }, options),
 	deleteProject: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_project", { id }, options),
 	listSessions: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize[]>("list_sessions", { projectId }, options),
 	createSession: (input: CreateSessionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("create_session", { input }, options),
@@ -34,6 +34,11 @@ export const commands = {
 	compactSession: (sessionId: string, instructions: string | null, options?: InvokeOptions) => __TAURI_INVOKE<CompactionOutcomeView>("compact_session", { sessionId, instructions }, options),
 	forkSession: (sessionId: string, upToSeq: number, newTitle: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("fork_session", { sessionId, upToSeq, newTitle }, options),
 	updateSessionTitle: (sessionId: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_session_title", { sessionId, title }, options),
+	updateSessionMetadata: (sessionId: string, input: UpdateSessionMetadataInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_session_metadata", { sessionId, input }, options),
+	markSessionRead: (sessionId: string, includeChildren: boolean, options?: InvokeOptions) => __TAURI_INVOKE<MarkReadOutcome>("mark_session_read", { sessionId, includeChildren }, options),
+	markProjectRead: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<MarkReadOutcome>("mark_project_read", { projectId }, options),
+	markAllSessionsRead: (options?: InvokeOptions) => __TAURI_INVOKE<MarkReadOutcome>("mark_all_sessions_read", undefined, options),
+	reorderSessions: (projectId: string, orderedSessionIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize[]>("reorder_sessions", { projectId, orderedSessionIds }, options),
 	generateSessionTitle: (input: GenerateSessionTitleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("generate_session_title", { input }, options),
 	attachSessionImage: (sessionId: string, bytesBase64: string, options?: InvokeOptions) => __TAURI_INVOKE<AttachedImageView>("attach_session_image", { sessionId, bytesBase64 }, options),
 	exportSessionMarkdown: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_session_markdown", { sessionId }, options),
@@ -1694,6 +1699,12 @@ export type MailboxMessageKind = "task" | "reply" | "note" | "handoff";
 
 export type MailboxMessageStatus = "unread" | "delivered" | "processed" | "dropped";
 
+export type MarkReadOutcome = {
+	sessionsCleared: number,
+	mailCleared: number,
+	integrationThreadsCleared: number,
+};
+
 export type McpKeyValueInput = McpKeyValueInput_Serialize | McpKeyValueInput_Deserialize;
 
 export type McpKeyValueInput_Deserialize = {
@@ -2442,17 +2453,31 @@ export type PolicyVersionRecord_Serialize = {
 	promotedAtMs: number,
 };
 
-export type Project = {
+export type Project = Project_Serialize | Project_Deserialize;
+
+export type ProjectKind = "general" | "workspace";
+
+export type Project_Deserialize = {
 	id: string,
 	name: string,
 	kind: ProjectKind,
 	roots: string[],
 	archived: boolean,
+	pinned?: boolean,
 	createdAtMs: number,
 	updatedAtMs: number,
 };
 
-export type ProjectKind = "general" | "workspace";
+export type Project_Serialize = {
+	id: string,
+	name: string,
+	kind: ProjectKind,
+	roots: string[],
+	archived: boolean,
+	pinned: boolean,
+	createdAtMs: number,
+	updatedAtMs: number,
+};
 
 export type ProviderKind = "nativeCloud" | "aggregator" | "localRuntime";
 
@@ -3278,6 +3303,11 @@ export type SessionSummary_Deserialize = {
 	acpAgentId?: string | null,
 	acpSessionId?: string | null,
 	integrationThread?: IntegrationThreadMeta_Deserialize | null,
+	pinned?: boolean,
+	archived?: boolean,
+	markedUnread?: boolean,
+	sortOrder?: number | null,
+	lastMessageAtMs?: number | null,
 	createdAtMs: number,
 	updatedAtMs: number,
 };
@@ -3304,6 +3334,11 @@ export type SessionSummary_Serialize = {
 	acpAgentId: string | null,
 	acpSessionId: string | null,
 	integrationThread: IntegrationThreadMeta_Serialize | null,
+	pinned: boolean,
+	archived: boolean,
+	markedUnread: boolean,
+	sortOrder: number | null,
+	lastMessageAtMs: number | null,
 	createdAtMs: number,
 	updatedAtMs: number,
 };
@@ -3802,12 +3837,14 @@ export type UpdateProjectInput_Deserialize = {
 	name?: string | null,
 	roots?: string[] | null,
 	archived?: boolean | null,
+	pinned?: boolean | null,
 };
 
 export type UpdateProjectInput_Serialize = {
 	name: string | null,
 	roots: string[] | null,
 	archived: boolean | null,
+	pinned: boolean | null,
 };
 
 export type UpdateScheduleInput = UpdateScheduleInput_Serialize | UpdateScheduleInput_Deserialize;
@@ -3856,6 +3893,20 @@ export type UpdateSessionAgentConfigRequest_Serialize = {
 	agentName: string | null,
 	systemPromptOverride: string | null,
 	credentialId: string | null,
+};
+
+export type UpdateSessionMetadataInput = UpdateSessionMetadataInput_Serialize | UpdateSessionMetadataInput_Deserialize;
+
+export type UpdateSessionMetadataInput_Deserialize = {
+	pinned?: boolean | null,
+	archived?: boolean | null,
+	markedUnread?: boolean | null,
+};
+
+export type UpdateSessionMetadataInput_Serialize = {
+	pinned: boolean | null,
+	archived: boolean | null,
+	markedUnread: boolean | null,
 };
 
 export type UpdateStatusKind = "unconfigured" | "up-to-date" | "available" | "error";

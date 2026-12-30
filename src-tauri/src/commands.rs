@@ -576,6 +576,83 @@ pub async fn update_session_title(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn update_session_metadata(
+    state: State<'_, AppState>,
+    session_id: String,
+    input: seri_storage::models::UpdateSessionMetadataInput,
+) -> Result<SessionSummary, String> {
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .update_session_metadata(&session_id, input)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_session_read(
+    state: State<'_, AppState>,
+    session_id: String,
+    include_children: bool,
+) -> Result<seri_storage::models::MarkReadOutcome, String> {
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .mark_session_read(&session_id, include_children)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_project_read(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<seri_storage::models::MarkReadOutcome, String> {
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .mark_project_read(&project_id)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_all_sessions_read(
+    state: State<'_, AppState>,
+) -> Result<seri_storage::models::MarkReadOutcome, String> {
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .mark_all_sessions_read()
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reorder_sessions(
+    state: State<'_, AppState>,
+    project_id: String,
+    ordered_session_ids: Vec<String>,
+) -> Result<Vec<SessionSummary>, String> {
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .reorder_sessions(&project_id, &ordered_session_ids)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn generate_session_title(
     state: State<'_, AppState>,
     input: GenerateSessionTitleInput,

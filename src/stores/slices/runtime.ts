@@ -925,8 +925,14 @@ export function createStoreSliceContext(
     }
 
     try {
-      if (sessionId && (get().sessionsById[sessionId]?.integrationThread?.unreadCount ?? 0) > 0) {
-        await get().markIntegrationThreadRead(sessionId);
+      if (sessionId) {
+        const currentSummary = get().sessionsById[sessionId];
+        if ((currentSummary?.integrationThread?.unreadCount ?? 0) > 0) {
+          await get().markIntegrationThreadRead(sessionId);
+        }
+        if (currentSummary?.markedUnread) {
+          await get().updateSessionMetadata(sessionId, { markedUnread: false });
+        }
       }
 
       if (switchingProject && !(targetProjectId in get().sessionsByProject)) {
@@ -983,12 +989,13 @@ export function createStoreSliceContext(
     const sessions = await client.listSessions(projectId);
     let nextActiveId: string | null = null;
     set((state) => {
+      const firstActive = sessions.find((session) => !session.archived) ?? sessions[0] ?? null;
       nextActiveId =
         preferredSessionId !== undefined
           ? preferredSessionId
           : sessions.some((session) => session.id === state.activeSessionId)
             ? state.activeSessionId
-            : (sessions[0]?.id ?? null);
+            : (firstActive?.id ?? null);
       return {
         sessionsByProject: {
           ...state.sessionsByProject,

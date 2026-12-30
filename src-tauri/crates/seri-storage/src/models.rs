@@ -39,6 +39,8 @@ pub struct Project {
     pub kind: ProjectKind,
     pub roots: Vec<String>,
     pub archived: bool,
+    #[serde(default)]
+    pub pinned: bool,
     #[specta(type = Number)]
     pub created_at_ms: i64,
     #[specta(type = Number)]
@@ -58,6 +60,8 @@ pub struct UpdateProjectInput {
     pub name: Option<String>,
     pub roots: Option<Vec<String>>,
     pub archived: Option<bool>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
 }
 
 #[derive(
@@ -249,10 +253,41 @@ pub struct SessionSummary {
     pub acp_session_id: Option<String>,
     #[serde(default)]
     pub integration_thread: Option<IntegrationThreadMeta>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub marked_unread: bool,
+    #[serde(default)]
+    #[specta(type = Option<Number>)]
+    pub sort_order: Option<i64>,
+    #[serde(default)]
+    #[specta(type = Option<Number>)]
+    pub last_message_at_ms: Option<i64>,
     #[specta(type = Number)]
     pub created_at_ms: i64,
     #[specta(type = Number)]
     pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSessionMetadataInput {
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub archived: Option<bool>,
+    #[serde(default)]
+    pub marked_unread: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkReadOutcome {
+    pub sessions_cleared: u32,
+    pub mail_cleared: u32,
+    pub integration_threads_cleared: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
