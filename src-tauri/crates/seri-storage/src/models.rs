@@ -206,6 +206,11 @@ pub struct CreateIntegrationThreadInput {
     pub scoped_tools_only: bool,
     pub read_only: bool,
     pub watch_interval_mins: Option<u32>,
+    pub model_provider: Option<String>,
+    pub model_id: Option<String>,
+    pub credential_kind: Option<String>,
+    pub credential_id: Option<String>,
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

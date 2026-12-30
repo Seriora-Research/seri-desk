@@ -3,6 +3,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectorDescriptor_Serialize, McpServerStatusView } from "../../bindings/tauri";
 import { Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
+import { catalogModelKey, formatProviderBadge } from "../arena/arenaModels";
+import { SearchableModelPicker } from "../arena/SearchableModelPicker";
+import { getAvailableCatalogModels, getVisibleCatalogModels } from "../chat/chatModels";
 import {
   ConnectorIcon,
   CUSTOM_MCP_CONNECTOR_PREFIX,
@@ -53,9 +56,65 @@ export function AttachIntegrationModal() {
   const accounts = useAppSelector((s) => s.connectorAccounts);
   const connectorsLoading = useAppSelector((s) => s.connectorsLoading);
   const mcpServers = useAppSelector((s) => s.mcpServers);
+  const catalogModels = useAppSelector((s) => s.catalogModels);
+  const modelVisibility = useAppSelector((s) => s.modelVisibility);
+  const providerStatuses = useAppSelector((s) => s.providerStatuses);
+  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
+  const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
+  const selectedModel = useAppSelector((s) => s.selectedModel);
+  const selectedEffort = useAppSelector((s) => s.selectedEffort);
   const closeModal = useAppSelector((s) => s.closeAttachIntegrationModal);
   const attachIntegrationThread = useAppSelector((s) => s.attachIntegrationThread);
   const openIntegrations = useAppSelector((s) => s.openIntegrations);
+
+  const availableModels = useMemo(() => {
+    const avail = getAvailableCatalogModels(
+      catalogModels,
+      providerStatuses,
+      subscriptionsOverview,
+      credentialAccounts,
+      localDiscoveries,
+    );
+    const visible = getVisibleCatalogModels(avail, modelVisibility);
+    return visible.length > 0 ? visible : avail;
+  }, [
+    catalogModels,
+    credentialAccounts,
+    localDiscoveries,
+    modelVisibility,
+    providerStatuses,
+    subscriptionsOverview,
+  ]);
+
+  const inheritedRouteSubtitle = useMemo(() => {
+    if (parentSession?.modelProvider && parentSession.modelId) {
+      const exact = availableModels.find(
+        (m) =>
+          m.providerId === parentSession.modelProvider &&
+          m.modelId === parentSession.modelId &&
+          (!parentSession.credentialKind || m.credentialKind === parentSession.credentialKind) &&
+          (!parentSession.credentialId || m.credentialId === parentSession.credentialId),
+      );
+      if (exact) {
+        return `${exact.displayName || exact.modelId} · ${formatProviderBadge(exact)}`;
+      }
+      return `${parentSession.modelId} (${parentSession.modelProvider})`;
+    }
+    if (selectedModel) {
+      const active = availableModels.find(
+        (m) =>
+          m.providerId === selectedModel.providerId &&
+          m.modelId === selectedModel.modelId &&
+          m.credentialKind === selectedModel.credentialKind &&
+          (m.credentialId ?? null) === (selectedModel.credentialId ?? null),
+      );
+      if (active) {
+        return `Current · ${active.displayName || active.modelId} · ${formatProviderBadge(active)}`;
+      }
+    }
+    return "Uses the parent conversation's model & account";
+  }, [availableModels, parentSession, selectedModel]);
 
   const bridges = useMemo(
     () => descriptors.filter((d) => d.capabilities.chatChannel),
@@ -99,6 +158,7 @@ export function AttachIntegrationModal() {
   const [scopeLabel, setScopeLabel] = useState<string>("");
   const [scopedToolsOnly, setScopedToolsOnly] = useState<boolean>(true);
   const [readOnly, setReadOnly] = useState<boolean>(false);
+  const [chosenModelKey, setChosenModelKey] = useState<string>("");
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [userPicked, setUserPicked] = useState<boolean>(false);
   const lastOpenedParentRef = useRef<string | null>(null);
@@ -123,6 +183,7 @@ export function AttachIntegrationModal() {
         setScopedToolsOnly(!(desc?.capabilities.chatChannel ?? false));
       }
       setReadOnly(false);
+      setChosenModelKey("");
       setSubmitting(false);
       return;
     }
@@ -173,9 +234,28 @@ export function AttachIntegrationModal() {
     setScopedToolsOnly(true);
   };
 
+  const chosenModel = chosenModelKey
+    ? availableModels.find((m) => catalogModelKey(m) === chosenModelKey)
+    : undefined;
+
   const handleAttach = async () => {
     if ((!pickedDesc && !pickedMcpServer) || submitting) return;
     setSubmitting(true);
+    const routeOverride = chosenModel
+      ? {
+          modelProvider: chosenModel.providerId,
+          modelId: chosenModel.modelId,
+          credentialKind: chosenModel.credentialKind,
+          credentialId: chosenModel.credentialId ?? null,
+          reasoningEffort: selectedEffort ?? null,
+        }
+      : {
+          modelProvider: null,
+          modelId: null,
+          credentialKind: null,
+          credentialId: null,
+          reasoningEffort: null,
+        };
     try {
       if (pickedMcpServer) {
         await attachIntegrationThread({
@@ -186,6 +266,7 @@ export function AttachIntegrationModal() {
           scopedToolsOnly,
           readOnly,
           watchIntervalMins: null,
+          ...routeOverride,
         });
       } else if (pickedDesc) {
         await attachIntegrationThread({
@@ -196,6 +277,7 @@ export function AttachIntegrationModal() {
           scopedToolsOnly: isBridge ? false : scopedToolsOnly,
           readOnly: isBridge ? false : readOnly,
           watchIntervalMins: null,
+          ...routeOverride,
         });
       }
     } finally {
@@ -528,6 +610,25 @@ export function AttachIntegrationModal() {
                   <span>Add sub-chat</span>
                 </button>
               </div>
+
+              {availableModels.length > 0 && (
+                <div className="flex items-center gap-2 pt-0.5">
+                  <SearchableModelPicker
+                    models={availableModels}
+                    value={chosenModelKey}
+                    onChange={setChosenModelKey}
+                    prefixLabel="Model"
+                    placement="top"
+                    triggerClassName="h-8 bg-[var(--ds-bg-canvas)] py-1"
+                    allowAutoOption={{
+                      label: parentSession ? "Inherit from parent" : "Active model",
+                      subtitle: inheritedRouteSubtitle,
+                    }}
+                    ariaLabel="Pin model and subscription account for sub-chat"
+                    testId="attach-integration-model-picker"
+                  />
+                </div>
+              )}
 
               {!isBridge && (
                 <div className="flex flex-wrap items-center gap-4 pt-0.5 text-[11.5px] text-[var(--ds-text-secondary)]">

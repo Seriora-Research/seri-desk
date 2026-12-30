@@ -3514,6 +3514,11 @@ async fn integration_sub_thread_parent_awareness_and_mailbox_isolation() {
             scoped_tools_only: Some(false),
             read_only: false,
             watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
         },
     )
     .await
@@ -3637,6 +3642,11 @@ async fn custom_mcp_sub_thread_attaches_validates_and_scopes_cleanly() {
             scoped_tools_only: Some(true),
             read_only: true,
             watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
         },
     )
     .await;
@@ -3668,6 +3678,11 @@ async fn custom_mcp_sub_thread_attaches_validates_and_scopes_cleanly() {
             scoped_tools_only: Some(true),
             read_only: true,
             watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
         },
     )
     .await
@@ -3756,4 +3771,271 @@ async fn custom_mcp_sub_thread_attaches_validates_and_scopes_cleanly() {
     )
     .await;
     assert_eq!(unscoped.definitions.len(), 3);
+}
+
+#[tokio::test]
+async fn integration_threads_inherit_parent_subscription_and_bridged_turns_preserve_credential_id_fail_closed(
+) {
+    use seri_providers::{OAuthGrant, CODEX_PROVIDER_ID, GROK_PROVIDER_ID};
+    use seri_storage::models::{CreateCredentialAccountInput, CredentialAccountKind};
+    use seri_storage::secrets::SecretKey;
+
+    let (_tmp, state) = test_state();
+
+    // Seed a metered OpenAI API key that must NEVER be silently fallen back to when a subscription fails.
+    state
+        .secrets
+        .set(
+            &SecretKey::provider_api_key("openai").unwrap(),
+            "sk-metered-never-fallback-1234567890",
+        )
+        .unwrap();
+
+    // Seed two distinct consumer subscriptions: ChatGPT Work (sub_work) and ChatGPT Personal (sub_personal).
+    let sub_work = state
+        .db
+        .create_credential_account(CreateCredentialAccountInput {
+            id: Some("sub-work".to_string()),
+            kind: CredentialAccountKind::OauthSub,
+            provider_id: CODEX_PROVIDER_ID.to_string(),
+            label: "Work".to_string(),
+            secret_id: "sub-work-slot".to_string(),
+            masked_hint: Some("work@example.com".to_string()),
+            is_default: true,
+        })
+        .unwrap();
+    let sub_personal = state
+        .db
+        .create_credential_account(CreateCredentialAccountInput {
+            id: Some("sub-personal".to_string()),
+            kind: CredentialAccountKind::OauthSub,
+            provider_id: CODEX_PROVIDER_ID.to_string(),
+            label: "Personal".to_string(),
+            secret_id: "sub-personal-slot".to_string(),
+            masked_hint: Some("personal@example.com".to_string()),
+            is_default: false,
+        })
+        .unwrap();
+
+    let far_future = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 86_400_000;
+
+    state
+        .oauth
+        .save_grant_for_slot(
+            &sub_work.secret_id,
+            &OAuthGrant {
+                access_token: "tok-work".to_string(),
+                refresh_token: Some("ref-work".to_string()),
+                expires_at_ms: Some(far_future),
+                account_id: Some("acct_work".to_string()),
+                plan_type: Some("team".to_string()),
+                scope: None,
+                obtained_at_ms: 1_700_000_000_000,
+            },
+        )
+        .unwrap();
+    state
+        .oauth
+        .save_grant_for_slot(
+            &sub_personal.secret_id,
+            &OAuthGrant {
+                access_token: "tok-personal".to_string(),
+                refresh_token: Some("ref-personal".to_string()),
+                expires_at_ms: Some(far_future),
+                account_id: Some("acct_personal".to_string()),
+                plan_type: Some("plus".to_string()),
+                scope: None,
+                obtained_at_ms: 1_700_000_000_000,
+            },
+        )
+        .unwrap();
+
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Bridge Sub Pinning".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Launch Ops".to_string()),
+        })
+        .unwrap();
+    state
+        .db
+        .update_session_route_with_credential(
+            &parent.id,
+            CODEX_PROVIDER_ID,
+            "gpt-5.4",
+            "subscription",
+            Some(&sub_work.id),
+            Some("high"),
+        )
+        .unwrap();
+
+    // 1. Default attach inherits parent's exact subscription account (sub-work).
+    let inherited_slack = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "slack".to_string(),
+            account_id: None,
+            scope_label: Some("#dev-alerts".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        inherited_slack.model_provider.as_deref(),
+        Some(CODEX_PROVIDER_ID)
+    );
+    assert_eq!(inherited_slack.model_id.as_deref(), Some("gpt-5.4"));
+    assert_eq!(
+        inherited_slack.credential_kind.as_deref(),
+        Some("subscription")
+    );
+    assert_eq!(
+        inherited_slack.credential_id.as_deref(),
+        Some(sub_work.id.as_str())
+    );
+
+    // 2. Explicit attach pins a different subscription account (sub-personal) on the child.
+    let pinned_telegram = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "telegram".to_string(),
+            account_id: None,
+            scope_label: Some("Personal DM".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: Some(CODEX_PROVIDER_ID.to_string()),
+            model_id: Some("gpt-5.4".to_string()),
+            credential_kind: Some(CredentialKind::Subscription),
+            credential_id: Some(sub_personal.id.clone()),
+            reasoning_effort: Some(ReasoningEffort::Medium),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pinned_telegram.credential_id.as_deref(),
+        Some(sub_personal.id.as_str())
+    );
+
+    // 3. Inbound bridge turn on pinned_telegram resolves its exact sub-personal credential_id,
+    //    NOT parent's sub-work and NOT default account.
+    let telegram_route =
+        crate::connectors::resolve_bridged_turn_route(&state, &pinned_telegram.id, &project.id)
+            .unwrap();
+    assert_eq!(telegram_route.provider_id, CODEX_PROVIDER_ID);
+    assert_eq!(telegram_route.credential_kind, CredentialKind::Subscription);
+    assert_eq!(
+        telegram_route.credential_id.as_deref(),
+        Some(sub_personal.id.as_str())
+    );
+
+    // 4. Inbound bridge turn on inherited_slack resolves parent's sub-work credential_id.
+    let slack_route =
+        crate::connectors::resolve_bridged_turn_route(&state, &inherited_slack.id, &project.id)
+            .unwrap();
+    assert_eq!(
+        slack_route.credential_id.as_deref(),
+        Some(sub_work.id.as_str())
+    );
+
+    // 5. Expire sub-personal (no refresh token) -> bridged turn on pinned_telegram MUST fail closed,
+    //    NEVER falling back to sub-work or metered OpenAI API key!
+    state
+        .oauth
+        .save_grant_for_slot(
+            &sub_personal.secret_id,
+            &OAuthGrant {
+                access_token: "tok-expired".to_string(),
+                refresh_token: None,
+                expires_at_ms: Some(1_000),
+                account_id: Some("acct_personal".to_string()),
+                plan_type: Some("plus".to_string()),
+                scope: None,
+                obtained_at_ms: 500,
+            },
+        )
+        .unwrap();
+    let expired_err = match crate::connectors::resolve_bridged_turn_route(
+        &state,
+        &pinned_telegram.id,
+        &project.id,
+    ) {
+        Ok(route) => panic!(
+            "expected fail-closed error on expired pinned subscription, got {}/{} ({:?})",
+            route.provider_id, route.model_id, route.credential_id
+        ),
+        Err(err) => err,
+    };
+    assert!(
+        expired_err.contains("never silently fall back"),
+        "unexpected error: {expired_err}"
+    );
+
+    // 6. Disconnected parent Grok subscription also fails closed for an unrouted bridge child.
+    let unrouted_parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Grok Parent".to_string()),
+        })
+        .unwrap();
+    let unrouted_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: unrouted_parent.id.clone(),
+            connector_id: "whatsapp".to_string(),
+            account_id: None,
+            scope_label: Some("WA DM".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+        },
+    )
+    .await
+    .unwrap();
+    // Pin parent AFTER child creation to a disconnected Grok subscription; child has no own route.
+    state
+        .db
+        .update_session_route_with_credential(
+            &unrouted_parent.id,
+            GROK_PROVIDER_ID,
+            "grok-4.7",
+            "subscription",
+            None,
+            None,
+        )
+        .unwrap();
+    let parent_fail_closed =
+        crate::connectors::resolve_bridged_turn_route(&state, &unrouted_child.id, &project.id);
+    assert!(
+        parent_fail_closed.is_err(),
+        "expected fail-closed error when parent subscription is disconnected"
+    );
 }
