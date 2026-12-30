@@ -30,6 +30,7 @@ pub mod settings;
 pub mod state;
 pub mod swarm;
 pub mod sync;
+pub mod terminal;
 pub mod voice;
 pub mod wakelock;
 
@@ -242,6 +243,21 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::get_background_process_logs,
             commands::stop_background_process,
             commands::dismiss_background_process,
+            commands::terminal_list_shells,
+            commands::terminal_list,
+            commands::terminal_create,
+            commands::terminal_attach,
+            commands::terminal_detach,
+            commands::terminal_write_user,
+            commands::terminal_resize,
+            commands::terminal_ack,
+            commands::terminal_take_control,
+            commands::terminal_hand_back,
+            commands::terminal_set_share,
+            commands::terminal_signal,
+            commands::terminal_close,
+            commands::get_terminal_config,
+            commands::update_terminal_config,
             commands::get_voice_config,
             commands::save_voice_config,
             commands::list_audio_input_devices,
@@ -309,6 +325,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<desktop::UpdateProgressEvent>()
         .typ::<recovery::RecoveryStateSnapshot>()
         .typ::<recovery::WakeLockChangedPayload>()
+        .typ::<seri_terminal::TerminalMeta>()
+        .typ::<seri_terminal::TerminalStreamEvent>()
+        .typ::<seri_terminal::ShellProfile>()
+        .typ::<seri_tools::TerminalToolConfig>()
         .typ::<seri_tools::BackgroundProcessSummary>()
         .typ::<seri_core::SessionQueueChangedPayload>()
         .typ::<seri_voice::VoiceSessionEvent>()
@@ -385,6 +405,7 @@ pub fn run() {
                         let acp = state.acp.clone();
                         let lsp = state.lsp.clone();
                         let browser = state.browser.clone();
+                        let terminals = state.terminals.clone();
                         let voice = state.voice.clone();
                         let remote = state.remote.clone();
                         let state_for_sync_shutdown = state.inner().clone();
@@ -408,6 +429,7 @@ pub fn run() {
                             acp.shutdown().await;
                             lsp.shutdown_all().await;
                             browser.shutdown_all().await;
+                            terminals.shutdown_all().await;
                         });
                     }
                 }

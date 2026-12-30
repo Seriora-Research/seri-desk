@@ -132,6 +132,7 @@ import type {
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
+  ShellProfile_Serialize,
   SkillSummaryView_Serialize,
   SpeedMode,
   StartConnectorOAuthInput_Deserialize,
@@ -145,6 +146,11 @@ import type {
   SyncFolderProbe_Serialize,
   SyncRunReport,
   SyncStatusView_Serialize,
+  TerminalMeta_Serialize,
+  TerminalScope,
+  TerminalStreamEvent_Deserialize,
+  TerminalToolConfig_Deserialize,
+  TerminalToolConfig_Serialize,
   TodoItem,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
@@ -232,8 +238,20 @@ export type SettingsSubTab =
   | "hooks"
   | "lsp"
   | "browser"
+  | "terminal"
   | "search-routing"
   | "voice";
+
+export interface CreateUserTerminalOptions {
+  projectId?: string;
+  sessionId?: string | null;
+  scope?: TerminalScope;
+  label?: string | null;
+  workingDir?: string | null;
+  shellId?: string | null;
+  cols?: number;
+  rows?: number;
+}
 
 export type SearchModalCategory = "all" | "conversations" | "projects" | "commands" | "settings";
 
@@ -388,6 +406,14 @@ export interface AppState {
   activeBrowserUrlBySession: Record<string, string>;
   browserSplitOpen: boolean;
   browserSplitDismissedBySession: Record<string, boolean>;
+  terminals: TerminalMeta_Serialize[];
+  terminalShells: ShellProfile_Serialize[];
+  terminalShellsLoading: boolean;
+  terminalConfig: TerminalToolConfig_Serialize | null;
+  terminalConfigLoading: boolean;
+  terminalSplitOpen: boolean;
+  activeTerminalId: string | null;
+  terminalScopeFilter: "session" | "project";
   credentialAccounts: CredentialAccountsOverview_Serialize | null;
   credentialAccountsLoading: boolean;
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
@@ -1093,6 +1119,46 @@ export interface AppActions {
   subscribeConnectorAuthProgress: (
     listener: (event: ConnectorAuthProgressEvent_Deserialize) => void,
   ) => () => void;
+  loadTerminals: (projectId?: string | null) => Promise<TerminalMeta_Serialize[]>;
+  loadTerminalShells: (refresh?: boolean) => Promise<ShellProfile_Serialize[]>;
+  loadTerminalConfig: () => Promise<TerminalToolConfig_Serialize | null>;
+  updateTerminalConfig: (
+    config: TerminalToolConfig_Deserialize,
+  ) => Promise<TerminalToolConfig_Serialize>;
+  handleTerminalsUpdated: (terminals: TerminalMeta_Serialize[]) => void;
+  openTerminalSplit: (terminalId?: string | null) => void;
+  closeTerminalSplit: () => void;
+  toggleTerminalSplit: () => void;
+  selectTerminalTab: (terminalId: string | null) => void;
+  setTerminalScopeFilter: (scope: "session" | "project") => void;
+  createUserTerminal: (
+    options?: CreateUserTerminalOptions,
+  ) => Promise<TerminalMeta_Serialize | null>;
+  attachTerminalStream: (
+    terminalId: string,
+    cols: number,
+    rows: number,
+    onEvent: (event: TerminalStreamEvent_Deserialize) => void,
+  ) => Promise<TerminalMeta_Serialize>;
+  detachTerminalStream: (terminalId: string) => Promise<void>;
+  writeUserTerminal: (
+    terminalId: string,
+    data: string,
+    expectedEpoch?: number | null,
+  ) => Promise<void>;
+  resizeTerminal: (terminalId: string, cols: number, rows: number) => Promise<void>;
+  ackTerminalStream: (terminalId: string, seq: number, ackedBytes: number) => Promise<void>;
+  takeTerminalControl: (terminalId: string) => Promise<TerminalMeta_Serialize | null>;
+  handBackTerminal: (
+    terminalId: string,
+    sessionId: string,
+  ) => Promise<TerminalMeta_Serialize | null>;
+  setTerminalShare: (
+    terminalId: string,
+    allowAgentObserve: boolean,
+  ) => Promise<TerminalMeta_Serialize | null>;
+  signalTerminal: (terminalId: string, action: string) => Promise<void>;
+  closeTerminal: (terminalId: string) => Promise<void>;
   clearSessionLiveState: (sessionId: string, options?: ClearSessionLiveStateOptions) => void;
   loadRemoteHostStatus: () => Promise<RemoteHostStatus_Serialize>;
   setRemoteHostEnabled: (enabled: boolean) => Promise<RemoteHostStatus_Serialize>;
@@ -1494,6 +1560,14 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     activeBrowserUrlBySession: {},
     browserSplitOpen: false,
     browserSplitDismissedBySession: {},
+    terminals: [],
+    terminalShells: [],
+    terminalShellsLoading: false,
+    terminalConfig: null,
+    terminalConfigLoading: false,
+    terminalSplitOpen: false,
+    activeTerminalId: null,
+    terminalScopeFilter: "session",
     credentialAccounts: null,
     credentialAccountsLoading: false,
     localDiscoveries: [],
@@ -2078,4 +2152,29 @@ export type ConnectorsSlice = Pick<
   | "clearConnectorAuthProgress"
   | "subscribeConnectorStatusEvents"
   | "subscribeConnectorAuthProgress"
+>;
+
+export type TerminalSlice = Pick<
+  AppActions,
+  | "loadTerminals"
+  | "loadTerminalShells"
+  | "loadTerminalConfig"
+  | "updateTerminalConfig"
+  | "handleTerminalsUpdated"
+  | "openTerminalSplit"
+  | "closeTerminalSplit"
+  | "toggleTerminalSplit"
+  | "selectTerminalTab"
+  | "setTerminalScopeFilter"
+  | "createUserTerminal"
+  | "attachTerminalStream"
+  | "detachTerminalStream"
+  | "writeUserTerminal"
+  | "resizeTerminal"
+  | "ackTerminalStream"
+  | "takeTerminalControl"
+  | "handBackTerminal"
+  | "setTerminalShare"
+  | "signalTerminal"
+  | "closeTerminal"
 >;

@@ -78,12 +78,16 @@ export const ChatHeader = memo(function ChatHeader() {
   const navIndex = useAppSelector((s) => s.navIndex);
   const recoveryTasks = useAppSelector((s) => s.recoveryTasks);
   const backgroundProcesses = useAppSelector((s) => s.backgroundProcesses);
+  const terminals = useAppSelector((s) => s.terminals);
+  const terminalSplitOpen = useAppSelector((s) => s.terminalSplitOpen);
   const wakeLockActive = useAppSelector((s) => s.wakeLockActive);
 
   const toggleSidebar = useAppSelector((s) => s.toggleSidebar);
   const runtimeMode = useAppSelector((s) => s.runtime);
   const pickFolders = useAppSelector((s) => s.pickFolders);
   const bindProjectLocalRoots = useAppSelector((s) => s.bindProjectLocalRoots);
+  const toggleTerminalSplit = useAppSelector((s) => s.toggleTerminalSplit);
+  const openTerminalSplit = useAppSelector((s) => s.openTerminalSplit);
   const selectProject = useAppSelector((s) => s.selectProject);
   const selectSession = useAppSelector((s) => s.selectSession);
   const resumeRecoveryTask = useAppSelector((s) => s.resumeRecoveryTask);
@@ -968,6 +972,17 @@ export const ChatHeader = memo(function ChatHeader() {
                               <div className="flex items-center gap-1">
                                 <button
                                   type="button"
+                                  data-testid={`bg-proc-open-terminal-${proc.id}`}
+                                  onClick={() => {
+                                    setBgMenuOpen(false);
+                                    openTerminalSplit(proc.id);
+                                  }}
+                                  className="cursor-pointer rounded-[6px] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                                >
+                                  Open in Terminal
+                                </button>
+                                <button
+                                  type="button"
                                   data-testid={`bg-proc-logs-btn-${proc.id}`}
                                   onClick={() => {
                                     if (isExpanded) {
@@ -1149,6 +1164,53 @@ export const ChatHeader = memo(function ChatHeader() {
             )}
           </div>
         )}
+        {activeMainView === "chat" &&
+          (() => {
+            const relevantTerminals = terminals.filter(
+              (t) =>
+                t.projectId === activeProjectId &&
+                (!activeSessionId || t.sessionId === activeSessionId || t.sessionId === null),
+            );
+            const hasAttention = relevantTerminals.some(
+              (t) => t.lease.kind === "paused-for-input" || t.activity.kind === "awaiting-input",
+            );
+            const hasRunning = relevantTerminals.some(
+              (t) => t.activity.kind === "running" || t.activity.kind === "alt-screen-tui",
+            );
+            return (
+              <button
+                type="button"
+                data-testid="header-terminal-toggle-btn"
+                aria-label={terminalSplitOpen ? "Hide terminal" : "Open terminal"}
+                aria-pressed={terminalSplitOpen}
+                title={
+                  terminalSplitOpen
+                    ? "Hide integrated terminal (Ctrl+`)"
+                    : "Open integrated terminal (Ctrl+`)"
+                }
+                onClick={toggleTerminalSplit}
+                className={`ds-focus-ring relative mr-0.5 inline-flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors ${
+                  terminalSplitOpen
+                    ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                }`}
+              >
+                <Terminal className="h-3.5 w-3.5" strokeWidth={1.6} />
+                {(hasAttention || hasRunning) && (
+                  <span
+                    aria-hidden="true"
+                    data-testid="header-terminal-dot"
+                    className={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full ${
+                      hasAttention
+                        ? "bg-[var(--ds-status-orange)]"
+                        : "animate-pulse bg-[var(--ds-status-green-mid)]"
+                    }`}
+                  />
+                )}
+              </button>
+            );
+          })()}
+
         {!isIntegrationsView && activeSession ? (
           <>
             {activeBrowserUrl !== null && (

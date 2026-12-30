@@ -3,6 +3,7 @@ pub mod edit;
 pub mod read_file;
 pub mod search;
 pub mod shell;
+pub mod terminal;
 pub mod web;
 pub mod write_file;
 
