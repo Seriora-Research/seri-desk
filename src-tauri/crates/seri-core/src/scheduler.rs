@@ -359,11 +359,44 @@ pub fn update_validated_schedule(
 
     let cadence_changed =
         input.cadence_kind.is_some() || input.cadence_value.is_some() || input.timezone.is_some();
-    if cadence_changed && input.next_run_at_ms.is_none() {
-        input.next_run_at_ms = compute_next_run_at_ms(&cadence, &tz, now_ms);
+    let re_enabled = input.enabled == Some(true) && !existing.enabled;
+    if (cadence_changed || re_enabled) && input.next_run_at_ms.is_none() {
+        input.next_run_at_ms = match &cadence {
+            Cadence::Once(dt) => {
+                let target = dt.timestamp_millis();
+                if target <= now_ms {
+                    return Err(CoreError::Scheduler(
+                        "once schedule timestamp must be in the future".to_string(),
+                    ));
+                }
+                Some(target)
+            }
+            _ => compute_next_run_at_ms(&cadence, &tz, now_ms),
+        };
     }
 
-    Ok(db.update_schedule(schedule_id, input)?)
+    let updated = db.update_schedule(schedule_id, input)?;
+    if re_enabled
+        && (existing.pause_reason.is_some()
+            || existing.backoff_until_ms.is_some()
+            || existing.consecutive_failures > 0)
+    {
+        return Ok(db.update_schedule_runtime_state(
+            schedule_id,
+            ScheduleRuntimeState {
+                enabled: true,
+                phase: updated.phase,
+                next_run_at_ms: updated.next_run_at_ms,
+                last_run_at_ms: updated.last_run_at_ms,
+                consecutive_failures: 0,
+                backoff_until_ms: None,
+                pause_reason: None,
+                updated_at_ms: now_ms,
+            },
+        )?);
+    }
+
+    Ok(updated)
 }
 
 pub fn skip_missed_schedules(db: &Database, now_ms: i64) -> Result<usize, CoreError> {
@@ -575,7 +608,7 @@ pub fn record_run_outcome(
                     last_run_at_ms: Some(now_ms),
                     consecutive_failures: 0,
                     backoff_until_ms: None,
-                    pause_reason: None,
+                    pause_reason: if enabled { None } else { schedule.pause_reason },
                     updated_at_ms: now_ms,
                 },
             )?;
@@ -769,6 +802,10 @@ impl<T> ScheduledToolExecutor<T> {
             inner,
             allow_web_tools,
         }
+    }
+
+    pub fn inner(&self) -> &T {
+        &self.inner
     }
 }
 
@@ -1439,5 +1476,66 @@ mod tests {
                 "expected {still_forbidden} to remain denied even when allow_web_tools=true"
             );
         }
+    }
+
+    #[test]
+    fn update_validated_schedule_reenabling_paused_schedule_recomputes_next_run_and_clears_pause() {
+        let (db, project_id) = setup_db_and_project();
+        let now = 1_750_000_000_000i64;
+        let created = create_validated_schedule(
+            &db,
+            CreateScheduleInput {
+                project_id,
+                name: "Hourly check".to_string(),
+                prompt: "Check status".to_string(),
+                target_kind: ScheduleTargetKind::Prompt,
+                reflex_id: None,
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                allow_web_tools: false,
+                retention_days: Some(30),
+                max_duration_seconds: Some(120),
+                enabled: Some(true),
+                next_run_at_ms: None,
+            },
+            now,
+        )
+        .unwrap();
+
+        let paused = pause_schedule(&db, &created.id, Some("Paused by user"), now + 1000).unwrap();
+        assert!(!paused.enabled);
+        assert_eq!(paused.pause_reason.as_deref(), Some("Paused by user"));
+        assert!(paused.next_run_at_ms.is_none());
+
+        // Triggering Run Now while paused must preserve pause_reason and enabled=false on Ok.
+        let claimed = trigger_schedule_now(&db, &created.id, now + 2000).unwrap();
+        let (after_run, _) = record_run_outcome(
+            &db,
+            &created.id,
+            &claimed.run.id,
+            RunOutcome::Ok {
+                summary: "Manual preview ok".to_string(),
+            },
+            now + 3000,
+        )
+        .unwrap();
+        assert!(!after_run.enabled);
+        assert_eq!(after_run.pause_reason.as_deref(), Some("Paused by user"));
+
+        // Re-enabling through update_validated_schedule recomputes next_run_at_ms and clears pause.
+        let reenabled = update_validated_schedule(
+            &db,
+            &created.id,
+            UpdateScheduleInput {
+                enabled: Some(true),
+                ..UpdateScheduleInput::default()
+            },
+            now + 4000,
+        )
+        .unwrap();
+        assert!(reenabled.enabled);
+        assert!(reenabled.pause_reason.is_none());
+        assert_eq!(reenabled.next_run_at_ms, Some(now + 4000 + 3_600_000));
     }
 }
