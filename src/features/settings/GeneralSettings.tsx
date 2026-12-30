@@ -243,8 +243,8 @@ export function GeneralSettings() {
           </div>
         </div>
 
-        <div className="divide-y divide-[var(--ds-border-color)]">
-          <div className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1">
+        <div className="divide-y divide-[var(--ds-border-color)] rounded-[12px] bg-[var(--ds-bg-surface)] px-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-3">
             <div className="flex min-w-0 items-center gap-2.5">
               <Sun className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
               <div className="text-xs font-medium text-[var(--ds-text-primary)]">Appearance</div>

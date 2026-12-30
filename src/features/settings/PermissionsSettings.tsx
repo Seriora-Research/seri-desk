@@ -290,8 +290,8 @@ export function PermissionsSettings() {
 
   return (
     <div data-testid="permissions-settings" className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ds-border-color)] pb-3">
-        <div className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 rounded-[8px] bg-[var(--ds-bg-recessed)] p-0.5">
           <button
             type="button"
             data-testid="perm-scope-global"
@@ -419,8 +419,8 @@ export function PermissionsSettings() {
                 onClick={() => handleModeChange(mode.id)}
                 className={`ds-focus-ring flex w-full items-start gap-3 rounded-[12px] px-3.5 py-2.5 text-left transition-colors ${
                   selected
-                    ? "ds-border bg-[var(--ds-bg-hover)]"
-                    : "ds-border bg-[var(--ds-bg-canvas)] hover:bg-[var(--ds-bg-hover)]"
+                    ? "bg-[var(--ds-bg-selected)]"
+                    : "bg-[var(--ds-bg-surface)] hover:bg-[var(--ds-bg-hover)]"
                 }`}
               >
                 <Icon
@@ -455,7 +455,7 @@ export function PermissionsSettings() {
         </div>
       </section>
 
-      <div className="flex flex-col gap-4 border-t border-[var(--ds-border-color)] pt-5">
+      <div className="flex flex-col gap-4 pt-1">
         <button
           type="button"
           data-testid="perm-advanced-toggle"

@@ -349,7 +349,7 @@ export function SubscriptionsSettings() {
 
       <section
         data-testid="add-subscription-card"
-        className="ds-border flex flex-col gap-3.5 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4"
+        className="flex flex-col gap-3.5 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -517,10 +517,7 @@ export function SubscriptionsSettings() {
         )}
       </section>
 
-      <section
-        className="flex flex-col gap-2 border-t border-[var(--ds-border-color)] pt-6"
-        data-testid="connected-subscriptions-list"
-      >
+      <section className="flex flex-col gap-2 pt-2" data-testid="connected-subscriptions-list">
         <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
           Connected Subscriptions ({subscriptions.length})
         </h4>
@@ -633,10 +630,7 @@ export function SubscriptionsSettings() {
         )}
       </section>
 
-      <section
-        className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
-        data-testid="antigravity-acp-section"
-      >
+      <section className="flex flex-col gap-3 pt-2" data-testid="antigravity-acp-section">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <ProviderLogo
