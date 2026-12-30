@@ -14,6 +14,7 @@ export type SlashCommandIcon =
   | "agent"
   | "evolve"
   | "reflex"
+  | "schedule"
   | "arena"
   | "persistent"
   | "swarm"
@@ -142,6 +143,26 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     accent: "emerald",
     colorClass: "text-[var(--ds-status-green)]",
     icon: "evolve",
+    kind: "builtin",
+  },
+  {
+    name: "schedule",
+    command: "/schedule",
+    description: "Create or manage a recurring automation right from this chat.",
+    takesArgs: true,
+    accent: "sky",
+    colorClass: "text-[var(--ds-accent)]",
+    icon: "schedule",
+    kind: "builtin",
+  },
+  {
+    name: "automate",
+    command: "/automate",
+    description: "Alias for /schedule — create a recurring automation from this chat.",
+    takesArgs: true,
+    accent: "sky",
+    colorClass: "text-[var(--ds-accent)]",
+    icon: "schedule",
     kind: "builtin",
   },
   {

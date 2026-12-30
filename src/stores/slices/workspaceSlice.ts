@@ -413,6 +413,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     },
 
     async selectSession(sessionId, projectId) {
+      set({ activeMainView: "chat" });
       const targetProjectId = projectId ?? get().activeProjectId;
       await activateSession(targetProjectId, sessionId, "record");
     },
@@ -427,6 +428,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       if (!target) {
         return;
       }
+      set({ activeMainView: "chat" });
       await activateSession(target.projectId, target.sessionId, nextIndex);
     },
 
@@ -440,6 +442,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       if (!target) {
         return;
       }
+      set({ activeMainView: "chat" });
       await activateSession(target.projectId, target.sessionId, nextIndex);
     },
 
