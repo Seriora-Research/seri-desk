@@ -1428,7 +1428,9 @@ fn render_pending_proposals_for_archivist(
                 None => true,
                 Some(pid) => active_project.is_some_and(|active| active == pid),
             },
-            ReviewProposalKind::Policy | ReviewProposalKind::ReflexPatch => false,
+            ReviewProposalKind::Policy
+            | ReviewProposalKind::ReflexPatch
+            | ReviewProposalKind::ConnectorAction => false,
         };
         if !relevant {
             continue;

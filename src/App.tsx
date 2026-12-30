@@ -6,6 +6,8 @@ import type {
   ModeProgressEvent_Deserialize,
   RecoveryStateSnapshot_Serialize,
   ReflexRunEvent_Deserialize,
+  ScheduleRecord_Serialize,
+  ScheduleRunRecord_Serialize,
   SessionQueueChangedPayload,
   UpdateProgressEvent,
   WakeLockChangedPayload,
@@ -71,6 +73,16 @@ const AttachIntegrationModal = lazy(() =>
     default: m.AttachIntegrationModal,
   })),
 );
+const AutomationsView = lazy(() =>
+  import("./features/automations/AutomationsView").then((m) => ({
+    default: m.AutomationsView,
+  })),
+);
+const AutomationCreateModal = lazy(() =>
+  import("./features/automations/AutomationCreateModal").then((m) => ({
+    default: m.AutomationCreateModal,
+  })),
+);
 const IntegrationsView = lazy(() =>
   import("./features/integrations/IntegrationsView").then((m) => ({
     default: m.IntegrationsView,
@@ -116,6 +128,7 @@ function DesktopShell() {
   const newProjectModalOpen = useAppSelector((s) => s.newProjectModalOpen);
   const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const automationsCreateModalOpen = useAppSelector((s) => s.automationsCreateModalOpen);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
   const activeCodeFilePath = useAppSelector((s) => s.activeCodeFilePath);
   const browserSplitOpen = useAppSelector((s) => s.browserSplitOpen);
@@ -175,6 +188,10 @@ function DesktopShell() {
           <Suspense fallback={null}>
             <IntegrationsView />
           </Suspense>
+        ) : activeMainView === "automations" ? (
+          <Suspense fallback={null}>
+            <AutomationsView />
+          </Suspense>
         ) : (
           <>
             <ChatView />
@@ -205,6 +222,7 @@ function DesktopShell() {
         {persistentOpen && <PersistentModal />}
         {swarmOpen && <SwarmModal />}
         {attachIntegrationModalParentId && <AttachIntegrationModal />}
+        {automationsCreateModalOpen && <AutomationCreateModal />}
         {evolveModalOpen && <EvolveModal />}
         {commandPaletteOpen && <CommandPalette />}
       </Suspense>
@@ -300,6 +318,18 @@ export function App({ store = useAppStore }: AppProps) {
       listen<SessionQueueChangedPayload>("seri:session-queue-changed", (event) => {
         store.getState().handleSessionQueueChanged(event.payload);
       }),
+      listen<ScheduleRecord_Serialize | { id: string; deleted: true }>(
+        "seri:schedule-updated",
+        (event) => {
+          store.getState().handleScheduleUpdated(event.payload);
+        },
+      ),
+      listen<{ scheduleId: string; run: ScheduleRunRecord_Serialize }>(
+        "seri:schedule-run-updated",
+        (event) => {
+          store.getState().handleScheduleRunUpdated(event.payload);
+        },
+      ),
     ])
       .then((fns) => {
         if (disposed) {
@@ -339,6 +369,11 @@ export function App({ store = useAppStore }: AppProps) {
     void store.getState().loadRecoveryState();
     void store.getState().loadBackgroundProcesses();
     void store.getState().loadConnectorsOverview();
+    void store.getState().loadSchedules(null);
+    void store
+      .getState()
+      .loadDesktopPreferences()
+      .catch(() => {});
   }, [store]);
 
   useEffect(() => {

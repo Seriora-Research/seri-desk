@@ -47,6 +47,7 @@ pub use mcp_adapter::{
 pub use presets::builtin_mcp_connectors;
 pub use registry::ConnectorRegistry;
 pub use runtime::{
+    deliver_proactive_message, discover_connector_tools_for_accounts,
     discover_project_connector_tools, discover_session_connector_tools,
     parse_pairing_code_from_message, parse_text_approval_command, sanitize_outbound_text,
     split_markdown_chunks, wrap_connector_tool_output, ApprovalBridge, BridgeRoutingPolicy,

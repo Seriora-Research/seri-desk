@@ -53,6 +53,8 @@ pub const UPDATE_PROGRESS_EVENT: &str = "seri:update-progress";
 pub const TRAY_CHECK_UPDATES_EVENT: &str = "seri:tray-check-updates";
 pub const BG_PROCESSES_UPDATED_EVENT: &str = "seri:bg-processes-updated";
 pub const SESSION_QUEUE_CHANGED_EVENT: &str = "seri:session-queue-changed";
+pub const SCHEDULE_UPDATED_EVENT: &str = "seri:schedule-updated";
+pub const SCHEDULE_RUN_UPDATED_EVENT: &str = "seri:schedule-run-updated";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 pub type ReflexTraceCache = Arc<Mutex<HashMap<String, (i64, Vec<ToolSequenceTrace>)>>>;
@@ -257,6 +259,7 @@ pub struct AppState {
     pub compaction_holds: Arc<Mutex<HashMap<String, CompactionHold>>>,
     pub archivist_sessions: Arc<Mutex<HashMap<String, ArchivistSessionState>>>,
     pub oauth_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    pub schedule_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     pub reflex_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     pub reflex_overlays: Arc<Mutex<HashMap<String, crate::reflex::StoredReflexOverlay>>>,
     pub arena_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
@@ -426,6 +429,7 @@ impl AppState {
             compaction_holds: Arc::new(Mutex::new(HashMap::new())),
             archivist_sessions: Arc::new(Mutex::new(HashMap::new())),
             oauth_cancels: Arc::new(Mutex::new(HashMap::new())),
+            schedule_cancels: Arc::new(Mutex::new(HashMap::new())),
             reflex_cancels: Arc::new(Mutex::new(HashMap::new())),
             reflex_overlays: Arc::new(Mutex::new(HashMap::new())),
             arena_cancels: Arc::new(Mutex::new(HashMap::new())),

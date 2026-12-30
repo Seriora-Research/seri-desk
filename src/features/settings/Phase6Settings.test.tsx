@@ -18,12 +18,23 @@ const SAMPLE_SCHEDULE: ScheduleRecord_Serialize = {
   prompt: "Check workspace status and report anomalies.",
   targetKind: "prompt",
   reflexId: null,
+  reflexParams: {},
   cadenceKind: "cron",
   cadenceValue: "0 2 * * *",
   timezone: "UTC",
   allowWebTools: false,
+  capabilityGrants: [],
+  deliveryTargets: [],
+  notifyOnlyOnActionable: false,
   retentionDays: 30,
   maxDurationSeconds: 300,
+  misfirePolicy: "catch-up-once",
+  misfireWindowSeconds: 43_200,
+  modelProvider: null,
+  modelId: null,
+  credentialKind: null,
+  credentialId: null,
+  reasoningEffort: null,
   enabled: false,
   phase: "idle",
   nextRunAtMs: null,
@@ -98,7 +109,7 @@ const SAMPLE_DIAGNOSTICS: DiagnosticsReport_Serialize = {
 };
 
 describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", () => {
-  it("creates cron and interval schedules, toggles pause/resume, runs now, and deletes", async () => {
+  it("shows slim Automations preferences in Settings and opens the Automations Hub & Reflexes", async () => {
     const client = createPreviewClient({
       schedules: [SAMPLE_SCHEDULE],
     });
@@ -116,113 +127,35 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     await waitFor(() => {
       expect(within(modal).getByTestId("automations-settings")).toBeInTheDocument();
       expect(within(modal).getByTestId("automations-open-reflexes-btn")).toBeInTheDocument();
-      expect(within(modal).getByTestId("schedule-card-sched-existing")).toBeInTheDocument();
+      expect(within(modal).getByTestId("settings-open-automations-hub-btn")).toBeInTheDocument();
     });
 
-    // Existing auto-paused schedule displays pauseReason alert and can be resumed.
-    const existingCard = within(modal).getByTestId("schedule-card-sched-existing");
-    expect(existingCard).toHaveTextContent("Auto-paused after 3 consecutive failures");
-    expect(existingCard).toHaveTextContent("Paused");
+    // Background tray & autostart default ON and can be toggled cleanly.
+    const traySwitch = within(modal).getByTestId("automations-pref-tray-switch");
+    const autostartSwitch = within(modal).getByTestId("automations-pref-autostart-switch");
+    expect(traySwitch).toHaveAttribute("aria-checked", "true");
+    expect(autostartSwitch).toHaveAttribute("aria-checked", "true");
 
-    fireEvent.click(within(existingCard).getByTestId("schedule-toggle-sched-existing"));
+    fireEvent.click(traySwitch);
     await waitFor(() => {
-      expect(within(modal).getByTestId("schedule-card-sched-existing")).toHaveTextContent("Active");
+      expect(traySwitch).toHaveAttribute("aria-checked", "false");
     });
 
-    // Run now executes and opens run history showing ok status.
-    fireEvent.click(within(modal).getByTestId("schedule-run-sched-existing"));
+    // Open Automations Hub directly from Settings -> shows the existing automation + tray warning.
+    fireEvent.click(within(modal).getByTestId("settings-open-automations-hub-btn"));
+    const hub = await screen.findByTestId("automations-hub");
+    expect(within(hub).getByTestId("automations-tray-warning")).toBeInTheDocument();
+    expect(within(hub).getByTestId("automation-detail-title")).toHaveTextContent("Nightly audit");
+    expect(within(hub).getByTestId("automation-attention-banner")).toBeInTheDocument();
+
+    // Turn tray back on with 1 click from the Hub notice.
+    fireEvent.click(within(hub).getByTestId("automations-enable-tray-btn"));
     await waitFor(() => {
-      expect(within(modal).getByTestId("schedule-card-sched-existing")).toHaveTextContent(
-        'Completed read-only run for "Nightly audit".',
-      );
-    });
-
-    // Pause back.
-    fireEvent.click(within(modal).getByTestId("schedule-toggle-sched-existing"));
-    await waitFor(() => {
-      expect(within(modal).getByTestId("schedule-card-sched-existing")).toHaveTextContent("Paused");
-    });
-
-    // Create a new interval schedule with web tools opted-in.
-    fireEvent.change(within(modal).getByTestId("schedule-name-input"), {
-      target: { value: "Hourly changelog watch" },
-    });
-    fireEvent.change(within(modal).getByTestId("schedule-cadence-kind"), {
-      target: { value: "interval" },
-    });
-    fireEvent.change(within(modal).getByTestId("schedule-cadence-value"), {
-      target: { value: "1800" },
-    });
-    fireEvent.change(within(modal).getByTestId("schedule-prompt-input"), {
-      target: { value: "Check latest release notes." },
-    });
-    const webToggle = within(modal).getByTestId("schedule-allow-web-toggle");
-    expect(webToggle).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(webToggle);
-    expect(webToggle).toHaveAttribute("aria-pressed", "true");
-
-    fireEvent.click(within(modal).getByTestId("schedule-create-submit"));
-
-    await waitFor(() => {
-      expect(within(modal).getByText("Hourly changelog watch")).toBeInTheDocument();
-      expect(within(modal).getByText("Read-only + Web")).toBeInTheDocument();
-      expect(within(modal).getByText("interval: 1800")).toBeInTheDocument();
-      expect(within(modal).getByText("TZ: local")).toBeInTheDocument();
-    });
-
-    fireEvent.click(within(modal).getByTestId("schedule-delete-sched-existing"));
-    expect(within(modal).getByText("Cannot be undone.")).toBeInTheDocument();
-    const confirmSchedDelete = within(modal).getByTestId("confirm-schedule-delete-sched-existing");
-    expect(within(modal).getByTestId("schedule-card-sched-existing")).toBeInTheDocument();
-
-    fireEvent.keyDown(confirmSchedDelete, { key: "Escape" });
-    expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
-    expect(within(modal).getByTestId("schedule-delete-sched-existing")).toBeInTheDocument();
-
-    fireEvent.click(within(modal).getByTestId("schedule-delete-sched-existing"));
-    fireEvent.click(within(modal).getByTestId("confirm-schedule-delete-sched-existing"));
-    await waitFor(() => {
-      expect(within(modal).queryByTestId("schedule-card-sched-existing")).not.toBeInTheDocument();
-    });
-
-    // Create schedules with explicit UTC and custom fixed offset (-03:00) timezones.
-    fireEvent.change(within(modal).getByTestId("schedule-name-input"), {
-      target: { value: "UTC morning sync" },
-    });
-    fireEvent.change(within(modal).getByTestId("schedule-prompt-input"), {
-      target: { value: "Review CI status." },
-    });
-    fireEvent.change(within(modal).getByTestId("schedule-timezone-select"), {
-      target: { value: "UTC" },
-    });
-    fireEvent.click(within(modal).getByTestId("schedule-create-submit"));
-
-    await waitFor(() => {
-      expect(within(modal).getByText("UTC morning sync")).toBeInTheDocument();
-      expect(within(modal).getByText("TZ: UTC")).toBeInTheDocument();
-    });
-
-    fireEvent.change(within(modal).getByTestId("schedule-name-input"), {
-      target: { value: "Buenos Aires digest" },
-    });
-    fireEvent.change(within(modal).getByTestId("schedule-prompt-input"), {
-      target: { value: "Summarize daily PRs." },
-    });
-    fireEvent.change(within(modal).getByTestId("schedule-timezone-select"), {
-      target: { value: "custom" },
-    });
-    fireEvent.change(within(modal).getByTestId("schedule-timezone-offset"), {
-      target: { value: "-03:00" },
-    });
-    fireEvent.click(within(modal).getByTestId("schedule-create-submit"));
-
-    await waitFor(() => {
-      expect(within(modal).getByText("Buenos Aires digest")).toBeInTheDocument();
-      expect(within(modal).getByText("TZ: -03:00")).toBeInTheDocument();
+      expect(within(hub).queryByTestId("automations-tray-warning")).not.toBeInTheDocument();
     });
   });
 
-  it("creates and runs a 0-Token Reflex schedule in Automations without a prompt", async () => {
+  it("creates and runs a 0-Token Reflex automation via Advanced mode in the Automations Hub", async () => {
     const client = createPreviewClient({
       reflexes: [
         {
@@ -256,57 +189,39 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     render(<App store={store} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+      expect(screen.getByTestId("sidebar-automations-btn")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTestId("settings-btn"));
-    const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-automations"));
+    fireEvent.click(screen.getByTestId("sidebar-automations-btn"));
+    const hub = await screen.findByTestId("automations-hub");
+    fireEvent.click(within(hub).getByTestId("automations-new-btn"));
+
+    const createModal = await screen.findByTestId("automation-create-modal");
+    fireEvent.click(within(createModal).getByTestId("automation-modal-tab-custom"));
+    fireEvent.click(within(createModal).getByTestId("automation-advanced-toggle"));
+    fireEvent.click(within(createModal).getByTestId("automation-mode-reflex"));
 
     await waitFor(() => {
-      expect(within(modal).getByTestId("automations-settings")).toBeInTheDocument();
-      expect(within(modal).getByTestId("schedule-target-reflex")).toBeInTheDocument();
+      expect(within(createModal).getByTestId("automation-reflex-select")).toBeInTheDocument();
+      expect(within(createModal).queryByTestId("automation-prompt-input")).not.toBeInTheDocument();
     });
 
-    // Switch action type to 0-Token Reflex -> hides Prompt textarea and web toggle, shows Reflex selector.
-    fireEvent.click(within(modal).getByTestId("schedule-target-reflex"));
-    await waitFor(() => {
-      expect(within(modal).getByTestId("schedule-reflex-select")).toBeInTheDocument();
-      expect(within(modal).queryByTestId("schedule-prompt-input")).not.toBeInTheDocument();
-      expect(within(modal).queryByTestId("schedule-allow-web-toggle")).not.toBeInTheDocument();
-    });
-
-    fireEvent.change(within(modal).getByTestId("schedule-name-input"), {
+    fireEvent.change(within(createModal).getByTestId("automation-name-input"), {
       target: { value: "Hourly Lint Reflex" },
     });
-    fireEvent.change(within(modal).getByTestId("schedule-cadence-kind"), {
-      target: { value: "interval" },
-    });
-    fireEvent.change(within(modal).getByTestId("schedule-cadence-value"), {
-      target: { value: "3600" },
-    });
-    fireEvent.change(within(modal).getByTestId("schedule-reflex-select"), {
+    fireEvent.click(within(createModal).getByTestId("automation-preset-every-hour"));
+    fireEvent.change(within(createModal).getByTestId("automation-reflex-select"), {
       target: { value: "rfx-lint" },
     });
-
-    fireEvent.click(within(modal).getByTestId("schedule-create-submit"));
+    fireEvent.click(within(createModal).getByTestId("automation-save-btn"));
 
     await waitFor(() => {
-      expect(within(modal).getByText("Hourly Lint Reflex")).toBeInTheDocument();
-      expect(within(modal).getByText("Reflex: Workspace Lint Check")).toBeInTheDocument();
+      expect(screen.getByTestId("automation-detail-title")).toHaveTextContent("Hourly Lint Reflex");
     });
 
-    const createdCard = within(modal)
-      .getByText("Hourly Lint Reflex")
-      .closest("article") as HTMLElement;
-    expect(createdCard).toHaveTextContent("0-token Reflex");
-
-    const scheduleId = createdCard.getAttribute("data-testid")?.replace("schedule-card-", "") ?? "";
-    expect(scheduleId).not.toBe("");
-
-    fireEvent.click(within(createdCard).getByTestId(`schedule-run-${scheduleId}`));
+    fireEvent.click(screen.getByTestId("automation-run-now-btn"));
     await waitFor(() => {
-      expect(within(modal).getByTestId(`schedule-card-${scheduleId}`)).toHaveTextContent(
+      expect(screen.getByTestId("automation-latest-report")).toHaveTextContent(
         'Reflex "Workspace Lint Check" completed (1/1 steps, 0 tokens).',
       );
     });
@@ -385,7 +300,8 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       diagnosticsReport: SAMPLE_DIAGNOSTICS,
       desktopPreferences: {
         notificationsEnabled: true,
-        trayEnabled: false,
+        trayEnabled: true,
+        autostartEnabled: true,
         quickLauncherShortcut: null,
         autoUpdateOnStartup: true,
         autoResumeInterruptedTasks: true,
@@ -442,15 +358,18 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     const polishCard = within(generalSection).getByTestId("desktop-polish-card");
     const notifToggle = within(polishCard).getByTestId("pref-notifications-toggle");
     const trayToggle = within(polishCard).getByTestId("pref-tray-toggle");
+    const autostartToggle = within(polishCard).getByTestId("pref-autostart-toggle");
     const autoUpdateToggle = within(polishCard).getByTestId("general-auto-update-toggle");
     const autoResumeToggle = within(polishCard).getByTestId("general-auto-resume-toggle");
     expect(notifToggle).toHaveAttribute("aria-pressed", "true");
-    expect(trayToggle).toHaveAttribute("aria-pressed", "false");
+    expect(trayToggle).toHaveAttribute("aria-pressed", "true");
+    expect(autostartToggle).toHaveAttribute("aria-pressed", "true");
     expect(autoUpdateToggle).toHaveAttribute("aria-pressed", "true");
     expect(autoResumeToggle).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.click(notifToggle);
     fireEvent.click(trayToggle);
+    fireEvent.click(autostartToggle);
     fireEvent.click(autoUpdateToggle);
     fireEvent.click(autoResumeToggle);
 
@@ -461,7 +380,11 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       );
       expect(within(polishCard).getByTestId("pref-tray-toggle")).toHaveAttribute(
         "aria-pressed",
-        "true",
+        "false",
+      );
+      expect(within(polishCard).getByTestId("pref-autostart-toggle")).toHaveAttribute(
+        "aria-pressed",
+        "false",
       );
       expect(within(polishCard).getByTestId("general-auto-update-toggle")).toHaveAttribute(
         "aria-pressed",
@@ -471,6 +394,8 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
         "aria-pressed",
         "false",
       );
+      expect((await client.getDesktopPreferences()).trayEnabled).toBe(false);
+      expect((await client.getDesktopPreferences()).autostartEnabled).toBe(false);
       expect((await client.getDesktopPreferences()).autoUpdateOnStartup).toBe(false);
       expect((await client.getDesktopPreferences()).autoResumeInterruptedTasks).toBe(false);
     });

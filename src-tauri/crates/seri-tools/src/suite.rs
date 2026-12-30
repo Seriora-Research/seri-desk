@@ -179,6 +179,7 @@ pub struct ToolSuite {
     policy_loader: Option<PolicyLoaderCallback>,
     on_policy_updated: Option<PolicyUpdatedCallback>,
     workspace_overlay: Option<Arc<WorkspaceOverlay>>,
+    headless_deny_approvals: bool,
 }
 
 impl ToolSuite {
@@ -231,7 +232,13 @@ impl ToolSuite {
             policy_loader: None,
             on_policy_updated: None,
             workspace_overlay: None,
+            headless_deny_approvals: false,
         }
+    }
+
+    pub fn with_headless_deny_approvals(mut self, enabled: bool) -> Self {
+        self.headless_deny_approvals = enabled;
+        self
     }
 
     pub fn with_workspace_overlay(mut self, overlay: Arc<WorkspaceOverlay>) -> Self {
@@ -377,6 +384,14 @@ impl ToolSuite {
 
     pub async fn is_tainted_untrusted(&self) -> bool {
         self.gate_context.lock().await.tainted_untrusted
+    }
+
+    pub async fn mark_private_data_read(&self) {
+        self.gate_context.lock().await.mark_private_data_read();
+    }
+
+    pub async fn is_private_data_read(&self) -> bool {
+        self.gate_context.lock().await.private_data_read
     }
 
     pub fn set_web_search_config(&self, config: WebSearchConfig) {
@@ -534,6 +549,19 @@ impl ToolSuite {
                 allow_project_grant,
                 suggested_shell_prefix,
             } => {
+                if self.headless_deny_approvals
+                    || (gate_ctx.turn_origin.is_scheduled() && self.on_interrupt.is_none())
+                {
+                    return Err(ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: format!(
+                            "Approval required for \"{}\" ({summary}), but unattended runs cannot prompt interactively.",
+                            category.as_str()
+                        ),
+                        is_destructive: false,
+                        withhold_arguments: true,
+                    });
+                }
                 let interrupt_id = Uuid::new_v4().to_string();
                 let request = InterruptRequest::PermissionApproval {
                     interrupt_id: interrupt_id.clone(),
@@ -781,10 +809,35 @@ impl ToolSuite {
             },
         };
 
+        let is_success = matches!(
+            &outcome,
+            ToolExecutionOutcome::Ok { .. } | ToolExecutionOutcome::OkWithImages { .. }
+        );
+        if is_success
+            && matches!(
+                name,
+                "read_file"
+                    | "read_artifact"
+                    | "glob"
+                    | "grep"
+                    | "lsp"
+                    | "lsp_diagnostics"
+                    | "lsp_definition"
+                    | "lsp_references"
+                    | "lsp_hover"
+            )
+        {
+            self.mark_private_data_read().await;
+        }
+
         let should_taint = match &outcome {
             ToolExecutionOutcome::Ok { output, .. } => {
                 name == "web_fetch"
+                    || name == "web_search"
                     || (name.starts_with("browser_") && output.contains("[security notice:"))
+            }
+            ToolExecutionOutcome::OkWithImages { output, .. } => {
+                name.starts_with("browser_") && output.contains("[security notice:")
             }
             _ => false,
         };
@@ -5990,5 +6043,55 @@ mod tests {
             )
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn headless_scheduled_suite_fails_closed_without_hanging_and_marks_private_reads() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("README.md");
+        std::fs::write(&file, "private project contents\n").unwrap();
+
+        let policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::ReadOnly,
+            web_fetch: crate::policy::CategoryAction::Ask,
+            web_search: crate::policy::CategoryAction::Ask,
+            ..PermissionPolicy::default()
+        };
+        let suite = ToolSuite::new(vec![dir.path().to_path_buf()], policy, InterruptGate::new())
+            .unwrap()
+            .with_headless_deny_approvals(true);
+        suite.set_turn_origin(TurnOrigin::Scheduled).await;
+
+        // Ask verdict in headless scheduled mode must fail closed immediately instead of hanging.
+        let denied = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            suite.execute(
+                "web_fetch",
+                &json!({ "url": "https://example.com" }),
+                call_ctx(dir.path(), "call-web-ask"),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("headless scheduled run must never hang waiting for approval");
+        assert!(matches!(
+            denied,
+            ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+
+        assert!(!suite.is_private_data_read().await);
+        let read_outcome = suite
+            .execute(
+                "read_file",
+                &json!({ "path": file.to_string_lossy() }),
+                call_ctx(dir.path(), "call-read-local"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(read_outcome, ToolExecutionOutcome::Ok { .. }));
+        assert!(suite.is_private_data_read().await);
     }
 }

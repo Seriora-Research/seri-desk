@@ -119,6 +119,11 @@ export const commands = {
 	pauseSchedule: (id: string, reason: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("pause_schedule", { id, reason }, options),
 	resumeSchedule: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRecord_Serialize>("resume_schedule", { id }, options),
 	runScheduleNow: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRunRecord_Serialize>("run_schedule_now", { id }, options),
+	runSchedulePreview: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<AutomationPreviewResult_Serialize>("run_schedule_preview", { id }, options),
+	cancelScheduleRun: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_schedule_run", { id }, options),
+	promoteAutomationSession: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("promote_automation_session", { sessionId }, options),
+	listAutomationCapabilities: (projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AutomationCapabilitiesCatalog_Serialize>("list_automation_capabilities", { projectId }, options),
+	draftAutomationFromPrompt: (naturalLanguage: string, activeProjectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AutomationDraft_Serialize>("draft_automation_from_prompt", { naturalLanguage, activeProjectId }, options),
 	listScheduleRuns: (scheduleId: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ScheduleRunRecord_Serialize[]>("list_schedule_runs", { scheduleId, limit }, options),
 	listProjectHooks: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<HooksTrustStatusView_Serialize[]>("list_project_hooks", { projectId }, options),
 	approveHooksDir: (projectId: string, dirPath: string, options?: InvokeOptions) => __TAURI_INVOKE<HooksTrustStatusView_Serialize>("approve_hooks_dir", { projectId, dirPath }, options),
@@ -623,6 +628,140 @@ export type AuthFlowSpec_Serialize =
 { kind: "secret-paste"; helperActions: SetupHelperAction[]; numberedHints: string[]; fields: ConfigFieldSpec_Serialize[]; smartPrefixRouting: boolean; requiresPairingStep: boolean } | 
 /**  Live QR pairing matrix streamed from Rust (for companion-device protocols). */
 { kind: "qr-pairing"; instructions: string[]; supportsPhoneCodeFallback: boolean };
+
+export type AutomationCapabilitiesCatalog = AutomationCapabilitiesCatalog_Serialize | AutomationCapabilitiesCatalog_Deserialize;
+
+export type AutomationCapabilitiesCatalog_Deserialize = {
+	projectId: string,
+	integrations: AutomationIntegrationCapability_Deserialize[],
+	mcpServers: AutomationMcpServerCapability[],
+};
+
+export type AutomationCapabilitiesCatalog_Serialize = {
+	projectId: string,
+	integrations: AutomationIntegrationCapability_Serialize[],
+	mcpServers: AutomationMcpServerCapability[],
+};
+
+export type AutomationCapabilityGrant = AutomationCapabilityGrant_Serialize | AutomationCapabilityGrant_Deserialize;
+
+export type AutomationCapabilityGrant_Deserialize = { kind: "connector-account"; accountId: string; connectorId: string; readOnly?: boolean } | { kind: "mcp-server"; serverName: string; readOnly?: boolean };
+
+export type AutomationCapabilityGrant_Serialize = { kind: "connector-account"; accountId: string; connectorId: string; readOnly: boolean } | { kind: "mcp-server"; serverName: string; readOnly: boolean };
+
+export type AutomationDeliveryTarget = AutomationDeliveryTarget_Serialize | AutomationDeliveryTarget_Deserialize;
+
+export type AutomationDeliveryTarget_Deserialize = { kind: "seri-inbox"; desktopNotification?: boolean } | { kind: "connector-channel"; accountId: string; connectorId: string; targetChatId?: string | null; targetLabel?: string | null };
+
+export type AutomationDeliveryTarget_Serialize = { kind: "seri-inbox"; desktopNotification: boolean } | { kind: "connector-channel"; accountId: string; connectorId: string; targetChatId: string | null; targetLabel: string | null };
+
+export type AutomationDraft = AutomationDraft_Serialize | AutomationDraft_Deserialize;
+
+export type AutomationDraftMissingConnection = {
+	connectorId: string,
+	displayName: string,
+	role: string,
+};
+
+export type AutomationDraft_Deserialize = {
+	projectId: string,
+	name: string,
+	prompt: string,
+	cadenceKind: ScheduleCadenceKind,
+	cadenceValue: string,
+	timezone: string,
+	humanSchedule: string,
+	allowWebTools: boolean,
+	capabilityGrants: AutomationCapabilityGrant_Deserialize[],
+	deliveryTargets: AutomationDeliveryTarget_Deserialize[],
+	notifyOnlyOnActionable: boolean,
+	missingConnections: AutomationDraftMissingConnection[],
+};
+
+export type AutomationDraft_Serialize = {
+	projectId: string,
+	name: string,
+	prompt: string,
+	cadenceKind: ScheduleCadenceKind,
+	cadenceValue: string,
+	timezone: string,
+	humanSchedule: string,
+	allowWebTools: boolean,
+	capabilityGrants: AutomationCapabilityGrant_Serialize[],
+	deliveryTargets: AutomationDeliveryTarget_Serialize[],
+	notifyOnlyOnActionable: boolean,
+	missingConnections: AutomationDraftMissingConnection[],
+};
+
+export type AutomationIntegrationAccountView = AutomationIntegrationAccountView_Serialize | AutomationIntegrationAccountView_Deserialize;
+
+export type AutomationIntegrationAccountView_Deserialize = {
+	accountId: string,
+	label: string,
+	status: string,
+	enabled: boolean,
+	pairedOwnerChatId?: string | null,
+};
+
+export type AutomationIntegrationAccountView_Serialize = {
+	accountId: string,
+	label: string,
+	status: string,
+	enabled: boolean,
+	pairedOwnerChatId: string | null,
+};
+
+export type AutomationIntegrationCapability = AutomationIntegrationCapability_Serialize | AutomationIntegrationCapability_Deserialize;
+
+export type AutomationIntegrationCapability_Deserialize = {
+	connectorId: string,
+	displayName: string,
+	category: ConnectorCategory,
+	summary: string,
+	supportsReadTools: boolean,
+	supportsDelivery: boolean,
+	accounts: AutomationIntegrationAccountView_Deserialize[],
+};
+
+export type AutomationIntegrationCapability_Serialize = {
+	connectorId: string,
+	displayName: string,
+	category: ConnectorCategory,
+	summary: string,
+	supportsReadTools: boolean,
+	supportsDelivery: boolean,
+	accounts: AutomationIntegrationAccountView_Serialize[],
+};
+
+export type AutomationMcpServerCapability = {
+	serverName: string,
+	transport: string,
+	source: string,
+	approved: boolean,
+	enabled: boolean,
+};
+
+export type AutomationPreviewResult = AutomationPreviewResult_Serialize | AutomationPreviewResult_Deserialize;
+
+export type AutomationPreviewResult_Deserialize = {
+	scheduleId: string,
+	status: string,
+	summary: string,
+	error?: string | null,
+	wasQuiet: boolean,
+	wouldDeliverTo: string[],
+	sessionId?: string | null,
+};
+
+export type AutomationPreviewResult_Serialize = {
+	scheduleId: string,
+	status: string,
+	summary: string,
+	error: string | null,
+	wasQuiet: boolean,
+	wouldDeliverTo: string[],
+	sessionId: string | null,
+};
 
 export type BackgroundProcessLogsView = BackgroundProcessLogsView_Serialize | BackgroundProcessLogsView_Deserialize;
 
@@ -1162,12 +1301,23 @@ export type CreateScheduleInput_Deserialize = {
 	prompt?: string,
 	targetKind?: ScheduleTargetKind,
 	reflexId?: string | null,
+	reflexParams?: { [key in string]: string } | null,
 	cadenceKind: ScheduleCadenceKind,
 	cadenceValue: string,
 	timezone?: string | null,
 	allowWebTools: boolean,
+	capabilityGrants?: AutomationCapabilityGrant_Deserialize[] | null,
+	deliveryTargets?: AutomationDeliveryTarget_Deserialize[] | null,
+	notifyOnlyOnActionable?: boolean | null,
 	retentionDays?: number | null,
 	maxDurationSeconds?: number | null,
+	misfirePolicy?: ScheduleMisfirePolicy | null,
+	misfireWindowSeconds?: number | null,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: string | null,
+	credentialId?: string | null,
+	reasoningEffort?: string | null,
 	enabled?: boolean | null,
 	nextRunAtMs?: number | null,
 };
@@ -1178,12 +1328,23 @@ export type CreateScheduleInput_Serialize = {
 	prompt: string,
 	targetKind: ScheduleTargetKind,
 	reflexId: string | null,
+	reflexParams: { [key in string]: string } | null,
 	cadenceKind: ScheduleCadenceKind,
 	cadenceValue: string,
 	timezone: string | null,
 	allowWebTools: boolean,
+	capabilityGrants: AutomationCapabilityGrant_Serialize[] | null,
+	deliveryTargets: AutomationDeliveryTarget_Serialize[] | null,
+	notifyOnlyOnActionable: boolean | null,
 	retentionDays: number | null,
 	maxDurationSeconds: number | null,
+	misfirePolicy: ScheduleMisfirePolicy | null,
+	misfireWindowSeconds: number | null,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: string | null,
+	credentialId: string | null,
+	reasoningEffort: string | null,
 	enabled: boolean | null,
 	nextRunAtMs: number | null,
 };
@@ -1252,7 +1413,8 @@ export type DesktopPreferences = DesktopPreferences_Serialize | DesktopPreferenc
 
 export type DesktopPreferences_Deserialize = {
 	notificationsEnabled: boolean,
-	trayEnabled: boolean,
+	trayEnabled?: boolean,
+	autostartEnabled?: boolean,
 	quickLauncherShortcut?: string | null,
 	autoUpdateOnStartup?: boolean,
 	autoResumeInterruptedTasks?: boolean,
@@ -1261,6 +1423,7 @@ export type DesktopPreferences_Deserialize = {
 export type DesktopPreferences_Serialize = {
 	notificationsEnabled: boolean,
 	trayEnabled: boolean,
+	autostartEnabled: boolean,
 	quickLauncherShortcut: string | null,
 	autoUpdateOnStartup: boolean,
 	autoResumeInterruptedTasks: boolean,
@@ -2830,7 +2993,7 @@ export type RestorePlanEntry = {
 	reason: string,
 };
 
-export type ReviewProposalKind = "memory" | "skill" | "policy" | "reflex-patch";
+export type ReviewProposalKind = "memory" | "skill" | "policy" | "reflex-patch" | "connector-action";
 
 export type ReviewProposalRecord = ReviewProposalRecord_Serialize | ReviewProposalRecord_Deserialize;
 
@@ -3064,6 +3227,26 @@ export type SaveWebSearchConfigInput_Serialize = {
 
 export type ScheduleCadenceKind = "once" | "interval" | "cron";
 
+export type ScheduleDeliveryReceipt = ScheduleDeliveryReceipt_Serialize | ScheduleDeliveryReceipt_Deserialize;
+
+export type ScheduleDeliveryReceipt_Deserialize = {
+	targetLabel: string,
+	connectorId?: string | null,
+	delivered: boolean,
+	skippedQuiet?: boolean,
+	error?: string | null,
+};
+
+export type ScheduleDeliveryReceipt_Serialize = {
+	targetLabel: string,
+	connectorId: string | null,
+	delivered: boolean,
+	skippedQuiet: boolean,
+	error: string | null,
+};
+
+export type ScheduleMisfirePolicy = "catch-up-once" | "skip-missed";
+
 export type SchedulePhase = "idle" | "claimed" | "firing";
 
 export type ScheduleRecord = ScheduleRecord_Serialize | ScheduleRecord_Deserialize;
@@ -3075,12 +3258,23 @@ export type ScheduleRecord_Deserialize = {
 	prompt: string,
 	targetKind?: ScheduleTargetKind,
 	reflexId?: string | null,
+	reflexParams?: { [key in string]: string },
 	cadenceKind: ScheduleCadenceKind,
 	cadenceValue: string,
 	timezone: string,
 	allowWebTools: boolean,
+	capabilityGrants?: AutomationCapabilityGrant_Deserialize[],
+	deliveryTargets?: AutomationDeliveryTarget_Deserialize[],
+	notifyOnlyOnActionable?: boolean,
 	retentionDays: number,
 	maxDurationSeconds: number,
+	misfirePolicy?: ScheduleMisfirePolicy,
+	misfireWindowSeconds?: number,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: string | null,
+	credentialId?: string | null,
+	reasoningEffort?: string | null,
 	enabled: boolean,
 	phase: SchedulePhase,
 	nextRunAtMs?: number | null,
@@ -3099,12 +3293,23 @@ export type ScheduleRecord_Serialize = {
 	prompt: string,
 	targetKind: ScheduleTargetKind,
 	reflexId: string | null,
+	reflexParams: { [key in string]: string },
 	cadenceKind: ScheduleCadenceKind,
 	cadenceValue: string,
 	timezone: string,
 	allowWebTools: boolean,
+	capabilityGrants: AutomationCapabilityGrant_Serialize[],
+	deliveryTargets: AutomationDeliveryTarget_Serialize[],
+	notifyOnlyOnActionable: boolean,
 	retentionDays: number,
 	maxDurationSeconds: number,
+	misfirePolicy: ScheduleMisfirePolicy,
+	misfireWindowSeconds: number,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: string | null,
+	credentialId: string | null,
+	reasoningEffort: string | null,
 	enabled: boolean,
 	phase: SchedulePhase,
 	nextRunAtMs: number | null,
@@ -3124,10 +3329,18 @@ export type ScheduleRunRecord_Deserialize = {
 	projectId: string,
 	sessionId?: string | null,
 	status: ScheduleRunStatus,
+	triggerReason?: ScheduleRunTriggerReason,
 	startedAtMs: number,
 	finishedAtMs?: number | null,
 	summary?: string | null,
 	error?: string | null,
+	inputTokens?: number,
+	outputTokens?: number,
+	costUsd?: number | null,
+	slotScheduledAtMs?: number | null,
+	dedupeHash?: string | null,
+	deliveryReceipts?: ScheduleDeliveryReceipt_Deserialize[],
+	wasQuiet?: boolean,
 	createdAtMs: number,
 };
 
@@ -3137,14 +3350,24 @@ export type ScheduleRunRecord_Serialize = {
 	projectId: string,
 	sessionId: string | null,
 	status: ScheduleRunStatus,
+	triggerReason: ScheduleRunTriggerReason,
 	startedAtMs: number,
 	finishedAtMs: number | null,
 	summary: string | null,
 	error: string | null,
+	inputTokens: number,
+	outputTokens: number,
+	costUsd: number | null,
+	slotScheduledAtMs: number | null,
+	dedupeHash: string | null,
+	deliveryReceipts: ScheduleDeliveryReceipt_Serialize[],
+	wasQuiet: boolean,
 	createdAtMs: number,
 };
 
-export type ScheduleRunStatus = "claimed" | "running" | "ok" | "timed-out" | "failed" | "paused";
+export type ScheduleRunStatus = "claimed" | "running" | "ok" | "timed-out" | "failed" | "paused" | "skipped";
+
+export type ScheduleRunTriggerReason = "scheduled" | "catch-up" | "manual";
 
 export type ScheduleTargetKind = "prompt" | "reflex";
 
@@ -3895,12 +4118,24 @@ export type UpdateScheduleInput_Deserialize = {
 	prompt?: string | null,
 	targetKind?: ScheduleTargetKind | null,
 	reflexId?: string | null,
+	reflexParams?: { [key in string]: string } | null,
 	cadenceKind?: ScheduleCadenceKind | null,
 	cadenceValue?: string | null,
 	timezone?: string | null,
 	allowWebTools?: boolean | null,
+	capabilityGrants?: AutomationCapabilityGrant_Deserialize[] | null,
+	deliveryTargets?: AutomationDeliveryTarget_Deserialize[] | null,
+	notifyOnlyOnActionable?: boolean | null,
 	retentionDays?: number | null,
 	maxDurationSeconds?: number | null,
+	misfirePolicy?: ScheduleMisfirePolicy | null,
+	misfireWindowSeconds?: number | null,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: string | null,
+	credentialId?: string | null,
+	reasoningEffort?: string | null,
+	clearModelRoute?: boolean | null,
 	enabled?: boolean | null,
 	nextRunAtMs?: number | null,
 };
@@ -3910,12 +4145,24 @@ export type UpdateScheduleInput_Serialize = {
 	prompt: string | null,
 	targetKind: ScheduleTargetKind | null,
 	reflexId: string | null,
+	reflexParams: { [key in string]: string } | null,
 	cadenceKind: ScheduleCadenceKind | null,
 	cadenceValue: string | null,
 	timezone: string | null,
 	allowWebTools: boolean | null,
+	capabilityGrants: AutomationCapabilityGrant_Serialize[] | null,
+	deliveryTargets: AutomationDeliveryTarget_Serialize[] | null,
+	notifyOnlyOnActionable: boolean | null,
 	retentionDays: number | null,
 	maxDurationSeconds: number | null,
+	misfirePolicy: ScheduleMisfirePolicy | null,
+	misfireWindowSeconds: number | null,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: string | null,
+	credentialId: string | null,
+	reasoningEffort: string | null,
+	clearModelRoute: boolean | null,
 	enabled: boolean | null,
 	nextRunAtMs: number | null,
 };

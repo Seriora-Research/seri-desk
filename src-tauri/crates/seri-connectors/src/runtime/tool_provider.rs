@@ -156,6 +156,42 @@ pub async fn discover_session_connector_tools(
         }
     }
 
+    discover_connector_tools_from_accounts(env, active_accounts, false).await
+}
+
+/// Lazily discovers connector tools ONLY for an explicit list of connector account IDs.
+/// Keeps automation tool discovery O(granted_accounts) even when thousands of connectors exist.
+pub async fn discover_connector_tools_for_accounts(
+    env: &ConnectorDiscoveryEnv<'_>,
+    account_ids: &[String],
+    read_only_only: bool,
+) -> ProjectConnectorTools {
+    if account_ids.is_empty() {
+        return ProjectConnectorTools::default();
+    }
+    let Ok(accounts) = env.db.list_connector_accounts() else {
+        return ProjectConnectorTools::default();
+    };
+    let account_by_id: HashMap<String, ConnectorAccountRecord> =
+        accounts.into_iter().map(|a| (a.id.clone(), a)).collect();
+
+    let mut active_accounts: Vec<ConnectorAccountRecord> = Vec::new();
+    for id in account_ids {
+        let trimmed = id.trim();
+        if let Some(acc) = account_by_id.get(trimmed) {
+            if acc.enabled && !active_accounts.iter().any(|existing| existing.id == acc.id) {
+                active_accounts.push(acc.clone());
+            }
+        }
+    }
+    discover_connector_tools_from_accounts(env, active_accounts, read_only_only).await
+}
+
+async fn discover_connector_tools_from_accounts(
+    env: &ConnectorDiscoveryEnv<'_>,
+    active_accounts: Vec<ConnectorAccountRecord>,
+    read_only_only: bool,
+) -> ProjectConnectorTools {
     if active_accounts.is_empty() {
         return ProjectConnectorTools::default();
     }
@@ -167,7 +203,6 @@ pub async fn discover_session_connector_tools(
             .or_insert(0) += 1;
     }
 
-    let read_only_only = scope.is_some_and(|f| f.read_only_only);
     let mut result = ProjectConnectorTools::default();
     for account in active_accounts {
         let Some(connector) = env.registry.get(&account.connector_id) else {
