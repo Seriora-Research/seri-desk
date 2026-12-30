@@ -2974,6 +2974,11 @@ mod tests {
                 scoped_tools_only: true,
                 read_only: true,
                 watch_interval_mins: Some(15),
+                model_provider: None,
+                model_id: None,
+                credential_kind: None,
+                credential_id: None,
+                reasoning_effort: None,
             })
             .unwrap();
         let now = now_ms();
