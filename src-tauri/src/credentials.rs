@@ -1300,6 +1300,71 @@ pub(crate) fn import_codex_cli_auth_account_impl(
     )
 }
 
+pub(crate) fn collect_known_secret_literals(state: &AppState) -> Vec<String> {
+    fn push_value(out: &mut Vec<String>, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.len() < 12 {
+            return;
+        }
+        out.push(trimmed.to_string());
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            fn visit(out: &mut Vec<String>, val: &serde_json::Value) {
+                match val {
+                    serde_json::Value::String(s) => {
+                        let t = s.trim();
+                        if t.len() >= 12 {
+                            out.push(t.to_string());
+                        }
+                    }
+                    serde_json::Value::Array(items) => {
+                        for item in items {
+                            visit(out, item);
+                        }
+                    }
+                    serde_json::Value::Object(map) => {
+                        for v in map.values() {
+                            visit(out, v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            visit(out, &parsed);
+        }
+    }
+
+    let mut literals = Vec::new();
+    if let Ok(accounts) = state
+        .db
+        .list_credential_accounts(Some(CredentialAccountKind::ApiKey), None)
+    {
+        for rec in accounts {
+            if let Ok(key) = SecretKey::provider_api_key(&rec.secret_id) {
+                if let Ok(Some(val)) = state.secrets.get(&key) {
+                    push_value(&mut literals, &val);
+                }
+            }
+        }
+    }
+    if let Ok(connectors) = state.db.list_connector_accounts() {
+        for acc in connectors {
+            if let Ok(key) = SecretKey::connector_credential(&acc.secret_id) {
+                if let Ok(Some(val)) = state.secrets.get(&key) {
+                    push_value(&mut literals, &val);
+                }
+            }
+            if let Ok(key) = SecretKey::mcp_oauth_token(&acc.secret_id) {
+                if let Ok(Some(val)) = state.secrets.get(&key) {
+                    push_value(&mut literals, &val);
+                }
+            }
+        }
+    }
+    literals.sort();
+    literals.dedup();
+    literals
+}
+
 pub(crate) fn list_provider_statuses_impl(
     state: &AppState,
 ) -> Result<Vec<ProviderStatusView>, String> {

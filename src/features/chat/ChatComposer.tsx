@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Bot,
+  Clock,
   Eye,
   FoldVertical,
   ImagePlus,
@@ -73,6 +74,7 @@ const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
   agent: Bot,
   evolve: Sparkles,
   reflex: Zap,
+  schedule: Clock,
   arena: Swords,
   persistent: InfinityIcon,
   swarm: Network,
@@ -503,6 +505,7 @@ interface ComposerDraftSectionProps {
   undoLastCheckpoint: AppActions["undoLastCheckpoint"];
   openEvolveModal: AppActions["openEvolveModal"];
   openReflexes: AppActions["openReflexes"];
+  openAutomationsHub: AppActions["openAutomationsHub"];
   openArena: AppActions["openArena"];
   launchQuickArena: AppActions["launchQuickArena"];
   openPersistent: AppActions["openPersistent"];
@@ -549,6 +552,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   undoLastCheckpoint,
   openEvolveModal,
   openReflexes,
+  openAutomationsHub,
   openArena,
   launchQuickArena,
   openPersistent,
@@ -825,6 +829,25 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
     if (cmd.name === "reflex") {
       resetDraft();
       openReflexes();
+      return true;
+    }
+
+    if (cmd.name === "schedule" || cmd.name === "automate") {
+      const trimmed = args.trim();
+      if (trimmed.length === 0) {
+        resetDraft();
+        openAutomationsHub();
+        return true;
+      }
+      if (!selectedModel) return true;
+      resetDraft();
+      clearAttachments();
+      await sendMessage(
+        `Help me set up a recurring automation: ${trimmed}\n\nCheck my available integrations and Custom MCPs with list_automation_capabilities, then propose the automation with create_automation so I can confirm it.`,
+        shas,
+        currentAttachments,
+        currentPendingFiles,
+      );
       return true;
     }
 
@@ -1346,6 +1369,21 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
             </span>
           </div>
         )}
+        {parsedSlash.command &&
+          (parsedSlash.command.name === "schedule" || parsedSlash.command.name === "automate") && (
+            <div className="mb-1.5 flex items-center gap-1.5">
+              <span
+                data-testid="composer-schedule-chip"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-accent-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--ds-accent)]"
+              >
+                <Clock className="h-3 w-3" strokeWidth={1.8} />
+                <span>schedule</span>
+                <span className="text-[10.5px] font-normal opacity-80">
+                  Describe what to automate — press Enter to create in chat
+                </span>
+              </span>
+            </div>
+          )}
         <div className="relative w-full">
           {hasHighlightedSlash && parsedSlash.command && (
             <div
@@ -1511,6 +1549,7 @@ export const ChatComposer = memo(function ChatComposer() {
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
   const openReflexes = useAppSelector((s) => s.openReflexes);
+  const openAutomationsHub = useAppSelector((s) => s.openAutomationsHub);
   const openArena = useAppSelector((s) => s.openArena);
   const launchQuickArena = useAppSelector((s) => s.launchQuickArena);
   const openPersistent = useAppSelector((s) => s.openPersistent);
@@ -1916,6 +1955,7 @@ export const ChatComposer = memo(function ChatComposer() {
         undoLastCheckpoint={undoLastCheckpoint}
         openEvolveModal={openEvolveModal}
         openReflexes={openReflexes}
+        openAutomationsHub={openAutomationsHub}
         openArena={openArena}
         launchQuickArena={launchQuickArena}
         openPersistent={openPersistent}

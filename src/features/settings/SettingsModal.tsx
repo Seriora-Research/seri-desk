@@ -180,8 +180,8 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
     sections: [
       {
         id: "automations",
-        label: "Automations & Reflexes",
-        subtitle: "Scheduled background tasks & 0-token compiled Reflexes.",
+        label: "Automations",
+        subtitle: "Background runner preferences & 0-token compiled Reflexes.",
         icon: Clock,
         keywords: [
           "cron",
@@ -189,6 +189,8 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
           "timer",
           "background",
           "recurring",
+          "tray",
+          "autostart",
           "reflex",
           "reflexes",
           "0-token",

@@ -401,6 +401,21 @@ impl ChannelAdapter for WhatsAppConnector {
         }
     }
 
+    fn send_proactive<'a>(
+        &'a self,
+        ctx: &'a ConnectorContext,
+        target: &'a OutboundTarget,
+        mut msg: OutboundMessage,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<SentMessageReceipt, ConnectorError>> {
+        Box::pin(async move {
+            let api_key = load_api_key(ctx)?;
+            let (base_url, _) = resolve_api_base(ctx)?;
+            msg.text = sanitize_outbound_text(&msg.text, std::slice::from_ref(&api_key));
+            whatsapp_send_message_http(&ctx.http, &base_url, &api_key, target, msg, cancel).await
+        })
+    }
+
     fn connect<'a>(
         &'a self,
         ctx: ConnectorContext,

@@ -12,6 +12,7 @@ const MAX_CONCURRENT_ARTIFACT_READS: usize = 16;
 pub mod acp;
 pub mod arena;
 pub mod automation;
+pub mod automation_catalog;
 pub mod chat;
 pub mod commands;
 pub mod connectors;
@@ -149,6 +150,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::pause_schedule,
             commands::resume_schedule,
             commands::run_schedule_now,
+            commands::run_schedule_preview,
+            commands::cancel_schedule_run,
+            commands::promote_automation_session,
+            commands::list_automation_capabilities,
+            commands::draft_automation_from_prompt,
             commands::list_schedule_runs,
             commands::list_project_hooks,
             commands::approve_hooks_dir,
@@ -294,6 +300,10 @@ pub fn run() {
     let artifact_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_ARTIFACT_READS));
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
@@ -314,6 +324,10 @@ pub fn run() {
                         api.prevent_close();
                         let _ = window.hide();
                     } else {
+                        state
+                            .quitting
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                        state.scheduler_cancel.cancel();
                         state.trajectories.flush_blocking_if_outside_runtime();
                         let acp = state.acp.clone();
                         let lsp = state.lsp.clone();
@@ -412,6 +426,7 @@ pub fn run() {
             app.manage(app_state);
             desktop::register_updater_if_configured(app.handle())?;
             desktop::sync_system_tray(app.handle(), desktop_prefs.tray_enabled);
+            desktop::sync_autostart(app.handle(), desktop_prefs.autostart_enabled);
             if let Err(err) = desktop::sync_quick_launcher_shortcut(
                 app.handle(),
                 desktop_prefs.quick_launcher_shortcut.as_deref(),
@@ -423,21 +438,34 @@ pub fn run() {
                 scheduler_cancel,
                 Arc::new(|handle, schedule, run| {
                     let app_state = handle.state::<state::AppState>();
+                    let failed = !matches!(
+                        run.status,
+                        ScheduleRunStatus::Ok | ScheduleRunStatus::Skipped
+                    );
+                    if !failed
+                        && !automation_catalog::should_send_desktop_notification(
+                            schedule,
+                            run.was_quiet,
+                        )
+                    {
+                        return;
+                    }
                     let (title, body) = match run.status {
                         ScheduleRunStatus::Ok => (
-                            format!("Scheduled task finished: {}", schedule.name),
+                            format!("Automation finished: {}", schedule.name),
                             run.summary
                                 .clone()
                                 .unwrap_or_else(|| "Completed successfully.".to_string()),
                         ),
+                        ScheduleRunStatus::Skipped => return,
                         _ => (
-                            format!("Scheduled task failed: {}", schedule.name),
+                            format!("Automation needs attention: {}", schedule.name),
                             run.error
                                 .clone()
                                 .unwrap_or_else(|| "Run did not complete.".to_string()),
                         ),
                     };
-                    desktop::notify_if_unfocused(handle, &app_state, &title, &body);
+                    desktop::notify_automation_event(handle, &app_state, &title, &body, failed);
                 }),
             );
             builder.mount_events(app);

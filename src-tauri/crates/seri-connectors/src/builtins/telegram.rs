@@ -533,6 +533,21 @@ impl ChannelAdapter for TelegramConnector {
         }
     }
 
+    fn send_proactive<'a>(
+        &'a self,
+        ctx: &'a ConnectorContext,
+        target: &'a OutboundTarget,
+        mut msg: OutboundMessage,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<SentMessageReceipt, ConnectorError>> {
+        Box::pin(async move {
+            let token = load_bot_token(ctx)?;
+            let (base_url, _) = resolve_api_base(ctx)?;
+            msg.text = sanitize_outbound_text(&msg.text, std::slice::from_ref(&token));
+            telegram_send_message_http(&ctx.http, &base_url, &token, target, msg, cancel).await
+        })
+    }
+
     fn connect<'a>(
         &'a self,
         ctx: ConnectorContext,

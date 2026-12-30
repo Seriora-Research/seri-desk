@@ -7,8 +7,9 @@ use cron::Schedule as CronSchedule;
 use serde_json::Value;
 use seri_providers::ToolDefinition;
 use seri_storage::models::{
-    CreateScheduleInput, ScheduleCadenceKind, SchedulePhase, ScheduleRecord, ScheduleRunRecord,
-    ScheduleRunStatus, ScheduleRuntimeState, UpdateScheduleInput, UpdateScheduleRunInput,
+    CreateScheduleInput, NewScheduleRunInput, ScheduleCadenceKind, ScheduleDeliveryReceipt,
+    ScheduleMisfirePolicy, SchedulePhase, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus,
+    ScheduleRunTriggerReason, ScheduleRuntimeState, UpdateScheduleInput, UpdateScheduleRunInput,
 };
 use seri_storage::Database;
 use tokio_util::sync::CancellationToken;
@@ -26,7 +27,12 @@ pub const MIN_SCHEDULE_DURATION_SECONDS: u32 = 10;
 pub const MAX_SCHEDULE_DURATION_SECONDS: u32 = 3600;
 pub const DEFAULT_BACKOFF_BASE_MS: i64 = 60_000;
 pub const MAX_BACKOFF_MS: i64 = 24 * 60 * 60 * 1_000;
+pub const TRANSIENT_MAX_BACKOFF_MS: i64 = 60 * 60 * 1_000;
 pub const AUTO_PAUSE_FAILURE_THRESHOLD: u32 = 3;
+pub const TRANSIENT_AUTO_PAUSE_THRESHOLD: u32 = 8;
+pub const DEFAULT_MISFIRE_WINDOW_SECONDS: u32 = 43_200;
+pub const MAX_MISFIRE_WINDOW_SECONDS: u32 = 7 * 24 * 60 * 60;
+pub const SHORT_INTERVAL_SKIP_THRESHOLD_SECS: u64 = 1_800;
 pub const DEFAULT_WAKE_JUMP_THRESHOLD_MS: i64 = 120_000;
 pub const MS_PER_DAY: i64 = 24 * 60 * 60 * 1_000;
 pub const INTERRUPTED_RUN_ERROR: &str = "Interrupted by app restart or system sleep";
@@ -53,11 +59,43 @@ pub enum ScheduleTimezone {
     FixedOffset(FixedOffset),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RunFailureKind {
+    #[default]
+    Generic,
+    AuthOrConfig,
+    Transient,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunTelemetry {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_usd: f64,
+    pub dedupe_hash: Option<String>,
+    pub delivery_receipts: Vec<ScheduleDeliveryReceipt>,
+    pub was_quiet: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunOutcome {
-    Ok { summary: String },
-    TimedOut { error: String },
-    Failed { error: String },
+    Ok {
+        summary: String,
+    },
+    OkWithTelemetry {
+        summary: String,
+        telemetry: RunTelemetry,
+    },
+    TimedOut {
+        error: String,
+    },
+    Failed {
+        error: String,
+    },
+    FailedWithKind {
+        error: String,
+        kind: RunFailureKind,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -65,10 +103,11 @@ pub struct RecoveryReport {
     pub interrupted_runs: usize,
     pub reset_schedules: usize,
     pub skipped_schedules: usize,
+    pub catch_up_schedules: usize,
     pub wake_jump_detected: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClaimedScheduleRun {
     pub schedule: ScheduleRecord,
     pub run: ScheduleRunRecord,
@@ -311,9 +350,26 @@ pub fn create_validated_schedule(
         None
     };
 
+    let misfire_policy = input.misfire_policy.unwrap_or(match &cadence {
+        Cadence::Interval { seconds } if *seconds < SHORT_INTERVAL_SKIP_THRESHOLD_SECS => {
+            ScheduleMisfirePolicy::SkipMissed
+        }
+        _ => ScheduleMisfirePolicy::CatchUpOnce,
+    });
+    let misfire_window_seconds = input
+        .misfire_window_seconds
+        .unwrap_or(DEFAULT_MISFIRE_WINDOW_SECONDS);
+    if !(1..=MAX_MISFIRE_WINDOW_SECONDS).contains(&misfire_window_seconds) {
+        return Err(CoreError::Scheduler(format!(
+            "misfire_window_seconds must be between 1 and {MAX_MISFIRE_WINDOW_SECONDS} (got {misfire_window_seconds})"
+        )));
+    }
+
     input.timezone = Some(tz_str.trim().to_string());
     input.retention_days = Some(retention_days);
     input.max_duration_seconds = Some(max_duration_seconds);
+    input.misfire_policy = Some(misfire_policy);
+    input.misfire_window_seconds = Some(misfire_window_seconds);
     input.enabled = Some(enabled);
     input.next_run_at_ms = next_run_at_ms;
 
@@ -356,19 +412,60 @@ pub fn update_validated_schedule(
             )));
         }
     }
+    if let Some(misfire_window_seconds) = input.misfire_window_seconds {
+        if !(1..=MAX_MISFIRE_WINDOW_SECONDS).contains(&misfire_window_seconds) {
+            return Err(CoreError::Scheduler(format!(
+                "misfire_window_seconds must be between 1 and {MAX_MISFIRE_WINDOW_SECONDS} (got {misfire_window_seconds})"
+            )));
+        }
+    }
 
     let cadence_changed =
         input.cadence_kind.is_some() || input.cadence_value.is_some() || input.timezone.is_some();
-    if cadence_changed && input.next_run_at_ms.is_none() {
-        input.next_run_at_ms = compute_next_run_at_ms(&cadence, &tz, now_ms);
+    let re_enabled = input.enabled == Some(true) && !existing.enabled;
+    if (cadence_changed || re_enabled) && input.next_run_at_ms.is_none() {
+        input.next_run_at_ms = match &cadence {
+            Cadence::Once(dt) => {
+                let target = dt.timestamp_millis();
+                if target <= now_ms {
+                    return Err(CoreError::Scheduler(
+                        "once schedule timestamp must be in the future".to_string(),
+                    ));
+                }
+                Some(target)
+            }
+            _ => compute_next_run_at_ms(&cadence, &tz, now_ms),
+        };
     }
 
-    Ok(db.update_schedule(schedule_id, input)?)
+    let updated = db.update_schedule(schedule_id, input)?;
+    if re_enabled
+        && (existing.pause_reason.is_some()
+            || existing.backoff_until_ms.is_some()
+            || existing.consecutive_failures > 0)
+    {
+        return Ok(db.update_schedule_runtime_state(
+            schedule_id,
+            ScheduleRuntimeState {
+                enabled: true,
+                phase: updated.phase,
+                next_run_at_ms: updated.next_run_at_ms,
+                last_run_at_ms: updated.last_run_at_ms,
+                consecutive_failures: 0,
+                backoff_until_ms: None,
+                pause_reason: None,
+                updated_at_ms: now_ms,
+            },
+        )?);
+    }
+
+    Ok(updated)
 }
 
-pub fn skip_missed_schedules(db: &Database, now_ms: i64) -> Result<usize, CoreError> {
+pub fn reconcile_missed_schedules(db: &Database, now_ms: i64) -> Result<(usize, usize), CoreError> {
     let schedules = db.list_schedules(None)?;
     let mut skipped = 0usize;
+    let mut catch_up_preserved = 0usize;
 
     for schedule in schedules {
         if !schedule.enabled
@@ -384,6 +481,15 @@ pub fn skip_missed_schedules(db: &Database, now_ms: i64) -> Result<usize, CoreEr
             continue;
         }
 
+        let missed_by_ms = now_ms.saturating_sub(next_run);
+        let window_ms = i64::from(schedule.misfire_window_seconds).saturating_mul(1_000);
+        if schedule.misfire_policy == ScheduleMisfirePolicy::CatchUpOnce
+            && missed_by_ms <= window_ms
+        {
+            catch_up_preserved += 1;
+            continue;
+        }
+
         let cadence = parse_cadence(schedule.cadence_kind, &schedule.cadence_value)?;
         let tz = parse_timezone(&schedule.timezone)?;
 
@@ -391,6 +497,30 @@ pub fn skip_missed_schedules(db: &Database, now_ms: i64) -> Result<usize, CoreEr
             Cadence::Once(_) => (false, None),
             _ => (true, compute_next_run_at_ms(&cadence, &tz, now_ms)),
         };
+
+        let reason = if schedule.misfire_policy == ScheduleMisfirePolicy::CatchUpOnce {
+            "Skipped: missed while desktop was asleep or offline (outside catch-up window)."
+        } else {
+            "Skipped: missed while desktop was asleep or offline."
+        };
+        let _ = db.insert_schedule_run(NewScheduleRunInput {
+            schedule_id: schedule.id.clone(),
+            project_id: schedule.project_id.clone(),
+            session_id: None,
+            status: ScheduleRunStatus::Skipped,
+            trigger_reason: ScheduleRunTriggerReason::Scheduled,
+            started_at_ms: now_ms,
+            finished_at_ms: Some(now_ms),
+            summary: Some(reason.to_string()),
+            error: None,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            slot_scheduled_at_ms: Some(next_run),
+            dedupe_hash: None,
+            delivery_receipts: Vec::new(),
+            was_quiet: false,
+        });
 
         db.update_schedule_runtime_state(
             &schedule.id,
@@ -408,7 +538,11 @@ pub fn skip_missed_schedules(db: &Database, now_ms: i64) -> Result<usize, CoreEr
         skipped += 1;
     }
 
-    Ok(skipped)
+    Ok((skipped, catch_up_preserved))
+}
+
+pub fn skip_missed_schedules(db: &Database, now_ms: i64) -> Result<usize, CoreError> {
+    Ok(reconcile_missed_schedules(db, now_ms)?.0)
 }
 
 pub fn recover_and_skip_missed_schedules(
@@ -428,6 +562,7 @@ pub fn recover_and_skip_missed_schedules(
                     finished_at_ms: Some(Some(now_ms)),
                     summary: None,
                     error: Some(Some(INTERRUPTED_RUN_ERROR.to_string())),
+                    ..Default::default()
                 },
             )?;
             report.interrupted_runs += 1;
@@ -454,7 +589,9 @@ pub fn recover_and_skip_missed_schedules(
         }
     }
 
-    report.skipped_schedules = skip_missed_schedules(db, now_ms)?;
+    let (skipped, catch_up) = reconcile_missed_schedules(db, now_ms)?;
+    report.skipped_schedules = skipped;
+    report.catch_up_schedules = catch_up;
     Ok(report)
 }
 
@@ -508,6 +645,7 @@ pub fn mark_run_firing(
             finished_at_ms: None,
             summary: None,
             error: None,
+            ..Default::default()
         },
     )?;
 
@@ -542,119 +680,223 @@ pub fn record_run_outcome(
     let tz = parse_timezone(&schedule.timezone)?;
 
     match outcome {
-        RunOutcome::Ok { summary } => {
-            let updated_run = db.update_schedule_run(
-                run_id,
-                UpdateScheduleRunInput {
-                    session_id: None,
-                    status: Some(ScheduleRunStatus::Ok),
-                    finished_at_ms: Some(Some(now_ms)),
-                    summary: Some(Some(summary)),
-                    error: Some(None),
-                },
-            )?;
-
-            let (enabled, next_run_at_ms) = match cadence {
-                Cadence::Once(_) => (false, None),
-                _ => (
-                    schedule.enabled,
-                    if schedule.enabled {
-                        compute_next_run_at_ms(&cadence, &tz, now_ms)
-                    } else {
-                        None
-                    },
-                ),
-            };
-
-            let updated_schedule = db.update_schedule_runtime_state(
-                schedule_id,
-                ScheduleRuntimeState {
-                    enabled,
-                    phase: SchedulePhase::Idle,
-                    next_run_at_ms,
-                    last_run_at_ms: Some(now_ms),
-                    consecutive_failures: 0,
-                    backoff_until_ms: None,
-                    pause_reason: None,
-                    updated_at_ms: now_ms,
-                },
-            )?;
-
-            Ok((updated_schedule, updated_run))
-        }
-        RunOutcome::Failed { ref error } | RunOutcome::TimedOut { ref error } => {
-            let is_timeout = matches!(outcome, RunOutcome::TimedOut { .. });
-            let run_status = if is_timeout {
-                ScheduleRunStatus::TimedOut
-            } else {
-                ScheduleRunStatus::Failed
-            };
-            let trimmed_error = error.trim();
-            let err_text = if trimmed_error.is_empty() {
-                if is_timeout {
-                    "Scheduled run timed out".to_string()
-                } else {
-                    "Scheduled run failed".to_string()
-                }
-            } else {
-                trimmed_error.to_string()
-            };
-
-            let updated_run = db.update_schedule_run(
-                run_id,
-                UpdateScheduleRunInput {
-                    session_id: None,
-                    status: Some(run_status),
-                    finished_at_ms: Some(Some(now_ms)),
-                    summary: None,
-                    error: Some(Some(err_text.clone())),
-                },
-            )?;
-
-            let new_failures = schedule.consecutive_failures.saturating_add(1);
-            let (enabled, next_run_at_ms, backoff_until_ms, pause_reason) = if new_failures
-                >= AUTO_PAUSE_FAILURE_THRESHOLD
-            {
-                (
-                    false,
-                    None,
-                    None,
-                    Some(format!(
-                        "Auto-paused after {new_failures} consecutive failures: {err_text}"
-                    )),
-                )
-            } else {
-                let backoff_until = compute_backoff_delay_ms(new_failures, DEFAULT_BACKOFF_BASE_MS)
-                    .map(|delay| now_ms.saturating_add(delay));
-                let next_run = match cadence {
-                    Cadence::Once(_) => Some(backoff_until.unwrap_or(now_ms)),
-                    _ => compute_next_run_at_ms(&cadence, &tz, now_ms),
-                };
-                (
-                    schedule.enabled,
-                    next_run,
-                    backoff_until,
-                    schedule.pause_reason,
-                )
-            };
-
-            let updated_schedule = db.update_schedule_runtime_state(
-                schedule_id,
-                ScheduleRuntimeState {
-                    enabled,
-                    phase: SchedulePhase::Idle,
-                    next_run_at_ms,
-                    last_run_at_ms: Some(now_ms),
-                    consecutive_failures: new_failures,
-                    backoff_until_ms,
-                    pause_reason,
-                    updated_at_ms: now_ms,
-                },
-            )?;
-
-            Ok((updated_schedule, updated_run))
-        }
+        RunOutcome::Ok { summary } => record_ok_outcome(
+            db,
+            schedule,
+            schedule_id,
+            run_id,
+            &cadence,
+            &tz,
+            summary,
+            RunTelemetry::default(),
+            now_ms,
+        ),
+        RunOutcome::OkWithTelemetry { summary, telemetry } => record_ok_outcome(
+            db,
+            schedule,
+            schedule_id,
+            run_id,
+            &cadence,
+            &tz,
+            summary,
+            telemetry,
+            now_ms,
+        ),
+        RunOutcome::Failed { error } => record_failure_outcome(
+            db,
+            schedule,
+            schedule_id,
+            run_id,
+            &cadence,
+            &tz,
+            error,
+            false,
+            RunFailureKind::Generic,
+            now_ms,
+        ),
+        RunOutcome::FailedWithKind { error, kind } => record_failure_outcome(
+            db,
+            schedule,
+            schedule_id,
+            run_id,
+            &cadence,
+            &tz,
+            error,
+            false,
+            kind,
+            now_ms,
+        ),
+        RunOutcome::TimedOut { error } => record_failure_outcome(
+            db,
+            schedule,
+            schedule_id,
+            run_id,
+            &cadence,
+            &tz,
+            error,
+            true,
+            RunFailureKind::Generic,
+            now_ms,
+        ),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_ok_outcome(
+    db: &Database,
+    schedule: ScheduleRecord,
+    schedule_id: &str,
+    run_id: &str,
+    cadence: &Cadence,
+    tz: &ScheduleTimezone,
+    summary: String,
+    telemetry: RunTelemetry,
+    now_ms: i64,
+) -> Result<(ScheduleRecord, ScheduleRunRecord), CoreError> {
+    let updated_run = db.update_schedule_run(
+        run_id,
+        UpdateScheduleRunInput {
+            session_id: None,
+            status: Some(ScheduleRunStatus::Ok),
+            finished_at_ms: Some(Some(now_ms)),
+            summary: Some(Some(summary)),
+            error: Some(None),
+            input_tokens: Some(telemetry.input_tokens),
+            output_tokens: Some(telemetry.output_tokens),
+            cost_usd: Some(telemetry.cost_usd),
+            dedupe_hash: telemetry.dedupe_hash.map(Some),
+            delivery_receipts: Some(telemetry.delivery_receipts),
+            was_quiet: Some(telemetry.was_quiet),
+        },
+    )?;
+
+    let (enabled, next_run_at_ms) = match cadence {
+        Cadence::Once(_) => (false, None),
+        _ => (
+            schedule.enabled,
+            if schedule.enabled {
+                compute_next_run_at_ms(cadence, tz, now_ms)
+            } else {
+                None
+            },
+        ),
+    };
+
+    let updated_schedule = db.update_schedule_runtime_state(
+        schedule_id,
+        ScheduleRuntimeState {
+            enabled,
+            phase: SchedulePhase::Idle,
+            next_run_at_ms,
+            last_run_at_ms: Some(now_ms),
+            consecutive_failures: 0,
+            backoff_until_ms: None,
+            pause_reason: if enabled { None } else { schedule.pause_reason },
+            updated_at_ms: now_ms,
+        },
+    )?;
+
+    Ok((updated_schedule, updated_run))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_failure_outcome(
+    db: &Database,
+    schedule: ScheduleRecord,
+    schedule_id: &str,
+    run_id: &str,
+    cadence: &Cadence,
+    tz: &ScheduleTimezone,
+    error: String,
+    is_timeout: bool,
+    failure_kind: RunFailureKind,
+    now_ms: i64,
+) -> Result<(ScheduleRecord, ScheduleRunRecord), CoreError> {
+    let run_status = if is_timeout {
+        ScheduleRunStatus::TimedOut
+    } else {
+        ScheduleRunStatus::Failed
+    };
+    let trimmed_error = error.trim();
+    let err_text = if trimmed_error.is_empty() {
+        if is_timeout {
+            "Scheduled run timed out".to_string()
+        } else {
+            "Scheduled run failed".to_string()
+        }
+    } else {
+        trimmed_error.to_string()
+    };
+
+    let updated_run = db.update_schedule_run(
+        run_id,
+        UpdateScheduleRunInput {
+            session_id: None,
+            status: Some(run_status),
+            finished_at_ms: Some(Some(now_ms)),
+            summary: None,
+            error: Some(Some(err_text.clone())),
+            ..Default::default()
+        },
+    )?;
+
+    let new_failures = schedule.consecutive_failures.saturating_add(1);
+    let pause_threshold = match failure_kind {
+        RunFailureKind::AuthOrConfig => 1,
+        RunFailureKind::Transient => TRANSIENT_AUTO_PAUSE_THRESHOLD,
+        RunFailureKind::Generic => AUTO_PAUSE_FAILURE_THRESHOLD,
+    };
+
+    let (enabled, next_run_at_ms, backoff_until_ms, pause_reason) =
+        if new_failures >= pause_threshold {
+            let reason = if failure_kind == RunFailureKind::AuthOrConfig {
+                format!("Paused (action required): {err_text}")
+            } else {
+                format!("Auto-paused after {new_failures} consecutive failures: {err_text}")
+            };
+            (false, None, None, Some(reason))
+        } else {
+            let backoff_delay = match failure_kind {
+                RunFailureKind::Transient => {
+                    let delay = match new_failures {
+                        1 => DEFAULT_BACKOFF_BASE_MS,
+                        2 => 5 * DEFAULT_BACKOFF_BASE_MS,
+                        3 => 15 * DEFAULT_BACKOFF_BASE_MS,
+                        4 => 30 * DEFAULT_BACKOFF_BASE_MS,
+                        _ => TRANSIENT_MAX_BACKOFF_MS,
+                    };
+                    Some(delay)
+                }
+                _ => compute_backoff_delay_ms(new_failures, DEFAULT_BACKOFF_BASE_MS),
+            };
+            let backoff_until = backoff_delay.map(|delay| now_ms.saturating_add(delay));
+            let next_run = match cadence {
+                Cadence::Once(_) => Some(backoff_until.unwrap_or(now_ms)),
+                _ => compute_next_run_at_ms(cadence, tz, now_ms),
+            };
+            (
+                schedule.enabled,
+                next_run,
+                backoff_until,
+                schedule.pause_reason,
+            )
+        };
+
+    let updated_schedule = db.update_schedule_runtime_state(
+        schedule_id,
+        ScheduleRuntimeState {
+            enabled,
+            phase: SchedulePhase::Idle,
+            next_run_at_ms,
+            last_run_at_ms: Some(now_ms),
+            consecutive_failures: new_failures,
+            backoff_until_ms,
+            pause_reason,
+            updated_at_ms: now_ms,
+        },
+    )?;
+
+    Ok((updated_schedule, updated_run))
 }
 
 pub fn pause_schedule(
@@ -769,6 +1011,10 @@ impl<T> ScheduledToolExecutor<T> {
             inner,
             allow_web_tools,
         }
+    }
+
+    pub fn inner(&self) -> &T {
+        &self.inner
     }
 }
 
@@ -964,6 +1210,7 @@ mod tests {
                 max_duration_seconds: None,
                 enabled: Some(true),
                 next_run_at_ms: None,
+                ..Default::default()
             },
             t0,
         )
@@ -1028,6 +1275,7 @@ mod tests {
                 max_duration_seconds: None,
                 enabled: Some(true),
                 next_run_at_ms: None,
+                ..Default::default()
             },
             t0,
         )
@@ -1049,6 +1297,7 @@ mod tests {
                 max_duration_seconds: None,
                 enabled: Some(true),
                 next_run_at_ms: Some(t0 + 1_000),
+                ..Default::default()
             },
             t0,
         )
@@ -1119,6 +1368,7 @@ mod tests {
                 max_duration_seconds: None,
                 enabled: Some(true),
                 next_run_at_ms: Some(t0),
+                ..Default::default()
             },
             t0,
         )
@@ -1225,6 +1475,7 @@ mod tests {
                 max_duration_seconds: None,
                 enabled: Some(true),
                 next_run_at_ms: None,
+                ..Default::default()
             },
             now,
         )
@@ -1240,6 +1491,7 @@ mod tests {
                 finished_at_ms: Some(now - 10 * MS_PER_DAY + 1_000),
                 summary: Some("Old run".to_string()),
                 error: None,
+                ..Default::default()
             })
             .unwrap();
         let recent_run = db
@@ -1252,6 +1504,7 @@ mod tests {
                 finished_at_ms: Some(now - 2 * MS_PER_DAY + 1_000),
                 summary: Some("Recent run".to_string()),
                 error: None,
+                ..Default::default()
             })
             .unwrap();
 
@@ -1282,6 +1535,7 @@ mod tests {
                 max_duration_seconds: Some(120),
                 enabled: Some(true),
                 next_run_at_ms: None,
+                ..Default::default()
             },
             t0,
         )
@@ -1438,6 +1692,209 @@ mod tests {
                 ),
                 "expected {still_forbidden} to remain denied even when allow_web_tools=true"
             );
+        }
+    }
+
+    #[test]
+    fn update_validated_schedule_reenabling_paused_schedule_recomputes_next_run_and_clears_pause() {
+        let (db, project_id) = setup_db_and_project();
+        let now = 1_750_000_000_000i64;
+        let created = create_validated_schedule(
+            &db,
+            CreateScheduleInput {
+                project_id,
+                name: "Hourly check".to_string(),
+                prompt: "Check status".to_string(),
+                target_kind: ScheduleTargetKind::Prompt,
+                reflex_id: None,
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                allow_web_tools: false,
+                retention_days: Some(30),
+                max_duration_seconds: Some(120),
+                enabled: Some(true),
+                next_run_at_ms: None,
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+
+        let paused = pause_schedule(&db, &created.id, Some("Paused by user"), now + 1000).unwrap();
+        assert!(!paused.enabled);
+        assert_eq!(paused.pause_reason.as_deref(), Some("Paused by user"));
+        assert!(paused.next_run_at_ms.is_none());
+
+        // Triggering Run Now while paused must preserve pause_reason and enabled=false on Ok.
+        let claimed = trigger_schedule_now(&db, &created.id, now + 2000).unwrap();
+        let (after_run, _) = record_run_outcome(
+            &db,
+            &created.id,
+            &claimed.run.id,
+            RunOutcome::Ok {
+                summary: "Manual preview ok".to_string(),
+            },
+            now + 3000,
+        )
+        .unwrap();
+        assert!(!after_run.enabled);
+        assert_eq!(after_run.pause_reason.as_deref(), Some("Paused by user"));
+
+        // Re-enabling through update_validated_schedule recomputes next_run_at_ms and clears pause.
+        let reenabled = update_validated_schedule(
+            &db,
+            &created.id,
+            UpdateScheduleInput {
+                enabled: Some(true),
+                ..UpdateScheduleInput::default()
+            },
+            now + 4000,
+        )
+        .unwrap();
+        assert!(reenabled.enabled);
+        assert!(reenabled.pause_reason.is_none());
+        assert_eq!(reenabled.next_run_at_ms, Some(now + 4000 + 3_600_000));
+    }
+
+    #[test]
+    fn misfire_catch_up_once_runs_within_window_and_records_skipped_beyond_window() {
+        let (db, project_id) = setup_db_and_project();
+        let t0 = 1_750_000_000_000_i64;
+
+        let daily = create_validated_schedule(
+            &db,
+            CreateScheduleInput {
+                project_id: project_id.clone(),
+                name: "Morning brief".to_string(),
+                prompt: "Daily news".to_string(),
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "86400".to_string(),
+                timezone: Some("UTC".to_string()),
+                enabled: Some(true),
+                next_run_at_ms: Some(t0),
+                ..Default::default()
+            },
+            t0 - 10_000,
+        )
+        .unwrap();
+        assert_eq!(daily.misfire_policy, ScheduleMisfirePolicy::CatchUpOnce);
+
+        // Laptop opens 20 minutes after scheduled time (within 12h window) -> preserved for 1 catch-up run!
+        let wake_within = t0 + 20 * 60 * 1_000;
+        let report = recover_and_skip_missed_schedules(&db, wake_within).unwrap();
+        assert_eq!(report.catch_up_schedules, 1);
+        assert_eq!(report.skipped_schedules, 0);
+
+        let claimed = claim_due_schedules(&db, wake_within).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(
+            claimed[0].run.trigger_reason,
+            ScheduleRunTriggerReason::CatchUp
+        );
+        assert_eq!(claimed[0].run.slot_scheduled_at_ms, Some(t0));
+
+        // Finish catch-up run -> advances normally.
+        let (after_ok, _) = record_run_outcome(
+            &db,
+            &daily.id,
+            &claimed[0].run.id,
+            RunOutcome::Ok {
+                summary: "Caught up".to_string(),
+            },
+            wake_within + 1_000,
+        )
+        .unwrap();
+        assert!(after_ok.next_run_at_ms.unwrap() > wake_within);
+
+        // Now miss by 14 hours (> 12h window) -> skipped with explicit Skipped run row!
+        let wake_too_late = after_ok.next_run_at_ms.unwrap() + 14 * 60 * 60 * 1_000;
+        let late_report = recover_and_skip_missed_schedules(&db, wake_too_late).unwrap();
+        assert_eq!(late_report.skipped_schedules, 1);
+        assert_eq!(late_report.catch_up_schedules, 0);
+        let runs = db.list_schedule_runs(&daily.id, Some(10)).unwrap();
+        assert!(runs.iter().any(|r| r.status == ScheduleRunStatus::Skipped));
+    }
+
+    #[test]
+    fn failure_kinds_split_auth_immediate_pause_from_transient_backoff() {
+        let (db, project_id) = setup_db_and_project();
+        let t0 = 1_750_000_000_000_i64;
+
+        let auth_sched = create_validated_schedule(
+            &db,
+            CreateScheduleInput {
+                project_id: project_id.clone(),
+                name: "Auth check".to_string(),
+                prompt: "Check".to_string(),
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                enabled: Some(true),
+                next_run_at_ms: Some(t0),
+                ..Default::default()
+            },
+            t0 - 1_000,
+        )
+        .unwrap();
+
+        let claimed = claim_due_schedules(&db, t0).unwrap();
+        let (paused, _) = record_run_outcome(
+            &db,
+            &auth_sched.id,
+            &claimed[0].run.id,
+            RunOutcome::FailedWithKind {
+                error: "OAuth subscription expired".to_string(),
+                kind: RunFailureKind::AuthOrConfig,
+            },
+            t0 + 500,
+        )
+        .unwrap();
+        assert!(!paused.enabled);
+        assert!(paused
+            .pause_reason
+            .as_deref()
+            .unwrap()
+            .contains("action required"));
+
+        let net_sched = create_validated_schedule(
+            &db,
+            CreateScheduleInput {
+                project_id,
+                name: "Network check".to_string(),
+                prompt: "Check".to_string(),
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                enabled: Some(true),
+                next_run_at_ms: Some(t0),
+                ..Default::default()
+            },
+            t0 - 1_000,
+        )
+        .unwrap();
+
+        // 3 transient blips must NOT permanently disable the schedule.
+        let mut cursor = t0;
+        for attempt in 1..=3 {
+            let c = trigger_schedule_now(&db, &net_sched.id, cursor).unwrap();
+            let (s, _) = record_run_outcome(
+                &db,
+                &net_sched.id,
+                &c.run.id,
+                RunOutcome::FailedWithKind {
+                    error: "DNS timeout".to_string(),
+                    kind: RunFailureKind::Transient,
+                },
+                cursor + 500,
+            )
+            .unwrap();
+            assert!(
+                s.enabled,
+                "transient failure #{attempt} should keep schedule enabled"
+            );
+            assert!(s.backoff_until_ms.is_some());
+            cursor += 2_000;
         }
     }
 }

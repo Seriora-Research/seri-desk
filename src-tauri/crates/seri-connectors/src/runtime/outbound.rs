@@ -5,7 +5,10 @@ use seri_storage::redact::redact_outbound_egress;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ConnectorError;
-use crate::traits::{ChannelFormattingProfile, ChannelSession, OutboundMessage, OutboundTarget};
+use crate::traits::{
+    ChannelAdapter, ChannelFormattingProfile, ChannelSession, ConnectorContext, OutboundMessage,
+    OutboundTarget, SentMessageReceipt,
+};
 
 const DEFAULT_MAX_CHUNK_CHARS: usize = 3_900;
 
@@ -117,6 +120,38 @@ pub fn split_markdown_chunks(text: &str, max_chars: usize) -> Vec<String> {
 /// Scrubs outbound text through `seri-storage`'s mandatory Outbound DLP redactor.
 pub fn sanitize_outbound_text(text: &str, known_literals: &[String]) -> String {
     redact_outbound_egress(text, known_literals).text
+}
+
+/// Deterministic post-run delivery helper for any connector implementing `ChannelAdapter`.
+/// Applies mandatory Outbound DLP, splits text according to the adapter's formatting profile,
+/// and sends each chunk via `ChannelAdapter::send_proactive`.
+pub async fn deliver_proactive_message(
+    adapter: &dyn ChannelAdapter,
+    ctx: &ConnectorContext,
+    target: &OutboundTarget,
+    text: &str,
+    known_literals: &[String],
+    cancel: CancellationToken,
+) -> Result<Vec<SentMessageReceipt>, ConnectorError> {
+    let sanitized = sanitize_outbound_text(text, known_literals);
+    let profile = adapter.formatting_profile();
+    let max_chars = if profile.max_message_chars == 0 {
+        DEFAULT_MAX_CHUNK_CHARS
+    } else {
+        profile.max_message_chars
+    };
+    let chunks = split_markdown_chunks(&sanitized, max_chars);
+    if chunks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut receipts = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let receipt = adapter
+            .send_proactive(ctx, target, OutboundMessage::plain(chunk), cancel.clone())
+            .await?;
+        receipts.push(receipt);
+    }
+    Ok(receipts)
 }
 
 /// Rate-limit-safe streaming reply sink for bidirectional chat channels.
