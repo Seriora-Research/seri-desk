@@ -1,0 +1,7 @@
+[test-groups]
+pty-serial = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'package(seri-terminal) and binary(pty_integration)'
+test-group = 'pty-serial'
+retries = 1
