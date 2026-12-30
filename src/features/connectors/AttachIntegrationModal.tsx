@@ -54,6 +54,7 @@ export function AttachIntegrationModal() {
   );
   const descriptors = useAppSelector((s) => s.connectorDescriptors);
   const accounts = useAppSelector((s) => s.connectorAccounts);
+  const connectorBindings = useAppSelector((s) => s.connectorBindings);
   const connectorsLoading = useAppSelector((s) => s.connectorsLoading);
   const mcpServers = useAppSelector((s) => s.mcpServers);
   const catalogModels = useAppSelector((s) => s.catalogModels);
@@ -159,6 +160,7 @@ export function AttachIntegrationModal() {
   const [scopedToolsOnly, setScopedToolsOnly] = useState<boolean>(true);
   const [readOnly, setReadOnly] = useState<boolean>(false);
   const [chosenModelKey, setChosenModelKey] = useState<string>("");
+  const [externalChatId, setExternalChatId] = useState<string>("");
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [userPicked, setUserPicked] = useState<boolean>(false);
   const lastOpenedParentRef = useRef<string | null>(null);
@@ -184,6 +186,7 @@ export function AttachIntegrationModal() {
       }
       setReadOnly(false);
       setChosenModelKey("");
+      setExternalChatId("");
       setSubmitting(false);
       return;
     }
@@ -217,11 +220,46 @@ export function AttachIntegrationModal() {
   const isBridge = Boolean(pickedDesc?.capabilities.chatChannel);
   const pickedDisplayName = pickedMcpServer?.name ?? pickedDesc?.displayName ?? "";
 
+  const bridgeTargetOptions: Array<{ id: string; label: string }> = [];
+  if (isBridge && pickedAccount) {
+    const binding = connectorBindings.find(
+      (b) => b.accountId === pickedAccount.id && b.kind === "channel",
+    );
+    if (binding) {
+      try {
+        const parsed = JSON.parse(binding.routingPolicyJson) as {
+          ownerDmChatId?: string | null;
+          allowedChannelIds?: string[];
+        };
+        if (typeof parsed.ownerDmChatId === "string" && parsed.ownerDmChatId.trim()) {
+          bridgeTargetOptions.push({
+            id: parsed.ownerDmChatId.trim(),
+            label: `Owner DM (${parsed.ownerDmChatId.trim()})`,
+          });
+        }
+        if (Array.isArray(parsed.allowedChannelIds)) {
+          for (const cid of parsed.allowedChannelIds) {
+            if (
+              typeof cid === "string" &&
+              cid.trim() &&
+              !bridgeTargetOptions.some((o) => o.id === cid.trim())
+            ) {
+              bridgeTargetOptions.push({ id: cid.trim(), label: `Channel (${cid.trim()})` });
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed policy JSON
+      }
+    }
+  }
+
   const handleSelectConnector = (desc: ConnectorDescriptor_Serialize) => {
     setUserPicked(true);
     setPickedId(desc.id);
     setScopeLabel(DEFAULT_SCOPE_SUGGESTIONS[desc.id] ?? desc.displayName);
     setScopedToolsOnly(!desc.capabilities.chatChannel);
+    setExternalChatId("");
     if (desc.capabilities.chatChannel) {
       setReadOnly(false);
     }
@@ -269,6 +307,9 @@ export function AttachIntegrationModal() {
           ...routeOverride,
         });
       } else if (pickedDesc) {
+        const resolvedExternalChat = isBridge
+          ? externalChatId.trim() || bridgeTargetOptions[0]?.id || null
+          : null;
         await attachIntegrationThread({
           parentSessionId,
           connectorId: pickedDesc.id,
@@ -277,6 +318,8 @@ export function AttachIntegrationModal() {
           scopedToolsOnly: isBridge ? false : scopedToolsOnly,
           readOnly: isBridge ? false : readOnly,
           watchIntervalMins: null,
+          externalChatId: resolvedExternalChat,
+          externalThreadId: null,
           ...routeOverride,
         });
       }
@@ -627,6 +670,35 @@ export function AttachIntegrationModal() {
                     ariaLabel="Pin model and subscription account for sub-chat"
                     testId="attach-integration-model-picker"
                   />
+                </div>
+              )}
+
+              {isBridge && pickedAccount && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+                  {bridgeTargetOptions.length > 0 ? (
+                    <label className="flex min-w-0 flex-1 items-center gap-2 text-[var(--ds-text-secondary)]">
+                      <span className="shrink-0 font-medium">2-way link</span>
+                      <select
+                        data-testid="attach-bridge-target-select"
+                        value={externalChatId || bridgeTargetOptions[0]?.id || ""}
+                        onChange={(e) => setExternalChatId(e.target.value)}
+                        className="ds-input h-7 min-w-0 flex-1 bg-[var(--ds-bg-canvas)] px-2 text-[11.5px] text-[var(--ds-text-primary)]"
+                      >
+                        {bridgeTargetOptions.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <span
+                      data-testid="attach-bridge-unpaired-hint"
+                      className="text-[var(--ds-text-muted)]"
+                    >
+                      Pair owner DM in Integrations to activate automatic 2-way delivery.
+                    </span>
+                  )}
                 </div>
               )}
 

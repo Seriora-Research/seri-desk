@@ -3519,6 +3519,8 @@ async fn integration_sub_thread_parent_awareness_and_mailbox_isolation() {
             credential_kind: None,
             credential_id: None,
             reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
         },
     )
     .await
@@ -3647,6 +3649,8 @@ async fn custom_mcp_sub_thread_attaches_validates_and_scopes_cleanly() {
             credential_kind: None,
             credential_id: None,
             reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
         },
     )
     .await;
@@ -3683,6 +3687,8 @@ async fn custom_mcp_sub_thread_attaches_validates_and_scopes_cleanly() {
             credential_kind: None,
             credential_id: None,
             reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
         },
     )
     .await
@@ -3896,6 +3902,8 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
             credential_kind: None,
             credential_id: None,
             reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
         },
     )
     .await
@@ -3930,6 +3938,8 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
             credential_kind: Some(CredentialKind::Subscription),
             credential_id: Some(sub_personal.id.clone()),
             reasoning_effort: Some(ReasoningEffort::Medium),
+            external_chat_id: None,
+            external_thread_id: None,
         },
     )
     .await
@@ -4016,6 +4026,8 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
             credential_kind: None,
             credential_id: None,
             reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
         },
     )
     .await
@@ -4079,5 +4091,162 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
     assert!(
         proj_fail_closed.is_err(),
         "expected fail-closed error when project default subscription is disconnected"
+    );
+}
+
+#[tokio::test]
+async fn bridge_attach_creates_real_session_link_and_preserves_other_project_parents() {
+    let (_tmp, state) = test_state();
+    let proj_a = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Project Alpha".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+    let proj_b = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Project Beta".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+    let parent_a = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: proj_a.id.clone(),
+            title: Some("Alpha Lead".to_string()),
+        })
+        .unwrap();
+    let parent_b = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: proj_b.id.clone(),
+            title: Some("Beta Lead".to_string()),
+        })
+        .unwrap();
+
+    let account = state
+        .db
+        .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+            id: None,
+            connector_id: "telegram".to_string(),
+            label: "My Telegram".to_string(),
+            auth_kind: "bot_token".to_string(),
+            secret_id: "connector:telegram:test".to_string(),
+            masked_hint: Some("****1234".to_string()),
+            external_identity_json: "{}".to_string(),
+            config_json: "{}".to_string(),
+            enabled: true,
+            status: "connected".to_string(),
+        })
+        .unwrap();
+
+    let initial_policy = seri_connectors::BridgeRoutingPolicy {
+        allowed_sender_ids: vec!["owner-1".to_string()],
+        owner_dm_chat_id: Some("dm-chat-42".to_string()),
+        allowed_channel_ids: vec!["chan-99".to_string()],
+        implicit_private_owner: false,
+        remote_approvals_enabled: true,
+        parent_session_id: None,
+        parent_sessions_by_project: std::collections::BTreeMap::new(),
+    };
+    state
+        .db
+        .upsert_connector_binding(seri_storage::models::UpsertConnectorBindingInput {
+            id: None,
+            account_id: account.id.clone(),
+            project_id: proj_a.id.clone(),
+            kind: seri_storage::models::ConnectorBindingKind::Channel,
+            enabled: true,
+            external_scope_json: "{}".to_string(),
+            routing_policy_json: serde_json::to_string(&initial_policy).unwrap(),
+        })
+        .unwrap();
+
+    // 1. Attach Telegram bridge child in Project A -> auto-binds owner_dm_chat_id immediately.
+    let child_a = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent_a.id.clone(),
+            connector_id: "telegram".to_string(),
+            account_id: Some(account.id.clone()),
+            scope_label: Some("Lionel DM".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        child_a
+            .integration_thread
+            .as_ref()
+            .and_then(|m| m.linked_external_chat_id.as_deref()),
+        Some("dm-chat-42")
+    );
+    let link_a = state
+        .db
+        .get_connector_session_link(&account.id, "dm-chat-42", "")
+        .unwrap()
+        .expect("expected immediate connector_session_links row");
+    assert_eq!(link_a.session_id, child_a.id);
+
+    // 2. Attach Telegram bridge child in Project B targeting explicit channel "chan-99"
+    //    -> preserves Project A's parent mapping and binding.project_id without hijack!
+    let child_b = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent_b.id.clone(),
+            connector_id: "telegram".to_string(),
+            account_id: Some(account.id.clone()),
+            scope_label: Some("#ops".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: Some("chan-99".to_string()),
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        child_b
+            .integration_thread
+            .as_ref()
+            .and_then(|m| m.linked_external_chat_id.as_deref()),
+        Some("chan-99")
+    );
+
+    let binding_after = state
+        .db
+        .list_connector_bindings_for_account(&account.id)
+        .unwrap()
+        .into_iter()
+        .find(|b| b.kind == seri_storage::models::ConnectorBindingKind::Channel)
+        .unwrap();
+    assert_eq!(binding_after.project_id, proj_a.id);
+    let policy_after =
+        seri_connectors::BridgeRoutingPolicy::from_json(&binding_after.routing_policy_json);
+    assert_eq!(
+        policy_after.parent_session_for_project(&proj_a.id),
+        Some(parent_a.id.as_str())
+    );
+    assert_eq!(
+        policy_after.parent_session_for_project(&proj_b.id),
+        Some(parent_b.id.as_str())
     );
 }

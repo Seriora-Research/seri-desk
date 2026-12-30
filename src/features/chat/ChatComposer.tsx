@@ -304,16 +304,35 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
               <>
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    meta.linkedExternalChatId
+                      ? "bg-[var(--ds-status-green-mid)]"
+                      : "bg-[var(--ds-status-orange)]"
+                  }`}
                 />
                 <ConnectorIcon
                   iconKey={meta.connectorId}
                   variant="brand"
                   className="h-3 w-3 shrink-0"
                 />
-                <span className="truncate font-medium text-[var(--ds-text-secondary)]">
-                  Synced live with {connectorDisplayName}
+                <span
+                  data-testid="composer-bridge-status"
+                  title={
+                    meta.linkedExternalChatId
+                      ? `Live 2-way bridge bound to ${meta.linkedExternalChatId} — replies here also send to ${connectorDisplayName}`
+                      : `No paired channel link yet — pair ${connectorDisplayName} in Integrations or send /switch from mobile`
+                  }
+                  className="truncate font-medium text-[var(--ds-text-secondary)]"
+                >
+                  {meta.linkedExternalChatId
+                    ? `Synced 2-way with ${connectorDisplayName}`
+                    : `${connectorDisplayName} · Awaiting channel link`}
                 </span>
+                {meta.linkedExternalChatId && (
+                  <span className="hidden shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--ds-text-muted)] md:inline">
+                    {meta.linkedExternalChatId}
+                  </span>
+                )}
               </>
             ) : (
               <>

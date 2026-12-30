@@ -1258,34 +1258,52 @@ where
     state_guard.set_final(SessionAgentState::Idle);
     drop(state_guard);
 
-    if session.integration_thread.is_some()
-        && !matches!(
+    if let Some(ref meta) = session.integration_thread {
+        if !matches!(
             origin.tool_turn_origin,
             seri_tools::TurnOrigin::ExternalConnector { .. }
-        )
-    {
-        if let Some(latest_assistant) = archive.messages.iter().rev().find_map(|msg| {
-            if msg.role != MessageRole::Assistant {
-                return None;
+        ) {
+            if let Some(latest_assistant) = archive.messages.iter().rev().find_map(|msg| {
+                if msg.role != MessageRole::Assistant {
+                    return None;
+                }
+                let combined: String = msg
+                    .parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text { text } if !text.trim().is_empty() => Some(text.trim()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (!combined.is_empty()).then_some(combined)
+            }) {
+                let increment_unread =
+                    matches!(origin.tool_turn_origin, seri_tools::TurnOrigin::Scheduled);
+                let _ = state.db.update_integration_thread_digest(
+                    &session_id,
+                    &latest_assistant,
+                    increment_unread,
+                );
+                if meta.kind == seri_storage::models::IntegrationThreadKind::Bridge
+                    && !cancel.is_cancelled()
+                {
+                    if let Some(supervisor) = state.connectors_supervisor() {
+                        let outbound_sid = session_id.clone();
+                        let outbound_text = latest_assistant;
+                        tokio::spawn(async move {
+                            if let Err(err) = supervisor
+                                .send_desktop_reply_to_session(&outbound_sid, &outbound_text)
+                                .await
+                            {
+                                eprintln!(
+                                    "[seri-bridge] desktop outbound mirror failed for '{outbound_sid}': {err}"
+                                );
+                            }
+                        });
+                    }
+                }
             }
-            let combined: String = msg
-                .parts
-                .iter()
-                .filter_map(|p| match p {
-                    ContentPart::Text { text } if !text.trim().is_empty() => Some(text.trim()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            (!combined.is_empty()).then_some(combined)
-        }) {
-            let increment_unread =
-                matches!(origin.tool_turn_origin, seri_tools::TurnOrigin::Scheduled);
-            let _ = state.db.update_integration_thread_digest(
-                &session_id,
-                &latest_assistant,
-                increment_unread,
-            );
         }
     }
 

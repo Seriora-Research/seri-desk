@@ -19,7 +19,7 @@ use seri_storage::models::{
     ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
     CreateConnectorAccountInput, CreateIntegrationThreadInput, IntegrationThreadKind,
     SessionSummary, UpdateConnectorAccountInput, UpdateIntegrationThreadInput,
-    UpsertConnectorBindingInput, GENERAL_PROJECT_ID,
+    UpsertConnectorBindingInput, UpsertConnectorSessionLinkInput, GENERAL_PROJECT_ID,
 };
 use seri_storage::secrets::{mask_secret, SecretKey};
 use tokio_util::sync::CancellationToken;
@@ -1238,6 +1238,10 @@ pub struct AttachIntegrationThreadInput {
     pub credential_id: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub external_chat_id: Option<String>,
+    #[serde(default)]
+    pub external_thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -1368,6 +1372,7 @@ pub async fn attach_integration_thread_impl(
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| desc.display_name.clone());
 
+    let mut pending_bridge_link: Option<(String, String, String, String)> = None;
     if let Some(ref account) = resolved_account {
         if desc.capabilities.tools {
             let existing_tools = state
@@ -1401,14 +1406,51 @@ pub async fn attach_integration_thread_impl(
                 .find(|b| b.kind == ConnectorBindingKind::Channel);
             if let Some(binding) = existing_channel {
                 let mut policy = BridgeRoutingPolicy::from_json(&binding.routing_policy_json);
-                policy.parent_session_id = Some(root_parent_id.clone());
+                policy
+                    .parent_sessions_by_project
+                    .insert(parent.project_id.clone(), root_parent_id.clone());
+                if binding.project_id == parent.project_id || policy.parent_session_id.is_none() {
+                    policy.parent_session_id = Some(root_parent_id.clone());
+                }
+                let explicit_chat = input
+                    .external_chat_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let target_chat_id = explicit_chat
+                    .or_else(|| {
+                        policy
+                            .allowed_channel_ids
+                            .iter()
+                            .find(|cid| cid.eq_ignore_ascii_case(&scope_label))
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        policy
+                            .owner_dm_chat_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                    });
+                if let Some(chat_id) = target_chat_id {
+                    let thread_id = input
+                        .external_thread_id
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_string();
+                    pending_bridge_link =
+                        Some((account.id.clone(), binding.id.clone(), chat_id, thread_id));
+                }
                 if let Ok(policy_json) = serde_json::to_string(&policy) {
                     let _ = state
                         .db
                         .upsert_connector_binding(UpsertConnectorBindingInput {
                             id: Some(binding.id),
                             account_id: binding.account_id,
-                            project_id: parent.project_id.clone(),
+                            project_id: binding.project_id,
                             kind: ConnectorBindingKind::Channel,
                             enabled: binding.enabled,
                             external_scope_json: binding.external_scope_json,
@@ -1419,7 +1461,7 @@ pub async fn attach_integration_thread_impl(
         }
     }
 
-    let created = state
+    let mut created = state
         .db
         .create_integration_thread_session(CreateIntegrationThreadInput {
             project_id: parent.project_id.clone(),
@@ -1443,6 +1485,25 @@ pub async fn attach_integration_thread_impl(
                 .map(|e| reasoning_effort_to_str(e).to_string()),
         })
         .map_err(|err| err.to_string())?;
+
+    if let Some((account_id, binding_id, external_chat_id, external_thread_id)) =
+        pending_bridge_link
+    {
+        let _ = state
+            .db
+            .upsert_connector_session_link(UpsertConnectorSessionLinkInput {
+                account_id,
+                external_chat_id,
+                external_thread_id,
+                binding_id,
+                session_id: created.id.clone(),
+                last_inbound_msg_id: None,
+                last_outbound_msg_id: None,
+            });
+        if let Ok(Some(reloaded)) = state.db.get_session(&created.id) {
+            created = reloaded;
+        }
+    }
 
     state.reconcile_connectors().await;
     Ok(created)

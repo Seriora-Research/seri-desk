@@ -102,10 +102,10 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     expect(telegramChild).toBeDefined();
     const telegramId = telegramChild?.id as string;
 
-    // Bridge child shows Live badge and Synced live rail without MCP scope toggle.
+    // Bridge child without paired channel honestly shows awaiting link status.
     expect(screen.getByTestId("header-integration-badge")).toHaveTextContent("Live");
     expect(screen.getByTestId("composer-integration-rail")).toHaveTextContent(
-      "Synced live with Telegram",
+      "Telegram · Awaiting channel link",
     );
     expect(screen.queryByTestId("composer-scope-toggle")).not.toBeInTheDocument();
     expect(screen.getByTestId("connected-threads-pill")).toHaveTextContent("2 synced");
@@ -526,5 +526,70 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     // Clearing project default route removes it cleanly.
     const cleared = await client.updateProject(project.id, { defaultRoute: null });
     expect(cleared.defaultRoute).toBeNull();
+  });
+
+  it("binds a paired bridge target directly during attach and displays Synced 2-way status", async () => {
+    const client = createPreviewClient();
+    const project = await client.createProject({
+      name: "Two-Way Bridge Test",
+      roots: ["/workspace/two-way"],
+    });
+    const parent = await client.createSession({
+      projectId: project.id,
+      title: "Ops Parent",
+    });
+
+    const account = await client.connectConnectorSecret({
+      connectorId: "telegram",
+      authModeId: "bot-token",
+      label: "Seri Bot",
+      secrets: { botToken: "123456:TESTTOKEN" },
+      config: {},
+      projectId: project.id,
+    });
+    await client.upsertConnectorBinding({
+      id: null,
+      accountId: account.id,
+      projectId: project.id,
+      kind: "channel",
+      enabled: true,
+      externalScopeJson: "{}",
+      routingPolicyJson: JSON.stringify({
+        allowedSenderIds: ["owner-1"],
+        ownerDmChatId: "dm-9001",
+        allowedChannelIds: ["chan-alerts"],
+        implicitPrivateOwner: false,
+        remoteApprovalsEnabled: true,
+      }),
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+    await act(async () => {
+      await store.getState().loadConnectorsOverview();
+    });
+
+    fireEvent.click(await screen.findByTestId(`session-item-${parent.id}`));
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(parent.id);
+    });
+
+    fireEvent.click(screen.getByTestId("connected-threads-attach-pill"));
+    const modal = await screen.findByTestId("attach-integration-modal");
+    fireEvent.click(within(modal).getByTestId("attach-connector-option-telegram"));
+
+    const targetSelect = await within(modal).findByTestId("attach-bridge-target-select");
+    expect(targetSelect).toHaveValue("dm-9001");
+    fireEvent.change(targetSelect, { target: { value: "chan-alerts" } });
+    fireEvent.click(within(modal).getByTestId("attach-integration-confirm-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("attach-integration-modal")).not.toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("composer-bridge-status")).toHaveTextContent(
+      "Synced 2-way with Telegram",
+    );
+    expect(screen.getByTestId("composer-integration-rail")).toHaveTextContent("chan-alerts");
   });
 });
