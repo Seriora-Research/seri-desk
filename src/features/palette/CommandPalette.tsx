@@ -158,6 +158,9 @@ export function CommandPalette() {
   const openReflexes = useAppSelector((s) => s.openReflexes);
   const openAutomationsHub = useAppSelector((s) => s.openAutomationsHub);
   const openCreateAutomationModal = useAppSelector((s) => s.openCreateAutomationModal);
+  const toggleTerminalSplit = useAppSelector((s) => s.toggleTerminalSplit);
+  const createUserTerminal = useAppSelector((s) => s.createUserTerminal);
+  const terminalSplitOpen = useAppSelector((s) => s.terminalSplitOpen);
   const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
   const checkForUpdates = useAppSelector((s) => s.checkForUpdates);
   const selectProject = useAppSelector((s) => s.selectProject);
@@ -432,6 +435,29 @@ export function CommandPalette() {
         },
       },
       {
+        id: "action-toggle-terminal",
+        group: "Actions",
+        label: terminalSplitOpen ? "Hide Terminal" : "Toggle Terminal",
+        subtitle: "Open or hide the integrated right-split native terminal (Ctrl+`)",
+        badge: terminalSplitOpen ? "OPEN" : undefined,
+        keywords: "terminal shell pty console bash powershell zsh ctrl+`",
+        icon: Terminal,
+        onSelect: () => {
+          toggleTerminalSplit();
+        },
+      },
+      {
+        id: "action-new-terminal-tab",
+        group: "Actions",
+        label: "New Terminal Tab",
+        subtitle: "Open a new OS shell tab in the right split pane (Ctrl+Shift+`)",
+        keywords: "terminal new shell tab pty console",
+        icon: Terminal,
+        onSelect: () => {
+          void createUserTerminal();
+        },
+      },
+      {
         id: "action-toggle-plan-mode",
         group: "Actions",
         label: "Toggle Plan Mode",
@@ -698,6 +724,9 @@ export function CommandPalette() {
     sessionsByProject,
     setNewAgentModalOpen,
     setSelectedModel,
+    terminalSplitOpen,
+    toggleTerminalSplit,
+    createUserTerminal,
     activeStreamingSessionIds,
     togglePlanMode,
     undoLastCheckpoint,
