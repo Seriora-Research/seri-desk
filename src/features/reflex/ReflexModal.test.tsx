@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "../../App";
 import { GENERAL_PROJECT_ID } from "../../lib/ipc";
@@ -67,15 +67,18 @@ describe("Phase 12 Seri Reflex UI", () => {
     render(<App store={store} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("sidebar-reflexes-btn")).toBeInTheDocument();
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
     });
 
     await act(async () => {
       await store.getState().selectSession("sess-reflex-src", GENERAL_PROJECT_ID);
     });
 
-    // Open Reflexes from Sidebar and compile the active conversation.
-    fireEvent.click(screen.getByTestId("sidebar-reflexes-btn"));
+    // Open Reflexes from Settings -> Automations and compile the active conversation.
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const settingsModal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(settingsModal).getByTestId("settings-nav-automations"));
+    fireEvent.click(await within(settingsModal).findByTestId("automations-open-reflexes-btn"));
     expect(await screen.findByTestId("reflex-modal")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("reflex-compile-current-btn"));
@@ -288,10 +291,13 @@ describe("Phase 12 Seri Reflex UI", () => {
     render(<App store={store} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("sidebar-reflexes-btn")).toBeInTheDocument();
+      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTestId("sidebar-reflexes-btn"));
+    fireEvent.click(screen.getByTestId("settings-btn"));
+    const settingsModal = await screen.findByTestId("settings-modal");
+    fireEvent.click(within(settingsModal).getByTestId("settings-nav-automations"));
+    fireEvent.click(await within(settingsModal).findByTestId("automations-open-reflexes-btn"));
     expect(await screen.findByTestId("reflex-suggestions-card")).toBeInTheDocument();
     expect(screen.getByTestId("reflex-suggestion-rx_hot_1")).toHaveTextContent("3× seen");
     expect(screen.getByTestId("reflex-suggestion-rx_hot_2")).toHaveTextContent("Format & test");

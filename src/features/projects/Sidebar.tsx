@@ -1,6 +1,7 @@
 import {
   ChevronDown,
   ChevronRight,
+  Clock,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -20,7 +21,6 @@ import {
   Swords,
   Terminal,
   X,
-  Zap,
 } from "lucide-react";
 import {
   memo,
@@ -39,6 +39,7 @@ import { GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { RelativeTime } from "../../lib/relativeTime";
 import { useTheme } from "../../lib/theme";
 import { useAppSelector } from "../../stores/appStore";
+import { isScheduleRunning, scheduleNeedsAttention } from "../automations/scheduleHumanizer";
 import {
   ConnectorIcon,
   getConnectorBrandTheme,
@@ -1488,12 +1489,21 @@ const SidebarIconRail = memo(function SidebarIconRail({
 }: SidebarIconRailProps) {
   const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
   const activeStreamingSessionIds = useAppSelector((s) => s.activeStreamingSessionIds);
+  const activeWorkspaceView = useAppSelector((s) => s.activeWorkspaceView);
+  const schedules = useAppSelector((s) => s.schedules);
+  const seenAutomationRunAtById = useAppSelector((s) => s.seenAutomationRunAtById);
   const selectProject = useAppSelector((s) => s.selectProject);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
   const openSettings = useAppSelector((s) => s.openSettings);
-  const openReflexes = useAppSelector((s) => s.openReflexes);
+  const openAutomationsHub = useAppSelector((s) => s.openAutomationsHub);
   const openArena = useAppSelector((s) => s.openArena);
   const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
+
+  const automationRunning = schedules.some((s) => isScheduleRunning(s));
+  const automationAttention = schedules.some((s) => scheduleNeedsAttention(s));
+  const automationUnread = schedules.some(
+    (s) => s.lastRunAtMs !== null && (seenAutomationRunAtById[s.id] ?? 0) < s.lastRunAtMs,
+  );
 
   return (
     <div className="flex h-full w-[50px] flex-col items-center justify-between py-2">
@@ -1522,13 +1532,28 @@ const SidebarIconRail = memo(function SidebarIconRail({
 
         <button
           type="button"
-          data-testid="sidebar-reflexes-btn"
-          aria-label="Reflexes"
-          title="Reflexes (0-token procedures)"
-          onClick={openReflexes}
-          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+          data-testid="sidebar-automations-btn"
+          aria-label="Automations"
+          title="Automations"
+          onClick={() => openAutomationsHub()}
+          className={`ds-focus-ring relative inline-flex h-8 w-8 items-center justify-center rounded-[6px] transition-colors ${
+            activeWorkspaceView === "automations"
+              ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+              : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+          }`}
         >
-          <Zap className="h-4 w-4" strokeWidth={1.5} />
+          <Clock className="h-4 w-4" strokeWidth={1.5} />
+          {(automationRunning || automationAttention || automationUnread) && (
+            <span
+              className={`absolute top-1.5 right-1.5 h-2 w-2 rounded-full ${
+                automationRunning
+                  ? "animate-pulse bg-[var(--ds-status-blue)]"
+                  : automationAttention
+                    ? "bg-[var(--ds-status-orange)]"
+                    : "bg-[var(--ds-accent)]"
+              }`}
+            />
+          )}
         </button>
 
         <div className="my-2 h-px w-4 bg-[var(--ds-border-color)]" aria-hidden="true" />
@@ -1657,9 +1682,28 @@ export const Sidebar = memo(function Sidebar() {
   const setIncludeArchived = useAppSelector((s) => s.setIncludeArchived);
   const forkSessionLatest = useAppSelector((s) => s.forkSessionLatest);
   const openSettings = useAppSelector((s) => s.openSettings);
-  const openReflexes = useAppSelector((s) => s.openReflexes);
+  const openAutomationsHub = useAppSelector((s) => s.openAutomationsHub);
+  const activeWorkspaceView = useAppSelector((s) => s.activeWorkspaceView);
+  const schedules = useAppSelector((s) => s.schedules);
+  const seenAutomationRunAtById = useAppSelector((s) => s.seenAutomationRunAtById);
   const openArena = useAppSelector((s) => s.openArena);
   const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
+
+  const automationRunningCount = useMemo(
+    () => schedules.filter((s) => isScheduleRunning(s)).length,
+    [schedules],
+  );
+  const automationAttentionCount = useMemo(
+    () => schedules.filter((s) => scheduleNeedsAttention(s)).length,
+    [schedules],
+  );
+  const automationUnreadCount = useMemo(
+    () =>
+      schedules.filter(
+        (s) => s.lastRunAtMs !== null && (seenAutomationRunAtById[s.id] ?? 0) < s.lastRunAtMs,
+      ).length,
+    [schedules, seenAutomationRunAtById],
+  );
 
   const [prefs, setPrefs] = useState<SidebarPreferences>(loadSidebarPreferences);
   const [customizeAnchor, setCustomizeAnchor] = useState<{
@@ -1990,12 +2034,49 @@ export const Sidebar = memo(function Sidebar() {
 
             <button
               type="button"
-              data-testid="sidebar-reflexes-btn"
-              onClick={openReflexes}
-              className="ds-focus-ring flex h-7 w-full items-center gap-2 rounded-[6px] px-2.5 text-[12.5px] font-normal text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              data-testid="sidebar-automations-btn"
+              onClick={() => openAutomationsHub()}
+              className={`ds-focus-ring flex h-7 w-full items-center justify-between gap-2 rounded-[6px] px-2.5 text-[12.5px] transition-colors ${
+                activeWorkspaceView === "automations"
+                  ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
+                  : "font-normal text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              }`}
             >
-              <Zap className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-              <span>Reflexes</span>
+              <span className="flex items-center gap-2 truncate">
+                <Clock
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    activeWorkspaceView === "automations"
+                      ? "text-[var(--ds-text-primary)]"
+                      : "text-[var(--ds-text-muted)]"
+                  }`}
+                  strokeWidth={1.5}
+                />
+                <span className="truncate">Automations</span>
+              </span>
+              {automationRunningCount > 0 ? (
+                <span
+                  data-testid="sidebar-automations-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-accent)]"
+                >
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--ds-status-blue)]" />
+                  {automationRunningCount}
+                </span>
+              ) : automationAttentionCount > 0 ? (
+                <span
+                  data-testid="sidebar-automations-badge"
+                  title={`${automationAttentionCount} automation(s) need attention`}
+                  className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-warning-bg)] px-1.5 font-mono text-[9.5px] font-semibold text-[var(--ds-warning-text)]"
+                >
+                  {automationAttentionCount}
+                </span>
+              ) : automationUnreadCount > 0 ? (
+                <span
+                  data-testid="sidebar-automations-badge"
+                  className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 font-mono text-[9.5px] font-semibold text-[var(--ds-accent)]"
+                >
+                  {automationUnreadCount}
+                </span>
+              ) : null}
             </button>
           </div>
 

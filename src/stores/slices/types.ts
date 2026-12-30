@@ -16,6 +16,9 @@ import type {
   AttachedImageView,
   AttachIntegrationThreadInput_Deserialize,
   AudioInputDeviceView,
+  AutomationCapabilitiesCatalog_Serialize,
+  AutomationDraft_Serialize,
+  AutomationPreviewResult_Serialize,
   BackgroundProcessLogsView_Serialize,
   BackgroundProcessSummary_Serialize,
   BrowserConfig_Deserialize,
@@ -183,6 +186,8 @@ export interface ActiveModeRunningIds {
   swarm: Record<string, boolean>;
 }
 
+export type WorkspaceView = "chat" | "automations";
+
 export type SettingsSection =
   | "general"
   | "projects"
@@ -313,6 +318,14 @@ export interface AppState {
   sessionsByProject: Record<string, SessionSummary[]>;
   sessionsById: Record<string, SessionSummary>;
   activeSessionId: string | null;
+  activeWorkspaceView: WorkspaceView;
+  selectedAutomationId: string | null;
+  automationsCreateModalOpen: boolean;
+  automationsCreateModalInitialPrompt: string;
+  automationsEditingId: string | null;
+  automationCapabilities: AutomationCapabilitiesCatalog_Serialize | null;
+  automationCapabilitiesLoading: boolean;
+  seenAutomationRunAtById: Record<string, number>;
   sidebarOpen: boolean;
   settingsOpen: boolean;
   activeSettingsSection: SettingsSection;
@@ -764,6 +777,31 @@ export interface AppActions {
   pauseSchedule: (id: string, reason?: string | null) => Promise<ScheduleRecord_Serialize>;
   resumeSchedule: (id: string) => Promise<ScheduleRecord_Serialize>;
   runScheduleNow: (id: string) => Promise<ScheduleRunRecord_Serialize>;
+  runSchedulePreview: (id: string) => Promise<AutomationPreviewResult_Serialize>;
+  cancelScheduleRun: (scheduleId: string) => Promise<boolean>;
+  promoteAutomationSession: (sessionId: string) => Promise<SessionSummary | null>;
+  loadAutomationCapabilities: (
+    projectId?: string | null,
+  ) => Promise<AutomationCapabilitiesCatalog_Serialize | null>;
+  draftAutomationFromPrompt: (
+    naturalLanguage: string,
+    activeProjectId?: string | null,
+  ) => Promise<AutomationDraft_Serialize>;
+  setActiveWorkspaceView: (view: WorkspaceView) => void;
+  openAutomationsHub: (scheduleId?: string | null) => void;
+  selectAutomation: (scheduleId: string | null) => void;
+  openCreateAutomationModal: (options?: {
+    initialPrompt?: string;
+    editScheduleId?: string | null;
+  }) => void;
+  closeCreateAutomationModal: () => void;
+  handleScheduleUpdated: (
+    payload: ScheduleRecord_Serialize | { id: string; deleted: true },
+  ) => void;
+  handleScheduleRunUpdated: (payload: {
+    scheduleId: string;
+    run: ScheduleRunRecord_Serialize;
+  }) => void;
   loadScheduleRuns: (
     scheduleId: string,
     limit?: number | null,
@@ -1315,6 +1353,14 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     sessionsByProject: {},
     sessionsById: {},
     activeSessionId: null,
+    activeWorkspaceView: "chat",
+    selectedAutomationId: null,
+    automationsCreateModalOpen: false,
+    automationsCreateModalInitialPrompt: "",
+    automationsEditingId: null,
+    automationCapabilities: null,
+    automationCapabilitiesLoading: false,
+    seenAutomationRunAtById: {},
     sidebarOpen: true,
     settingsOpen: false,
     activeSettingsSection: "general",
@@ -1755,6 +1801,18 @@ export type ExtensionsSlice = Pick<
   | "pauseSchedule"
   | "resumeSchedule"
   | "runScheduleNow"
+  | "runSchedulePreview"
+  | "cancelScheduleRun"
+  | "promoteAutomationSession"
+  | "loadAutomationCapabilities"
+  | "draftAutomationFromPrompt"
+  | "setActiveWorkspaceView"
+  | "openAutomationsHub"
+  | "selectAutomation"
+  | "openCreateAutomationModal"
+  | "closeCreateAutomationModal"
+  | "handleScheduleUpdated"
+  | "handleScheduleRunUpdated"
   | "loadScheduleRuns"
   | "loadProjectHooks"
   | "approveHooksDir"

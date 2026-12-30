@@ -154,6 +154,8 @@ export function CommandPalette() {
   const openPersistent = useAppSelector((s) => s.openPersistent);
   const openSwarm = useAppSelector((s) => s.openSwarm);
   const openReflexes = useAppSelector((s) => s.openReflexes);
+  const openAutomationsHub = useAppSelector((s) => s.openAutomationsHub);
+  const openCreateAutomationModal = useAppSelector((s) => s.openCreateAutomationModal);
   const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
   const checkForUpdates = useAppSelector((s) => s.checkForUpdates);
   const selectProject = useAppSelector((s) => s.selectProject);
@@ -371,6 +373,29 @@ export function CommandPalette() {
         },
       },
       {
+        id: "action-open-automations",
+        group: "Actions",
+        label: "Open Automations",
+        subtitle: "View, test, and manage your scheduled background automations",
+        keywords: "automations schedules cron recurring hub background",
+        icon: Clock,
+        onSelect: () => {
+          openAutomationsHub();
+        },
+      },
+      {
+        id: "action-new-automation",
+        group: "Actions",
+        label: "New Automation",
+        subtitle: "Describe a recurring task in plain language or pick a template",
+        keywords: "new automation create schedule recurring cron template",
+        icon: Sparkles,
+        onSelect: () => {
+          openAutomationsHub();
+          openCreateAutomationModal();
+        },
+      },
+      {
         id: "action-open-reflexes",
         group: "Actions",
         label: "Reflexes",
@@ -505,9 +530,9 @@ export function CommandPalette() {
       {
         id: "settings-automations",
         group: "Settings",
-        label: "Automations & Reflexes",
-        subtitle: "Scheduled tasks, run history, and compiled 0-token Reflexes",
-        keywords: "settings automations schedules cron interval reflexes",
+        label: "Automations Preferences",
+        subtitle: "Background execution preferences and 0-token compiled Reflexes",
+        keywords: "settings automations preferences schedules cron interval reflexes tray",
         icon: Clock,
         onSelect: () => openSettings("automations"),
       },
@@ -639,6 +664,8 @@ export function CommandPalette() {
     historyHits,
     open,
     openArena,
+    openAutomationsHub,
+    openCreateAutomationModal,
     openEvolveModal,
     openPersistent,
     openReflexes,

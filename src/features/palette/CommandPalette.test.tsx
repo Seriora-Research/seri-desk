@@ -155,11 +155,11 @@ describe("CommandPalette (Ctrl+K)", () => {
       expect(screen.getByTestId("workspace-project-name")).toHaveTextContent("Seri Core");
     });
 
-    // Open Automations & Reflexes settings section via palette using single canonical Settings entry.
+    // Open Automations Preferences settings section via palette.
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     palette = await screen.findByTestId("command-palette");
     const input = within(palette).getByTestId("command-palette-input");
-    fireEvent.change(input, { target: { value: "Automations" } });
+    fireEvent.change(input, { target: { value: "Automations Preferences" } });
     expect(within(palette).getAllByRole("option")).toHaveLength(1);
     fireEvent.keyDown(input, { key: "Enter" });
 
@@ -348,12 +348,12 @@ describe("CommandPalette (Ctrl+K)", () => {
       expect(screen.getByTestId("workspace-project-name")).toBeInTheDocument();
     });
 
-    // Sidebar trims top action list to New Conversation, Arena, and Reflexes.
+    // Sidebar trims top action list to New Conversation, Arena, and Automations.
     expect(screen.getByTestId("new-session-btn")).toBeInTheDocument();
     expect(screen.getByTestId("sidebar-arena-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("sidebar-reflexes-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-automations-btn")).toBeInTheDocument();
     expect(screen.queryByTestId("new-agent-session-btn")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("sidebar-automations-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar-reflexes-btn")).not.toBeInTheDocument();
     expect(screen.queryByTestId("sidebar-plugins-btn")).not.toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
@@ -365,6 +365,8 @@ describe("CommandPalette (Ctrl+K)", () => {
       "action-open-arena",
       "action-open-persistent",
       "action-open-swarm",
+      "action-open-automations",
+      "action-new-automation",
       "action-open-reflexes",
       "action-open-evolve",
       "settings-general",
@@ -378,9 +380,6 @@ describe("CommandPalette (Ctrl+K)", () => {
     ]) {
       expect(within(palette).getAllByTestId(`command-palette-item-${id}`)).toHaveLength(1);
     }
-    expect(
-      within(palette).queryByTestId("command-palette-item-action-open-automations"),
-    ).not.toBeInTheDocument();
     expect(
       within(palette).queryByTestId("command-palette-item-action-open-plugins"),
     ).not.toBeInTheDocument();

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   AtSign,
   Check,
+  Clock,
   Columns2,
   Copy,
   Download,
@@ -42,6 +43,9 @@ export const ChatHeader = memo(function ChatHeader() {
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
+  const activeWorkspaceView = useAppSelector((s) => s.activeWorkspaceView);
+  const schedules = useAppSelector((s) => s.schedules);
+  const selectedAutomationId = useAppSelector((s) => s.selectedAutomationId);
   const sessions = useAppSelector((s) => s.sessionsByProject[s.activeProjectId]);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
@@ -97,6 +101,8 @@ export const ChatHeader = memo(function ChatHeader() {
   const closeSessionBrowser = useAppSelector((s) => s.closeSessionBrowser);
   const toggleBrowserSplit = useAppSelector((s) => s.toggleBrowserSplit);
   const compileSessionToReflex = useAppSelector((s) => s.compileSessionToReflex);
+  const openCreateAutomationModal = useAppSelector((s) => s.openCreateAutomationModal);
+  const setActiveWorkspaceView = useAppSelector((s) => s.setActiveWorkspaceView);
   const updateSessionAgentConfig = useAppSelector((s) => s.updateSessionAgentConfig);
   const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
 
@@ -577,120 +583,156 @@ export const ChatHeader = memo(function ChatHeader() {
 
       {/* Center breadcrumb + draggable window handle */}
       <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-4">
-        <span
-          data-testid={activeSession ? "workspace-project-name" : undefined}
-          className="shrink-0 truncate text-[12px] font-medium text-[var(--ds-text-muted)]"
-        >
-          {activeProject?.name ?? "General"}
-        </span>
-
-        {activeSession && (
+        {activeWorkspaceView === "automations" ? (
           <>
-            {integrationParent && (
+            <span
+              data-testid="header-automations-breadcrumb"
+              className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]"
+            >
+              <Clock className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
+              <span>Automations</span>
+            </span>
+            {selectedAutomationId &&
+              (() => {
+                const selected = schedules.find((s) => s.id === selectedAutomationId);
+                return selected ? (
+                  <>
+                    <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
+                    <span className="truncate text-[12px] text-[var(--ds-text-secondary)]">
+                      {selected.name}
+                    </span>
+                  </>
+                ) : null;
+              })()}
+            <button
+              type="button"
+              data-testid="header-back-to-chat-btn"
+              onClick={() => setActiveWorkspaceView("chat")}
+              className="ds-focus-ring ml-2 inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <ArrowLeft className="h-3 w-3" strokeWidth={1.7} />
+              <span>Back to Chat</span>
+            </button>
+            <div className="h-full min-w-6 flex-1" />
+          </>
+        ) : (
+          <>
+            <span
+              data-testid={activeSession ? "workspace-project-name" : undefined}
+              className="shrink-0 truncate text-[12px] font-medium text-[var(--ds-text-muted)]"
+            >
+              {activeProject?.name ?? "General"}
+            </span>
+
+            {activeSession && (
               <>
+                {integrationParent && (
+                  <>
+                    <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
+                    <button
+                      type="button"
+                      data-testid="breadcrumb-parent-session"
+                      title={`Back to ${integrationParent.title}`}
+                      onClick={() =>
+                        void selectSession(integrationParent.id, integrationParent.projectId)
+                      }
+                      className="ds-focus-ring max-w-[180px] truncate rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                    >
+                      {integrationParent.title}
+                    </button>
+                  </>
+                )}
                 <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
-                <button
-                  type="button"
-                  data-testid="breadcrumb-parent-session"
-                  title={`Back to ${integrationParent.title}`}
-                  onClick={() =>
-                    void selectSession(integrationParent.id, integrationParent.projectId)
-                  }
-                  className="ds-focus-ring max-w-[180px] truncate rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-                >
-                  {integrationParent.title}
-                </button>
-              </>
-            )}
-            <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
-            {editingTitle ? (
-              <input
-                ref={titleInputRef}
-                type="text"
-                value={titleDraft}
-                data-testid="session-title-input"
-                aria-label="Session title"
-                onChange={(event) => setTitleDraft(event.target.value)}
-                onBlur={() => void commitTitleEdit()}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void commitTitleEdit();
-                  } else if (event.key === "Escape") {
-                    setEditingTitle(false);
-                  }
-                }}
-                className="ds-input h-6 w-56 max-w-full px-2 text-[12px]"
-              />
-            ) : (
-              <button
-                type="button"
-                data-testid="active-session-title"
-                title="Click to rename conversation"
-                onClick={startTitleEdit}
-                className="ds-focus-ring flex min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-[12px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
-              >
-                {activeIntegrationMeta ? (
-                  <ConnectorIcon
-                    iconKey={activeIntegrationMeta.connectorId}
-                    variant="brand"
-                    className="h-3.5 w-3.5 shrink-0"
+                {editingTitle ? (
+                  <input
+                    ref={titleInputRef}
+                    type="text"
+                    value={titleDraft}
+                    data-testid="session-title-input"
+                    aria-label="Session title"
+                    onChange={(event) => setTitleDraft(event.target.value)}
+                    onBlur={() => void commitTitleEdit()}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void commitTitleEdit();
+                      } else if (event.key === "Escape") {
+                        setEditingTitle(false);
+                      }
+                    }}
+                    className="ds-input h-6 w-56 max-w-full px-2 text-[12px]"
                   />
                 ) : (
-                  activeSession.parentSessionId && (
-                    <GitFork
-                      className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-                      strokeWidth={1.5}
-                      aria-label="Forked session"
-                    />
-                  )
-                )}
-                {activeSession.agentName && (
-                  <span
-                    data-testid="active-session-handle"
-                    className="shrink-0 font-mono text-[11px] text-[var(--ds-accent)]"
+                  <button
+                    type="button"
+                    data-testid="active-session-title"
+                    title="Click to rename conversation"
+                    onClick={startTitleEdit}
+                    className="ds-focus-ring flex min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-[12px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
                   >
-                    @{activeSession.agentName}
+                    {activeIntegrationMeta ? (
+                      <ConnectorIcon
+                        iconKey={activeIntegrationMeta.connectorId}
+                        variant="brand"
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                    ) : (
+                      activeSession.parentSessionId && (
+                        <GitFork
+                          className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+                          strokeWidth={1.5}
+                          aria-label="Forked session"
+                        />
+                      )
+                    )}
+                    {activeSession.agentName && (
+                      <span
+                        data-testid="active-session-handle"
+                        className="shrink-0 font-mono text-[11px] text-[var(--ds-accent)]"
+                      >
+                        @{activeSession.agentName}
+                      </span>
+                    )}
+                    <span className="truncate">{activeSession.title}</span>
+                  </button>
+                )}
+                {activeIntegrationMeta && (
+                  <span
+                    data-testid="header-integration-badge"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
+                  >
+                    {activeIntegrationMeta.kind === "bridge" && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-green-mid)]"
+                      />
+                    )}
+                    <span>
+                      {activeIntegrationMeta.kind === "bridge"
+                        ? "Live"
+                        : activeIntegrationMeta.readOnly
+                          ? "MCP · RO"
+                          : "MCP"}
+                    </span>
                   </span>
                 )}
-                <span className="truncate">{activeSession.title}</span>
-              </button>
-            )}
-            {activeIntegrationMeta && (
-              <span
-                data-testid="header-integration-badge"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
-              >
-                {activeIntegrationMeta.kind === "bridge" && (
+                {(activeSession.runtimeKind === "acp" ||
+                  selectedModel?.providerId === "antigravity-acp") && (
                   <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-green-mid)]"
-                  />
+                    data-testid="session-acp-badge"
+                    title="Powered by Google Antigravity official ACP runtime"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
+                    ACP
+                  </span>
                 )}
-                <span>
-                  {activeIntegrationMeta.kind === "bridge"
-                    ? "Live"
-                    : activeIntegrationMeta.readOnly
-                      ? "MCP · RO"
-                      : "MCP"}
-                </span>
-              </span>
+              </>
             )}
-            {(activeSession.runtimeKind === "acp" ||
-              selectedModel?.providerId === "antigravity-acp") && (
-              <span
-                data-testid="session-acp-badge"
-                title="Powered by Google Antigravity official ACP runtime"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
-                ACP
-              </span>
-            )}
+
+            <div className="h-full min-w-6 flex-1" />
           </>
         )}
-
-        <div className="h-full min-w-6 flex-1" />
       </div>
 
       {/* Right cluster: session controls + native window buttons */}
@@ -1226,6 +1268,22 @@ export const ChatHeader = memo(function ChatHeader() {
                   >
                     <AtSign className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
                     <span>Session Role &amp; Handle</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="automate-session-btn"
+                    onClick={() => {
+                      setActionsMenuOpen(false);
+                      openCreateAutomationModal({
+                        initialPrompt: activeSession ? activeSession.title : "",
+                      });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                  >
+                    <Clock className="h-3.5 w-3.5 text-[var(--ds-accent)]" strokeWidth={1.5} />
+                    <span>Automate this task…</span>
                   </button>
 
                   <button

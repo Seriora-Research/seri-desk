@@ -293,7 +293,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     },
 
     async selectProject(projectId) {
-      set({ activeProjectId: projectId, error: null });
+      set({ activeProjectId: projectId, activeWorkspaceView: "chat", error: null });
       try {
         const [, , activeSkills] = await Promise.all([
           loadSessionsForProject(projectId),
@@ -412,6 +412,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     },
 
     async selectSession(sessionId, projectId) {
+      set({ activeWorkspaceView: "chat" });
       const targetProjectId = projectId ?? get().activeProjectId;
       await activateSession(targetProjectId, sessionId, "record");
     },
@@ -426,6 +427,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       if (!target) {
         return;
       }
+      set({ activeWorkspaceView: "chat" });
       await activateSession(target.projectId, target.sessionId, nextIndex);
     },
 
@@ -439,6 +441,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       if (!target) {
         return;
       }
+      set({ activeWorkspaceView: "chat" });
       await activateSession(target.projectId, target.sessionId, nextIndex);
     },
 
@@ -470,6 +473,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       set({
         activeProjectId: projectId,
         activeSessionId: null,
+        activeWorkspaceView: "chat",
         draftPermissionMode: null,
         checkpointsOpen: false,
         error: null,
