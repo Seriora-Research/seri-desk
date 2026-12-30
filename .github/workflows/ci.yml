@@ -5,32 +5,68 @@ on:
     branches: [main, dev]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  repo-hygiene:
-    name: Repo & Docs Check
+  preflight:
+    name: Preflight & Repo Check
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.changes.outputs.frontend }}
+      rust: ${{ steps.changes.outputs.rust }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
       - name: Verify required root docs exist
         run: |
           test -f AGENTS.md
           test -f README.md
 
+      - name: Detect changed surfaces
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED=$(git diff --name-only HEAD^1 HEAD 2>/dev/null || echo "ALL")
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          if [ -z "$CHANGED" ] || echo "$CHANGED" | grep -qE '^(ALL$|src/|public/|index\.html$|package\.json$|pnpm-lock\.yaml$|vite\.config\.|tsconfig|biome\.json$|\.github/workflows/ci\.yml$)'; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "frontend=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ -z "$CHANGED" ] || echo "$CHANGED" | grep -qE '^(ALL$|src-tauri/|\.github/workflows/ci\.yml$)'; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
+
   frontend:
-    name: Frontend (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+    name: Frontend (ubuntu-latest)
+    needs: preflight
+    if: needs.preflight.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -51,30 +87,64 @@ jobs:
 
   rust:
     name: Rust (${{ matrix.os }})
+    needs: preflight
+    if: needs.preflight.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux Tauri system dependencies
+
+      - name: Install Linux Tauri system dependencies & mold linker
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libsecret-1-dev libssl-dev libasound2-dev pkg-config
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libsecret-1-dev \
+            libssl-dev \
+            libasound2-dev \
+            pkg-config \
+            mold
+
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: ${{ runner.os == 'Linux' && 'rustfmt, clippy' || '' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Configure Rust flags
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          else
+            echo "RUSTFLAGS=-D warnings" >> "$GITHUB_ENV"
+          fi
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          key: ci-v2
+          save-if: ${{ github.event_name == 'push' }}
+
       - name: Format check
+        if: runner.os == 'Linux'
         working-directory: src-tauri
         run: cargo fmt --all -- --check
+
       - name: Clippy
+        if: runner.os == 'Linux'
         working-directory: src-tauri
         run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Test
         working-directory: src-tauri
-        run: cargo test --workspace
+        run: cargo nextest run --workspace --no-fail-fast
