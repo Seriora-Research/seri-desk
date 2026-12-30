@@ -26,8 +26,8 @@ pub enum WsFrameControl {
     StopUnauthorized(String),
 }
 
-/// Shared outbound-initiated WebSocket supervisor loop (used by Slack Socket Mode and future
-/// gateway connectors). Supports dynamic per-connection URL minting (e.g. `apps.connections.open`),
+/// Shared outbound-initiated WebSocket supervisor loop (used by Slack Socket Mode and Discord
+/// Gateway). Supports dynamic per-connection URL minting (e.g. `apps.connections.open`),
 /// immediate frame replies via `out_tx`, ping heartbeats, OS sleep/wake jump detection, and
 /// bounded exponential backoff.
 pub async fn run_websocket_loop<U, UFut, H, HFut, S>(
@@ -270,5 +270,44 @@ mod tests {
         assert!(saw_hello_after_rotate);
         assert!(connections.load(Ordering::SeqCst) >= 2);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn wss_connect_initiates_tls_handshake_instead_of_missing_tls_error() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let peer = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut header = [0u8; 3];
+            let read_res =
+                tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut header)).await;
+            (read_res.is_ok() && read_res.unwrap().is_ok(), header)
+        });
+
+        let err = tokio_tungstenite::connect_async(format!("wss://{addr}"))
+            .await
+            .expect_err("mock TCP peer closes after reading ClientHello");
+        let err_msg = err.to_string();
+        assert!(
+            !err_msg.contains("TLS support not compiled in"),
+            "tokio-tungstenite must be built with rustls TLS support, got: {err_msg}"
+        );
+
+        let (read_ok, header) = peer.await.unwrap();
+        assert!(
+            read_ok,
+            "expected wss:// client to transmit TLS ClientHello"
+        );
+        assert_eq!(
+            header[0], 0x16,
+            "first byte must be TLS Handshake record (0x16), got {header:?}"
+        );
+        assert_eq!(
+            header[1], 0x03,
+            "second byte must be TLS major version 0x03, got {header:?}"
+        );
     }
 }
