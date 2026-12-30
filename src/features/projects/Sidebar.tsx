@@ -323,12 +323,12 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
                   ? "bg-[var(--ds-bg-selected)] font-semibold text-[var(--ds-text-primary)]"
                   : "bg-[var(--ds-bg-selected)] font-medium text-[var(--ds-text-primary)]"
                 : session.markedUnread
-                  ? "font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
+                  ? "font-medium text-[var(--ds-text-primary)] group-focus-within:bg-[var(--ds-bg-hover)] group-hover:bg-[var(--ds-bg-hover)]"
                   : isBranchActive
-                    ? "font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
+                    ? "font-medium text-[var(--ds-text-primary)] group-focus-within:bg-[var(--ds-bg-hover)] group-hover:bg-[var(--ds-bg-hover)]"
                     : isPinnedSplit
-                      ? "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]"
-                      : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                      ? "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)] group-focus-within:bg-[var(--ds-bg-hover)] group-hover:bg-[var(--ds-bg-hover)]"
+                      : "text-[var(--ds-text-secondary)] group-focus-within:bg-[var(--ds-bg-hover)] group-focus-within:text-[var(--ds-text-primary)] group-hover:bg-[var(--ds-bg-hover)] group-hover:text-[var(--ds-text-primary)]"
             }`}
           >
             <span className="flex min-w-0 items-center gap-1.5 truncate">
@@ -534,7 +534,10 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
             </span>
           </button>
           <div
-            className={`absolute top-0.5 right-1 bottom-0.5 flex items-center gap-0.5 rounded-r-[6px] bg-[var(--ds-bg-hover)] pl-1.5 transition-opacity duration-150 ${
+            data-testid={`session-actions-${session.id}`}
+            className={`absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-[6px] pr-1 pl-2 transition-opacity duration-150 ${
+              selected || isMenuOpen ? "bg-[var(--ds-bg-selected)]" : "bg-[var(--ds-bg-hover)]"
+            } ${
               isMenuOpen
                 ? "pointer-events-auto opacity-100"
                 : "pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"
@@ -1005,7 +1008,7 @@ const SidebarProjectSection = memo(function SidebarProjectSection({
           className={`flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-[12px] transition-colors ${
             isActiveProject
               ? "font-medium text-[var(--ds-text-primary)]"
-              : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+              : "text-[var(--ds-text-secondary)] group-focus-within:text-[var(--ds-text-primary)] group-hover:text-[var(--ds-text-primary)]"
           }`}
         >
           {expanded ? (
