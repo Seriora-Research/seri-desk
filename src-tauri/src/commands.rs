@@ -37,9 +37,14 @@ use url::Url;
 
 use crate::acp::{AcpLoginOutcome, AcpRuntimeManager, AcpRuntimeStatus};
 use crate::automation::{
-    approve_hooks_dir_impl, create_schedule_impl, delete_schedule_impl, list_project_hooks_impl,
-    list_schedule_runs_impl, list_schedules_impl, pause_schedule_impl, resume_schedule_impl,
-    revoke_hooks_dir_impl, run_schedule_now_impl, update_schedule_impl,
+    approve_hooks_dir_impl, cancel_schedule_run_impl, create_schedule_impl, delete_schedule_impl,
+    list_project_hooks_impl, list_schedule_runs_impl, list_schedules_impl, pause_schedule_impl,
+    promote_automation_session_impl, resume_schedule_impl, revoke_hooks_dir_impl,
+    run_schedule_now_impl, run_schedule_preview_impl, update_schedule_impl,
+};
+use crate::automation_catalog::{
+    draft_automation_from_prompt_async, list_automation_capabilities_impl,
+    AutomationCapabilitiesCatalog, AutomationDraft, AutomationPreviewResult,
 };
 use crate::chat::{
     apply_session_worktree_impl, attach_session_image_impl, cancel_turn_impl,
@@ -68,9 +73,10 @@ use crate::credentials::{
 };
 use crate::desktop::{
     check_for_updates_impl, finish_startup_impl, get_desktop_preferences_impl,
-    install_available_update_impl, normalize_desktop_preferences, notify_if_unfocused,
-    relaunch_app_impl, sync_quick_launcher_shortcut, sync_system_tray,
-    update_desktop_preferences_impl, DesktopPreferences, UpdateCheckResult, UpdateInstallResult,
+    install_available_update_impl, normalize_desktop_preferences, notify_automation_event,
+    notify_if_unfocused, relaunch_app_impl, sync_autostart, sync_quick_launcher_shortcut,
+    sync_system_tray, update_desktop_preferences_impl, DesktopPreferences, UpdateCheckResult,
+    UpdateInstallResult,
 };
 use crate::diagnostics::{
     clear_trajectories_impl, export_trajectories_jsonl_impl, get_trajectory_config_impl,
@@ -570,6 +576,130 @@ pub async fn update_session_title(
 ) -> Result<SessionSummary, String> {
     run_blocking(&state, move |state| {
         update_session_title_impl(&state, &session_id, title)
+    })
+    .await
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSessionRouteInput {
+    pub session_id: String,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub credential_kind: Option<seri_providers::CredentialKind>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<seri_providers::ReasoningEffort>,
+    #[serde(default)]
+    pub inherit_from_parent: bool,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_session_route(
+    state: State<'_, AppState>,
+    input: UpdateSessionRouteInput,
+) -> Result<seri_storage::models::UpdateSessionRouteResult, String> {
+    run_blocking(&state, move |state| {
+        let credential_kind = input
+            .credential_kind
+            .map(crate::chat::credential_kind_to_str);
+        let reasoning_effort = input
+            .reasoning_effort
+            .map(crate::chat::routing::reasoning_effort_to_str);
+        state
+            .db
+            .set_session_route_and_cascade(
+                &input.session_id,
+                input.provider_id.as_deref(),
+                input.model_id.as_deref(),
+                credential_kind,
+                input.credential_id.as_deref(),
+                reasoning_effort,
+                input.inherit_from_parent,
+            )
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_session_metadata(
+    state: State<'_, AppState>,
+    session_id: String,
+    input: seri_storage::models::UpdateSessionMetadataInput,
+) -> Result<SessionSummary, String> {
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .update_session_metadata(&session_id, input)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_session_read(
+    state: State<'_, AppState>,
+    session_id: String,
+    include_children: bool,
+) -> Result<seri_storage::models::MarkReadOutcome, String> {
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .mark_session_read(&session_id, include_children)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_project_read(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<seri_storage::models::MarkReadOutcome, String> {
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .mark_project_read(&project_id)
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_all_sessions_read(
+    state: State<'_, AppState>,
+) -> Result<seri_storage::models::MarkReadOutcome, String> {
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .mark_all_sessions_read()
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reorder_sessions(
+    state: State<'_, AppState>,
+    project_id: String,
+    ordered_session_ids: Vec<String>,
+) -> Result<Vec<SessionSummary>, String> {
+    run_blocking(&state, move |state| {
+        state
+            .db
+            .reorder_sessions(&project_id, &ordered_session_ids)
+            .map_err(|err| err.to_string())
     })
     .await
 }
@@ -1516,10 +1646,7 @@ pub async fn approve_review_proposal(
     edited_content: Option<String>,
     expected_base_sha256: Option<String>,
 ) -> Result<(), String> {
-    run_blocking(&state, move |state| {
-        approve_review_proposal_impl(&state, &id, edited_content, expected_base_sha256)
-    })
-    .await
+    approve_review_proposal_impl(&state, &id, edited_content, expected_base_sha256).await
 }
 
 #[tauri::command]
@@ -1899,8 +2026,62 @@ pub async fn run_schedule_now(
                 .unwrap_or("Scheduled run did not complete."),
         ),
     };
-    notify_if_unfocused(&app, &state, title, body);
+    let failed = !matches!(
+        run.status,
+        ScheduleRunStatus::Ok | ScheduleRunStatus::Skipped
+    );
+    notify_automation_event(&app, &state, title, body, failed);
     Ok(run)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_schedule_run(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    run_blocking(&state, move |state| cancel_schedule_run_impl(&state, &id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn promote_automation_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionSummary, String> {
+    run_blocking(&state, move |state| {
+        promote_automation_session_impl(&state, &session_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_automation_capabilities(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<AutomationCapabilitiesCatalog, String> {
+    run_blocking(&state, move |state| {
+        list_automation_capabilities_impl(&state, project_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn draft_automation_from_prompt(
+    state: State<'_, AppState>,
+    natural_language: String,
+    active_project_id: Option<String>,
+) -> Result<AutomationDraft, String> {
+    draft_automation_from_prompt_async(&state, &natural_language, active_project_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_schedule_preview(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AutomationPreviewResult, String> {
+    run_schedule_preview_impl(&state, &id).await
 }
 
 #[tauri::command]
@@ -2037,6 +2218,7 @@ pub fn update_desktop_preferences(
     sync_quick_launcher_shortcut(&app, normalized.quick_launcher_shortcut.as_deref())?;
     let saved = update_desktop_preferences_impl(&state, normalized)?;
     sync_system_tray(&app, saved.tray_enabled);
+    sync_autostart(&app, saved.autostart_enabled);
     Ok(saved)
 }
 
@@ -3235,6 +3417,83 @@ pub async fn confirm_connector_pairing(
         &sender_id,
         project_id.as_deref(),
     )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn attach_integration_thread(
+    state: State<'_, AppState>,
+    input: crate::connectors::AttachIntegrationThreadInput,
+) -> Result<seri_storage::models::SessionSummary, String> {
+    crate::connectors::attach_integration_thread_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_integration_thread(
+    state: State<'_, AppState>,
+    input: crate::connectors::UpdateIntegrationThreadCmdInput,
+) -> Result<seri_storage::models::SessionSummary, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::update_integration_thread_impl(&state, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mark_integration_thread_read(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<seri_storage::models::SessionSummary, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::mark_integration_thread_read_impl(&state, &session_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_tree_blueprints(
+    state: State<'_, AppState>,
+) -> Result<Vec<seri_storage::models::TreeBlueprint>, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::list_tree_blueprints_impl(&state)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_tree_blueprint_from_session(
+    state: State<'_, AppState>,
+    input: crate::connectors::SaveTreeBlueprintInput,
+) -> Result<seri_storage::models::TreeBlueprint, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::save_tree_blueprint_from_session_impl(&state, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn instantiate_tree_blueprint(
+    state: State<'_, AppState>,
+    input: crate::connectors::InstantiateTreeBlueprintInput,
+) -> Result<seri_storage::models::InstantiateTreeBlueprintResult, String> {
+    crate::connectors::instantiate_tree_blueprint_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_tree_blueprint(
+    state: State<'_, AppState>,
+    blueprint_id: String,
+) -> Result<bool, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::delete_tree_blueprint_impl(&state, &blueprint_id)
+    })
     .await
 }
 

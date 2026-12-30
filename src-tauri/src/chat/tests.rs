@@ -904,6 +904,7 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
         &mcp_client,
         &state.db,
         &[http_spec, unapproved_stdio_spec],
+        None,
         &cancel,
     )
     .await;
@@ -1026,6 +1027,7 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
         },
         connector_tools: seri_connectors::ProjectConnectorTools::default(),
         mcp_allowed_by_policy: true,
+        allow_automation_tools: true,
         subagent_registry: Arc::clone(&subagent_registry),
         subagent_role_routes: RoleRouteTable::new(),
         subagent_route_resolver: Arc::clone(&subagent_route_resolver),
@@ -1077,6 +1079,7 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
         mcp_tools: discovered,
         connector_tools: seri_connectors::ProjectConnectorTools::default(),
         mcp_allowed_by_policy: true,
+        allow_automation_tools: true,
         subagent_registry,
         subagent_role_routes: RoleRouteTable::new(),
         subagent_route_resolver,
@@ -3475,4 +3478,1077 @@ async fn send_session_mail_round_trips_prompt_and_reply_into_sender_without_wake
     }));
 
     server_task.abort();
+}
+
+#[tokio::test]
+async fn integration_sub_thread_parent_awareness_and_mailbox_isolation() {
+    let (_tmp, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Integration Threads Test".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Release v0.7".to_string()),
+        })
+        .unwrap();
+    let sibling = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("On-Call Ops".to_string()),
+        })
+        .unwrap();
+
+    let child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "telegram".to_string(),
+            account_id: None,
+            scope_label: Some("Lionel (DM)".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(child.parent_session_id.as_deref(), Some(parent.id.as_str()));
+    assert_eq!(
+        child.integration_thread.as_ref().unwrap().kind,
+        seri_storage::models::IntegrationThreadKind::Bridge
+    );
+
+    // Populate a realistic Telegram inbound exchange in the child session.
+    let inbound_json = serde_json::to_value(&ChatMessage {
+        role: MessageRole::User,
+        parts: vec![ContentPart::Text {
+            text: "<external_message connector=\"telegram\" sender=\"Lionel\">PR #188 green on Windows?</external_message>".to_string(),
+        }],
+    })
+    .unwrap();
+    let reply_json = serde_json::to_value(&ChatMessage {
+        role: MessageRole::Assistant,
+        parts: vec![ContentPart::Text {
+            text: "Yes, all 3 CI checks passed on Windows and macOS.".to_string(),
+        }],
+    })
+    .unwrap();
+    state
+        .db
+        .append_session_message(&child.id, "user", &inbound_json, "PR #188 green?", 100)
+        .unwrap();
+    state
+        .db
+        .append_session_message(&child.id, "assistant", &reply_json, "CI passed", 101)
+        .unwrap();
+
+    // Parent inspects child thread via read_session_summary and receives verbatim untrusted excerpt.
+    let parent_ctx = seri_core::ToolCallContext {
+        project_id: project.id.clone(),
+        session_id: parent.id.clone(),
+        workspace_roots: Vec::new(),
+        tool_call_id: "call-read-child".to_string(),
+    };
+    let summary_outcome = coordinator::execute_read_session_summary(
+        &state,
+        &parent_ctx,
+        &json!({ "target": child.id }),
+    );
+    let summary_json: serde_json::Value = match summary_outcome {
+        seri_core::ToolExecutionOutcome::Ok { output, .. } => {
+            serde_json::from_str(&output).unwrap()
+        }
+        other => panic!("expected Ok from read_session_summary, got {other:?}"),
+    };
+    let excerpt = summary_json["recentMessagesExcerpt"].as_str().unwrap();
+    assert!(excerpt.contains("<child_thread_excerpt"));
+    assert!(excerpt.contains("PR #188 green on Windows?"));
+    assert!(excerpt.contains("all 3 CI checks passed"));
+
+    // Child integration sub-thread CANNOT send mailbox messages to unrelated sibling sessions.
+    let child_ctx = seri_core::ToolCallContext {
+        project_id: project.id.clone(),
+        session_id: child.id.clone(),
+        workspace_roots: Vec::new(),
+        tool_call_id: "call-child-sibling".to_string(),
+    };
+    let blocked = coordinator::execute_send_session_message(
+        &state,
+        &child_ctx,
+        &json!({ "target": sibling.id, "body": "Lateral movement attempt" }),
+        0,
+        None,
+    );
+    assert!(
+        matches!(blocked, seri_core::ToolExecutionOutcome::Error { ref message } if message.contains("parent conversation")),
+        "expected child-to-sibling mailbox message to be blocked, got {blocked:?}"
+    );
+
+    // Bridge child messaging its own parent is allowed ONLY with auto-wake disabled.
+    let to_parent = coordinator::execute_send_session_message(
+        &state,
+        &child_ctx,
+        &json!({ "target": parent.id, "body": "Status note for parent", "wake": true }),
+        0,
+        None,
+    );
+    match to_parent {
+        seri_core::ToolExecutionOutcome::Ok { output, .. } => {
+            let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(parsed["woken"], false);
+        }
+        other => panic!("expected Ok for child-to-parent mail, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn custom_mcp_sub_thread_attaches_validates_and_scopes_cleanly() {
+    let (_tmp, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Custom MCP Workspace".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Billing Investigation".to_string()),
+        })
+        .unwrap();
+
+    // Attaching an unconfigured custom MCP server is rejected.
+    let unknown = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "mcp:missing-db".to_string(),
+            account_id: None,
+            scope_label: None,
+            scoped_tools_only: Some(true),
+            read_only: true,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await;
+    assert!(unknown.is_err());
+
+    // Register a custom user MCP server and verify attach succeeds.
+    crate::extensions::save_user_mcp_server_impl(
+        &state,
+        crate::extensions::SaveUserMcpServerInput {
+            name: "postgres-prod".to_string(),
+            transport_kind: "http".to_string(),
+            url: Some("https://mcp.example.internal/postgres".to_string()),
+            command: None,
+            args: Vec::new(),
+            headers: Vec::new(),
+            env: Vec::new(),
+            source_label: Some("user".to_string()),
+        },
+    )
+    .unwrap();
+
+    let mcp_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "mcp:postgres-prod".to_string(),
+            account_id: None,
+            scope_label: Some("Prod Replica".to_string()),
+            scoped_tools_only: Some(true),
+            read_only: true,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        mcp_child.parent_session_id.as_deref(),
+        Some(parent.id.as_str())
+    );
+    assert_eq!(mcp_child.title, "Prod Replica");
+    let meta = mcp_child.integration_thread.as_ref().unwrap();
+    assert_eq!(meta.connector_id, "mcp:postgres-prod");
+    assert_eq!(meta.account_id, None);
+    assert_eq!(
+        meta.kind,
+        seri_storage::models::IntegrationThreadKind::McpThread
+    );
+    assert!(meta.scoped_tools_only);
+    assert!(meta.read_only);
+
+    // Check read-only & server scoping in discover_turn_mcp_tools against cached approved tools.
+    let spec_pg = seri_extensions::McpServerSpec {
+        name: "postgres-prod".to_string(),
+        source: "user".to_string(),
+        transport: seri_extensions::McpTransportConfig::Http {
+            url: "https://mcp.example.internal/postgres".to_string(),
+            headers: std::collections::BTreeMap::new(),
+            oauth: None,
+        },
+    };
+    let spec_stripe = seri_extensions::McpServerSpec {
+        name: "stripe".to_string(),
+        source: "user".to_string(),
+        transport: seri_extensions::McpTransportConfig::Http {
+            url: "https://mcp.example.internal/stripe".to_string(),
+            headers: std::collections::BTreeMap::new(),
+            oauth: None,
+        },
+    };
+    let pg_tools = vec![
+        seri_extensions::McpToolDescriptor::new(
+            "postgres-prod",
+            "query_tables",
+            "Read tables",
+            json!({ "type": "object" }),
+        ),
+        seri_extensions::McpToolDescriptor::new(
+            "postgres-prod",
+            "drop_table",
+            "Drop table",
+            json!({ "type": "object" }),
+        ),
+    ];
+    let stripe_tools = vec![seri_extensions::McpToolDescriptor::new(
+        "stripe",
+        "list_invoices",
+        "List invoices",
+        json!({ "type": "object" }),
+    )];
+    seri_extensions::approve_mcp_server(&state.db, &spec_pg).unwrap();
+    seri_extensions::cache_server_catalog(&state.db, &spec_pg, &pg_tools).unwrap();
+    seri_extensions::approve_mcp_server(&state.db, &spec_stripe).unwrap();
+    seri_extensions::cache_server_catalog(&state.db, &spec_stripe, &stripe_tools).unwrap();
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let scoped_ro = router::discover_turn_mcp_tools(
+        &state.mcp,
+        &state.db,
+        &[spec_pg.clone(), spec_stripe.clone()],
+        Some(&router::McpToolScopeFilter {
+            server_name: Some("postgres-prod".to_string()),
+            read_only_only: true,
+        }),
+        &cancel,
+    )
+    .await;
+    assert_eq!(scoped_ro.definitions.len(), 1);
+    assert!(scoped_ro.definitions[0].name.contains("query_tables"));
+
+    let unscoped = router::discover_turn_mcp_tools(
+        &state.mcp,
+        &state.db,
+        &[spec_pg, spec_stripe],
+        None,
+        &cancel,
+    )
+    .await;
+    assert_eq!(unscoped.definitions.len(), 3);
+}
+
+#[tokio::test]
+async fn integration_threads_inherit_parent_subscription_and_bridged_turns_preserve_credential_id_fail_closed(
+) {
+    use seri_providers::{OAuthGrant, CODEX_PROVIDER_ID, GROK_PROVIDER_ID};
+    use seri_storage::models::{CreateCredentialAccountInput, CredentialAccountKind};
+    use seri_storage::secrets::SecretKey;
+
+    let (_tmp, state) = test_state();
+
+    // Seed a metered OpenAI API key that must NEVER be silently fallen back to when a subscription fails.
+    state
+        .secrets
+        .set(
+            &SecretKey::provider_api_key("openai").unwrap(),
+            "sk-metered-never-fallback-1234567890",
+        )
+        .unwrap();
+
+    // Seed two distinct consumer subscriptions: ChatGPT Work (sub_work) and ChatGPT Personal (sub_personal).
+    let sub_work = state
+        .db
+        .create_credential_account(CreateCredentialAccountInput {
+            id: Some("sub-work".to_string()),
+            kind: CredentialAccountKind::OauthSub,
+            provider_id: CODEX_PROVIDER_ID.to_string(),
+            label: "Work".to_string(),
+            secret_id: "sub-work-slot".to_string(),
+            masked_hint: Some("work@example.com".to_string()),
+            is_default: true,
+        })
+        .unwrap();
+    let sub_personal = state
+        .db
+        .create_credential_account(CreateCredentialAccountInput {
+            id: Some("sub-personal".to_string()),
+            kind: CredentialAccountKind::OauthSub,
+            provider_id: CODEX_PROVIDER_ID.to_string(),
+            label: "Personal".to_string(),
+            secret_id: "sub-personal-slot".to_string(),
+            masked_hint: Some("personal@example.com".to_string()),
+            is_default: false,
+        })
+        .unwrap();
+
+    let far_future = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 86_400_000;
+
+    state
+        .oauth
+        .save_grant_for_slot(
+            &sub_work.secret_id,
+            &OAuthGrant {
+                access_token: "tok-work".to_string(),
+                refresh_token: Some("ref-work".to_string()),
+                expires_at_ms: Some(far_future),
+                account_id: Some("acct_work".to_string()),
+                plan_type: Some("team".to_string()),
+                scope: None,
+                obtained_at_ms: 1_700_000_000_000,
+            },
+        )
+        .unwrap();
+    state
+        .oauth
+        .save_grant_for_slot(
+            &sub_personal.secret_id,
+            &OAuthGrant {
+                access_token: "tok-personal".to_string(),
+                refresh_token: Some("ref-personal".to_string()),
+                expires_at_ms: Some(far_future),
+                account_id: Some("acct_personal".to_string()),
+                plan_type: Some("plus".to_string()),
+                scope: None,
+                obtained_at_ms: 1_700_000_000_000,
+            },
+        )
+        .unwrap();
+
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Bridge Sub Pinning".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Launch Ops".to_string()),
+        })
+        .unwrap();
+    state
+        .db
+        .update_session_route_with_credential(
+            &parent.id,
+            CODEX_PROVIDER_ID,
+            "gpt-5.4",
+            "subscription",
+            Some(&sub_work.id),
+            Some("high"),
+        )
+        .unwrap();
+
+    // 1. Default attach inherits parent's exact subscription account (sub-work).
+    let inherited_slack = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "slack".to_string(),
+            account_id: None,
+            scope_label: Some("#dev-alerts".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        inherited_slack.model_provider.as_deref(),
+        Some(CODEX_PROVIDER_ID)
+    );
+    assert_eq!(inherited_slack.model_id.as_deref(), Some("gpt-5.4"));
+    assert_eq!(
+        inherited_slack.credential_kind.as_deref(),
+        Some("subscription")
+    );
+    assert_eq!(
+        inherited_slack.credential_id.as_deref(),
+        Some(sub_work.id.as_str())
+    );
+
+    // 2. Explicit attach pins a different subscription account (sub-personal) on the child.
+    let pinned_telegram = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "telegram".to_string(),
+            account_id: None,
+            scope_label: Some("Personal DM".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: Some(CODEX_PROVIDER_ID.to_string()),
+            model_id: Some("gpt-5.4".to_string()),
+            credential_kind: Some(CredentialKind::Subscription),
+            credential_id: Some(sub_personal.id.clone()),
+            reasoning_effort: Some(ReasoningEffort::Medium),
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pinned_telegram.credential_id.as_deref(),
+        Some(sub_personal.id.as_str())
+    );
+
+    // 3. Inbound bridge turn on pinned_telegram resolves its exact sub-personal credential_id,
+    //    NOT parent's sub-work and NOT default account.
+    let telegram_route =
+        crate::connectors::resolve_bridged_turn_route(&state, &pinned_telegram.id, &project.id)
+            .unwrap();
+    assert_eq!(telegram_route.provider_id, CODEX_PROVIDER_ID);
+    assert_eq!(telegram_route.credential_kind, CredentialKind::Subscription);
+    assert_eq!(
+        telegram_route.credential_id.as_deref(),
+        Some(sub_personal.id.as_str())
+    );
+
+    // 4. Inbound bridge turn on inherited_slack resolves parent's sub-work credential_id.
+    let slack_route =
+        crate::connectors::resolve_bridged_turn_route(&state, &inherited_slack.id, &project.id)
+            .unwrap();
+    assert_eq!(
+        slack_route.credential_id.as_deref(),
+        Some(sub_work.id.as_str())
+    );
+
+    // 5. Expire sub-personal (no refresh token) -> bridged turn on pinned_telegram MUST fail closed,
+    //    NEVER falling back to sub-work or metered OpenAI API key!
+    state
+        .oauth
+        .save_grant_for_slot(
+            &sub_personal.secret_id,
+            &OAuthGrant {
+                access_token: "tok-expired".to_string(),
+                refresh_token: None,
+                expires_at_ms: Some(1_000),
+                account_id: Some("acct_personal".to_string()),
+                plan_type: Some("plus".to_string()),
+                scope: None,
+                obtained_at_ms: 500,
+            },
+        )
+        .unwrap();
+    let expired_err = match crate::connectors::resolve_bridged_turn_route(
+        &state,
+        &pinned_telegram.id,
+        &project.id,
+    ) {
+        Ok(route) => panic!(
+            "expected fail-closed error on expired pinned subscription, got {}/{} ({:?})",
+            route.provider_id, route.model_id, route.credential_id
+        ),
+        Err(err) => err,
+    };
+    assert!(
+        expired_err.contains("never silently fall back"),
+        "unexpected error: {expired_err}"
+    );
+
+    // 6. Disconnected parent Grok subscription also fails closed for an unrouted bridge child.
+    let unrouted_parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Grok Parent".to_string()),
+        })
+        .unwrap();
+    let unrouted_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: unrouted_parent.id.clone(),
+            connector_id: "whatsapp".to_string(),
+            account_id: None,
+            scope_label: Some("WA DM".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    // Pin parent AFTER child creation to a disconnected Grok subscription; child has no own route.
+    state
+        .db
+        .update_session_route_with_credential(
+            &unrouted_parent.id,
+            GROK_PROVIDER_ID,
+            "grok-4.7",
+            "subscription",
+            None,
+            None,
+        )
+        .unwrap();
+    let parent_fail_closed =
+        crate::connectors::resolve_bridged_turn_route(&state, &unrouted_child.id, &project.id);
+    assert!(
+        parent_fail_closed.is_err(),
+        "expected fail-closed error when parent subscription is disconnected"
+    );
+
+    // 7. Project default_route is respected for unrouted sessions and fails closed when disconnected.
+    let project_def = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Project Default Route".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+    state
+        .db
+        .update_project(
+            &project_def.id,
+            seri_storage::models::UpdateProjectInput {
+                default_route: Some(Some(seri_storage::models::ProjectDefaultRoute {
+                    provider_id: GROK_PROVIDER_ID.to_string(),
+                    model_id: "grok-4.7".to_string(),
+                    credential_kind: "subscription".to_string(),
+                    credential_id: None,
+                    reasoning_effort: None,
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let orphan_session = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project_def.id.clone(),
+            title: Some("Inherited Default".to_string()),
+        })
+        .unwrap();
+    assert_eq!(
+        orphan_session.model_provider.as_deref(),
+        Some(GROK_PROVIDER_ID)
+    );
+    let proj_fail_closed =
+        crate::connectors::resolve_bridged_turn_route(&state, &orphan_session.id, &project_def.id);
+    assert!(
+        proj_fail_closed.is_err(),
+        "expected fail-closed error when project default subscription is disconnected"
+    );
+}
+
+#[tokio::test]
+async fn bridge_attach_creates_real_session_link_and_preserves_other_project_parents() {
+    let (_tmp, state) = test_state();
+    let proj_a = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Project Alpha".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+    let proj_b = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Project Beta".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+    let parent_a = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: proj_a.id.clone(),
+            title: Some("Alpha Lead".to_string()),
+        })
+        .unwrap();
+    let parent_b = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: proj_b.id.clone(),
+            title: Some("Beta Lead".to_string()),
+        })
+        .unwrap();
+
+    let account = state
+        .db
+        .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+            id: None,
+            connector_id: "telegram".to_string(),
+            label: "My Telegram".to_string(),
+            auth_kind: "bot_token".to_string(),
+            secret_id: "connector:telegram:test".to_string(),
+            masked_hint: Some("****1234".to_string()),
+            external_identity_json: "{}".to_string(),
+            config_json: "{}".to_string(),
+            enabled: true,
+            status: "connected".to_string(),
+        })
+        .unwrap();
+
+    let initial_policy = seri_connectors::BridgeRoutingPolicy {
+        allowed_sender_ids: vec!["owner-1".to_string()],
+        owner_dm_chat_id: Some("dm-chat-42".to_string()),
+        allowed_channel_ids: vec!["chan-99".to_string()],
+        implicit_private_owner: false,
+        remote_approvals_enabled: true,
+        parent_session_id: None,
+        parent_sessions_by_project: std::collections::BTreeMap::new(),
+    };
+    state
+        .db
+        .upsert_connector_binding(seri_storage::models::UpsertConnectorBindingInput {
+            id: None,
+            account_id: account.id.clone(),
+            project_id: proj_a.id.clone(),
+            kind: seri_storage::models::ConnectorBindingKind::Channel,
+            enabled: true,
+            external_scope_json: "{}".to_string(),
+            routing_policy_json: serde_json::to_string(&initial_policy).unwrap(),
+        })
+        .unwrap();
+
+    // 1. Attach Telegram bridge child in Project A -> auto-binds owner_dm_chat_id immediately.
+    let child_a = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent_a.id.clone(),
+            connector_id: "telegram".to_string(),
+            account_id: Some(account.id.clone()),
+            scope_label: Some("Lionel DM".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        child_a
+            .integration_thread
+            .as_ref()
+            .and_then(|m| m.linked_external_chat_id.as_deref()),
+        Some("dm-chat-42")
+    );
+    let link_a = state
+        .db
+        .get_connector_session_link(&account.id, "dm-chat-42", "")
+        .unwrap()
+        .expect("expected immediate connector_session_links row");
+    assert_eq!(link_a.session_id, child_a.id);
+
+    // 2. Attach Telegram bridge child in Project B targeting explicit channel "chan-99"
+    //    -> preserves Project A's parent mapping and binding.project_id without hijack!
+    let child_b = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent_b.id.clone(),
+            connector_id: "telegram".to_string(),
+            account_id: Some(account.id.clone()),
+            scope_label: Some("#ops".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: Some("chan-99".to_string()),
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        child_b
+            .integration_thread
+            .as_ref()
+            .and_then(|m| m.linked_external_chat_id.as_deref()),
+        Some("chan-99")
+    );
+
+    let binding_after = state
+        .db
+        .list_connector_bindings_for_account(&account.id)
+        .unwrap()
+        .into_iter()
+        .find(|b| b.kind == seri_storage::models::ConnectorBindingKind::Channel)
+        .unwrap();
+    assert_eq!(binding_after.project_id, proj_a.id);
+    let policy_after =
+        seri_connectors::BridgeRoutingPolicy::from_json(&binding_after.routing_policy_json);
+    assert_eq!(
+        policy_after.parent_session_for_project(&proj_a.id),
+        Some(parent_a.id.as_str())
+    );
+    assert_eq!(
+        policy_after.parent_session_for_project(&proj_b.id),
+        Some(parent_b.id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn mcp_child_watch_syncs_real_schedule_and_parent_delegates_by_scope_label() {
+    let (_tmp, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Watch Delegation Test".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Release Room".to_string()),
+        })
+        .unwrap();
+
+    // 1. Attach Linear MCP sub-chat with watch_interval_mins = 30 -> real ScheduleRecord created.
+    let child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "linear".to_string(),
+            account_id: None,
+            scope_label: Some("Sprint 18".to_string()),
+            scoped_tools_only: Some(true),
+            read_only: true,
+            watch_interval_mins: Some(30),
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let sched = state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .expect("expected real watch schedule row in SQLite");
+    assert_eq!(sched.target_session_id.as_deref(), Some(child.id.as_str()));
+    assert_eq!(sched.cadence_value, "1800");
+    assert!(sched.enabled);
+
+    // 2. Updating watch interval to 60m updates the existing schedule in place.
+    let updated = crate::connectors::update_integration_thread_impl(
+        &state,
+        crate::connectors::UpdateIntegrationThreadCmdInput {
+            session_id: child.id.clone(),
+            scope_label: None,
+            scoped_tools_only: None,
+            read_only: None,
+            watch_interval_mins: Some(Some(60)),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        updated.integration_thread.unwrap().watch_interval_mins,
+        Some(60)
+    );
+    let sched_60 = state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sched_60.id, sched.id);
+    assert_eq!(sched_60.cadence_value, "3600");
+
+    // 3. Clearing watch via JSON `{"watchIntervalMins": null}` deserializes to Some(None) and removes schedule.
+    let clear_input: crate::connectors::UpdateIntegrationThreadCmdInput =
+        serde_json::from_value(json!({
+            "sessionId": child.id,
+            "scopeLabel": null,
+            "scopedToolsOnly": null,
+            "readOnly": null,
+            "watchIntervalMins": null
+        }))
+        .unwrap();
+    assert_eq!(clear_input.watch_interval_mins, Some(None));
+    let cleared = crate::connectors::update_integration_thread_impl(&state, clear_input).unwrap();
+    assert_eq!(
+        cleared.integration_thread.unwrap().watch_interval_mins,
+        None
+    );
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .is_none());
+
+    // 4. Parent can resolve and delegate a task directly to the integration child by its scope label ("Sprint 18").
+    let resolved = state
+        .db
+        .find_session_by_ref(&project.id, "Sprint 18")
+        .unwrap()
+        .expect("expected child lookup by scope label");
+    assert_eq!(resolved.id, child.id);
+
+    let parent_ctx = seri_core::ToolCallContext {
+        project_id: project.id.clone(),
+        session_id: parent.id.clone(),
+        workspace_roots: Vec::new(),
+        tool_call_id: "call-delegate".to_string(),
+    };
+    let delegated = coordinator::execute_send_session_message(
+        &state,
+        &parent_ctx,
+        &json!({
+            "target": "Sprint 18",
+            "kind": "task",
+            "body": "List P0 blockers in Sprint 18",
+            "wake": false
+        }),
+        0,
+        None,
+    );
+    match delegated {
+        seri_core::ToolExecutionOutcome::Ok { output, .. } => {
+            let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(parsed["toSessionId"], child.id);
+        }
+        other => panic!("expected Ok delegation to child by scope label, got {other:?}"),
+    }
+
+    // 5. Re-enabling watch and deleting child cascades delete to schedules via FK ON DELETE CASCADE.
+    crate::connectors::update_integration_thread_impl(
+        &state,
+        crate::connectors::UpdateIntegrationThreadCmdInput {
+            session_id: child.id.clone(),
+            scope_label: None,
+            scoped_tools_only: None,
+            read_only: None,
+            watch_interval_mins: Some(Some(15)),
+        },
+    )
+    .unwrap();
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .is_some());
+    state.db.delete_session(&child.id).unwrap();
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn tree_blueprint_saves_and_instantiates_parent_handle_subscriptions_and_children() {
+    let (_tmp, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Incident Workspace".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+
+    // Create a Parent @oncall pinned to sub-work, plus 1 inherited Slack child and 1 pinned/watched Sentry child.
+    let parent = crate::chat::create_agent_session_impl(
+        &state,
+        crate::chat::CreateAgentSessionRequest {
+            project_id: project.id.clone(),
+            agent_name: Some("oncall".to_string()),
+            title: Some("Incident Room".to_string()),
+            system_prompt_override: Some("Triage production incidents cleanly.".to_string()),
+            parent_session_id: None,
+            model_provider: Some(CODEX_PROVIDER_ID.to_string()),
+            model_id: Some("gpt-5.4".to_string()),
+            credential_kind: Some("subscription".to_string()),
+            credential_id: Some("sub-work".to_string()),
+            reasoning_effort: Some("high".to_string()),
+            workspace_mode: seri_storage::models::SessionWorkspaceMode::Inherit,
+            initial_task: None,
+            wake: false,
+        },
+    )
+    .unwrap();
+
+    let _slack_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "slack".to_string(),
+            account_id: None,
+            scope_label: Some("#prod-alerts".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let _sentry_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "sentry".to_string(),
+            account_id: None,
+            scope_label: Some("Prod Crashes".to_string()),
+            scoped_tools_only: Some(true),
+            read_only: true,
+            watch_interval_mins: Some(30),
+            model_provider: Some(GROK_PROVIDER_ID.to_string()),
+            model_id: Some("grok-4".to_string()),
+            credential_kind: Some(CredentialKind::Subscription),
+            credential_id: Some("sub-grok".to_string()),
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Save the tree as a reusable Blueprint.
+    let bp = crate::connectors::save_tree_blueprint_from_session_impl(
+        &state,
+        crate::connectors::SaveTreeBlueprintInput {
+            session_id: parent.id.clone(),
+            name: "Incident Room Blueprint".to_string(),
+            description: Some("On-call triage tree".to_string()),
+        },
+    )
+    .unwrap();
+    assert_eq!(bp.name, "Incident Room Blueprint");
+    assert_eq!(bp.agent_name.as_deref(), Some("oncall"));
+    assert_eq!(bp.credential_id.as_deref(), Some("sub-work"));
+    assert_eq!(bp.children.len(), 2);
+
+    // Instantiate into the same project -> @oncall auto-deduplicates to @oncall-2,
+    // both children recreate with exact inherited vs pinned subscriptions and real watch schedule!
+    let spawned = crate::connectors::instantiate_tree_blueprint_impl(
+        &state,
+        crate::connectors::InstantiateTreeBlueprintInput {
+            blueprint_id: bp.id.clone(),
+            project_id: project.id.clone(),
+            title: Some("Incident #42".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(spawned.parent.title, "Incident #42");
+    assert_eq!(spawned.parent.agent_name.as_deref(), Some("oncall-2"));
+    assert_eq!(spawned.parent.credential_id.as_deref(), Some("sub-work"));
+    assert_eq!(spawned.children.len(), 2);
+
+    let spawned_slack = spawned
+        .children
+        .iter()
+        .find(|c| c.integration_thread.as_ref().unwrap().connector_id == "slack")
+        .unwrap();
+    assert!(
+        spawned_slack
+            .integration_thread
+            .as_ref()
+            .unwrap()
+            .route_inherited
+    );
+    assert_eq!(spawned_slack.credential_id.as_deref(), Some("sub-work"));
+
+    let spawned_sentry = spawned
+        .children
+        .iter()
+        .find(|c| c.integration_thread.as_ref().unwrap().connector_id == "sentry")
+        .unwrap();
+    let sentry_meta = spawned_sentry.integration_thread.as_ref().unwrap();
+    assert!(!sentry_meta.route_inherited);
+    assert_eq!(spawned_sentry.credential_id.as_deref(), Some("sub-grok"));
+    assert_eq!(sentry_meta.watch_interval_mins, Some(30));
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&spawned_sentry.id)
+        .unwrap()
+        .is_some());
+
+    // Deleting blueprint cleans up cleanly.
+    assert!(crate::connectors::delete_tree_blueprint_impl(&state, &bp.id).unwrap());
+    assert!(crate::connectors::list_tree_blueprints_impl(&state)
+        .unwrap()
+        .is_empty());
 }

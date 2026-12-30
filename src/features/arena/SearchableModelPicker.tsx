@@ -12,6 +12,8 @@ export interface SearchableModelPickerProps {
     label: string;
     subtitle?: string;
   };
+  placement?: "bottom" | "top";
+  triggerClassName?: string;
   ariaLabel: string;
   testId?: string;
 }
@@ -22,6 +24,8 @@ export function SearchableModelPicker({
   onChange,
   prefixLabel,
   allowAutoOption,
+  placement = "bottom",
+  triggerClassName,
   ariaLabel,
   testId,
 }: SearchableModelPickerProps) {
@@ -83,7 +87,7 @@ export function SearchableModelPicker({
         aria-expanded={open}
         data-testid={testId}
         onClick={() => setOpen((prev) => !prev)}
-        className="ds-border ds-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] bg-[var(--ds-bg-elevated)] px-3 py-2 text-left transition-colors duration-150 hover:bg-[var(--ds-bg-hover)]"
+        className={`ds-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-left transition-colors duration-150 hover:bg-[var(--ds-bg-hover)] ${triggerClassName ?? ""}`}
       >
         <div className="flex min-w-0 items-center gap-2">
           {prefixLabel && (
@@ -115,7 +119,9 @@ export function SearchableModelPicker({
       {open && (
         <div
           data-testid={testId ? `${testId}-popover` : undefined}
-          className="ds-menu ds-animate-popover absolute left-0 z-50 mt-1.5 w-full min-w-[260px] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] p-1.5 text-[var(--ds-text-primary)]"
+          className={`ds-menu ds-animate-popover absolute left-0 z-50 w-full min-w-[260px] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)] p-1.5 text-[var(--ds-text-primary)] ${
+            placement === "top" ? "bottom-full mb-1.5" : "mt-1.5"
+          }`}
         >
           <div className="mb-1.5 flex items-center gap-2 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1.5">
             <Search
@@ -189,6 +195,11 @@ export function SearchableModelPicker({
                   <button
                     key={key}
                     type="button"
+                    data-testid={
+                      testId
+                        ? `${testId}-option-${m.credentialId ?? m.providerId}-${m.modelId}`
+                        : undefined
+                    }
                     onClick={() => {
                       onChange(key);
                       setOpen(false);

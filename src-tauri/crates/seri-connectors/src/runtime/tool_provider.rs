@@ -98,11 +98,28 @@ pub struct ConnectorDiscoveryEnv<'a> {
     pub allow_http_loopback: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectorToolScopeFilter {
+    pub account_id: Option<String>,
+    pub connector_id: Option<String>,
+    pub read_only_only: bool,
+}
+
 /// Discovers tools from all enabled `tools` connector bindings for a given project.
 /// Pure read-only discovery with per-account timeout; errors on one connector never block others.
 pub async fn discover_project_connector_tools(
     env: &ConnectorDiscoveryEnv<'_>,
     project_id: &str,
+) -> ProjectConnectorTools {
+    discover_session_connector_tools(env, project_id, None).await
+}
+
+/// Discovers connector tools for a session, optionally scoped to a single account/connector and/or
+/// restricted to read-only tools.
+pub async fn discover_session_connector_tools(
+    env: &ConnectorDiscoveryEnv<'_>,
+    project_id: &str,
+    scope: Option<&ConnectorToolScopeFilter>,
 ) -> ProjectConnectorTools {
     let Ok(bindings) = env.db.list_connector_bindings_for_project(project_id) else {
         return ProjectConnectorTools::default();
@@ -119,12 +136,62 @@ pub async fn discover_project_connector_tools(
             continue;
         }
         if let Some(acc) = account_by_id.get(&binding.account_id) {
-            if acc.enabled && !active_accounts.iter().any(|existing| existing.id == acc.id) {
+            if !acc.enabled {
+                continue;
+            }
+            if let Some(filter) = scope {
+                if let Some(ref wanted_account) = filter.account_id {
+                    if acc.id != *wanted_account {
+                        continue;
+                    }
+                } else if let Some(ref wanted_connector) = filter.connector_id {
+                    if acc.connector_id != *wanted_connector {
+                        continue;
+                    }
+                }
+            }
+            if !active_accounts.iter().any(|existing| existing.id == acc.id) {
                 active_accounts.push(acc.clone());
             }
         }
     }
 
+    discover_connector_tools_from_accounts(env, active_accounts, false).await
+}
+
+/// Lazily discovers connector tools ONLY for an explicit list of connector account IDs.
+/// Keeps automation tool discovery O(granted_accounts) even when thousands of connectors exist.
+pub async fn discover_connector_tools_for_accounts(
+    env: &ConnectorDiscoveryEnv<'_>,
+    account_ids: &[String],
+    read_only_only: bool,
+) -> ProjectConnectorTools {
+    if account_ids.is_empty() {
+        return ProjectConnectorTools::default();
+    }
+    let Ok(accounts) = env.db.list_connector_accounts() else {
+        return ProjectConnectorTools::default();
+    };
+    let account_by_id: HashMap<String, ConnectorAccountRecord> =
+        accounts.into_iter().map(|a| (a.id.clone(), a)).collect();
+
+    let mut active_accounts: Vec<ConnectorAccountRecord> = Vec::new();
+    for id in account_ids {
+        let trimmed = id.trim();
+        if let Some(acc) = account_by_id.get(trimmed) {
+            if acc.enabled && !active_accounts.iter().any(|existing| existing.id == acc.id) {
+                active_accounts.push(acc.clone());
+            }
+        }
+    }
+    discover_connector_tools_from_accounts(env, active_accounts, read_only_only).await
+}
+
+async fn discover_connector_tools_from_accounts(
+    env: &ConnectorDiscoveryEnv<'_>,
+    active_accounts: Vec<ConnectorAccountRecord>,
+    read_only_only: bool,
+) -> ProjectConnectorTools {
     if active_accounts.is_empty() {
         return ProjectConnectorTools::default();
     }
@@ -173,6 +240,9 @@ pub async fn discover_project_connector_tools(
         let acct_slug = sanitize_ident(&account.label);
 
         for spec in discovered {
+            if read_only_only && !spec.read_only {
+                continue;
+            }
             let tool_slug = sanitize_ident(&spec.name);
             let qualified_name = if multi_account {
                 format!("conn_{conn_slug}_{acct_slug}_{tool_slug}")

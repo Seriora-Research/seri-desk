@@ -32,546 +32,1045 @@ fn secret_token_field(
     }
 }
 
+struct ApiKeyFallbackSpec {
+    label: &'static str,
+    description: &'static str,
+    helper_label: &'static str,
+    helper_url: &'static str,
+    hints: &'static [&'static str],
+    field_label: &'static str,
+    placeholder: &'static str,
+    prefix_hint: Option<&'static str>,
+    smart_prefix_routing: bool,
+    auth_header: Option<(&'static str, &'static str)>,
+}
+
+struct LocalImportSpec {
+    label: &'static str,
+    badge: Option<&'static str>,
+    description: &'static str,
+    source_label: &'static str,
+    command_hint: &'static str,
+    flow_description: &'static str,
+}
+
+struct RemoteMcpPreset {
+    id: &'static str,
+    display_name: &'static str,
+    tagline: &'static str,
+    category: ConnectorCategory,
+    docs_url: &'static str,
+    oauth_endpoint_url: &'static str,
+    /// Optional separate endpoint used when connecting with an API key (defaults to `oauth_endpoint_url`).
+    api_key_endpoint_url: Option<&'static str>,
+    readonly_endpoint_url: Option<&'static str>,
+    mcp_endpoint_aliases: &'static [&'static str],
+    oauth_label: &'static str,
+    oauth_badge: Option<&'static str>,
+    oauth_description: &'static str,
+    scopes_summary: &'static [&'static str],
+    local_import: Option<LocalImportSpec>,
+    api_key: Option<ApiKeyFallbackSpec>,
+}
+
+fn build_remote_mcp_connector(spec: RemoteMcpPreset) -> Arc<dyn Connector> {
+    let mut auth_modes = Vec::new();
+
+    if let Some(local) = spec.local_import {
+        auth_modes.push(ConnectorAuthMode {
+            id: "local-import".to_string(),
+            label: local.label.to_string(),
+            badge: local.badge.map(ToOwned::to_owned),
+            description: local.description.to_string(),
+            unlocked_capabilities: tools_only_caps(),
+            flow: AuthFlowSpec::LocalImport {
+                source_label: local.source_label.to_string(),
+                command_hint: local.command_hint.to_string(),
+                description: local.flow_description.to_string(),
+            },
+        });
+    }
+
+    auth_modes.push(ConnectorAuthMode {
+        id: "mcp-oauth".to_string(),
+        label: spec.oauth_label.to_string(),
+        badge: spec.oauth_badge.map(ToOwned::to_owned),
+        description: spec.oauth_description.to_string(),
+        unlocked_capabilities: tools_only_caps(),
+        flow: AuthFlowSpec::McpOAuth {
+            mcp_endpoint_url: spec.oauth_endpoint_url.to_string(),
+            readonly_endpoint_url: spec.readonly_endpoint_url.map(ToOwned::to_owned),
+            fallback_scopes: vec![],
+            scopes_summary: spec
+                .scopes_summary
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        },
+    });
+
+    let mut custom_auth_header: Option<(&'static str, &'static str)> = None;
+    if let Some(api) = spec.api_key {
+        custom_auth_header = api.auth_header;
+        auth_modes.push(ConnectorAuthMode {
+            id: "api-key".to_string(),
+            label: api.label.to_string(),
+            badge: None,
+            description: api.description.to_string(),
+            unlocked_capabilities: tools_only_caps(),
+            flow: AuthFlowSpec::SecretPaste {
+                helper_actions: vec![SetupHelperAction::OpenUrl {
+                    label: api.helper_label.to_string(),
+                    url: api.helper_url.to_string(),
+                }],
+                numbered_hints: api.hints.iter().map(|h| (*h).to_string()).collect(),
+                fields: vec![secret_token_field(
+                    "token",
+                    api.field_label,
+                    api.placeholder,
+                    api.prefix_hint,
+                )],
+                smart_prefix_routing: api.smart_prefix_routing,
+                requires_pairing_step: false,
+            },
+        });
+    }
+
+    let descriptor = ConnectorDescriptor {
+        id: spec.id.to_string(),
+        display_name: spec.display_name.to_string(),
+        tagline: spec.tagline.to_string(),
+        category: spec.category,
+        backend: ConnectorBackendKind::McpRemote,
+        icon_key: spec.id.to_string(),
+        docs_url: Some(spec.docs_url.to_string()),
+        capabilities: tools_only_caps(),
+        auth_modes,
+        mcp_endpoint_aliases: spec
+            .mcp_endpoint_aliases
+            .iter()
+            .map(|u| (*u).to_string())
+            .collect(),
+        account_config_schema: vec![],
+        binding_config_schema: vec![],
+    };
+
+    let default_url = spec.api_key_endpoint_url.unwrap_or(spec.oauth_endpoint_url);
+    let mut connector = McpBackedConnector::new(
+        descriptor,
+        default_url,
+        spec.readonly_endpoint_url.map(ToOwned::to_owned),
+    );
+    if let Some((header, prefix)) = custom_auth_header {
+        connector = connector.with_auth_header(header, prefix);
+    }
+    Arc::new(connector)
+}
+
 /// Declarative first-class Remote MCP connectors.
-/// Adding a new SaaS integration (e.g. Jira, Asana, Figma) is ~25 lines here with zero frontend code.
+/// Adding a new SaaS integration is a ~15-line `RemoteMcpPreset` entry with zero frontend workflow code.
 pub fn builtin_mcp_connectors() -> Vec<Arc<dyn Connector>> {
-    vec![
-        // 1. Linear — Official Remote MCP (1-click OAuth 2.1 CIMD/DCR + API key fallback)
-        Arc::new(McpBackedConnector::new(
-            ConnectorDescriptor {
-                id: "linear".to_string(),
-                display_name: "Linear".to_string(),
-                tagline: "Search, triage, create, and update issues & cycles via Linear MCP."
-                    .to_string(),
-                category: ConnectorCategory::IssueTracking,
-                backend: ConnectorBackendKind::McpRemote,
-                icon_key: "linear".to_string(),
-                docs_url: Some("https://linear.app/docs/mcp".to_string()),
-                capabilities: tools_only_caps(),
-                auth_modes: vec![
-                    ConnectorAuthMode {
-                        id: "mcp-oauth".to_string(),
-                        label: "1-Click OAuth".to_string(),
-                        badge: Some("Recommended".to_string()),
-                        description:
-                            "Sign in with Linear in your browser. Tokens stay in your OS Keychain."
-                                .to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::McpOAuth {
-                            mcp_endpoint_url: "https://mcp.linear.app/mcp".to_string(),
-                            readonly_endpoint_url: Some(
-                                "https://mcp.linear.app/mcp/readonly".to_string(),
-                            ),
-                            fallback_scopes: vec![],
-                            scopes_summary: vec![
-                                "Search and read issues, projects, and comments".to_string(),
-                                "Create or update issues when approved by your Permission Gate"
-                                    .to_string(),
-                            ],
-                        },
-                    },
-                    ConnectorAuthMode {
-                        id: "api-key".to_string(),
-                        label: "Personal API Key".to_string(),
-                        badge: None,
-                        description: "Paste a Linear personal API key (`lin_api_...`).".to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::SecretPaste {
-                            helper_actions: vec![SetupHelperAction::OpenUrl {
-                                label: "Create Linear API Key".to_string(),
-                                url: "https://linear.app/settings/account/security".to_string(),
-                            }],
-                            numbered_hints: vec![
-                                "Open Linear Settings -> Security & access -> Personal API keys."
-                                    .to_string(),
-                                "Create a key for Seri Desktop and paste it below.".to_string(),
-                            ],
-                            fields: vec![secret_token_field(
-                                "token",
-                                "Linear API Key",
-                                "lin_api_...",
-                                Some("lin_api_"),
-                            )],
-                            smart_prefix_routing: true,
-                            requires_pairing_step: false,
-                        },
-                    },
+    let presets: Vec<RemoteMcpPreset> = vec![
+        // ─────────────────────────────────────────────────────────────────────
+        // Productivity & Knowledge
+        // ─────────────────────────────────────────────────────────────────────
+        RemoteMcpPreset {
+            id: "linear",
+            display_name: "Linear",
+            tagline: "Search, triage, create, and update issues & cycles via Linear MCP.",
+            category: ConnectorCategory::IssueTracking,
+            docs_url: "https://linear.app/docs/mcp",
+            oauth_endpoint_url: "https://mcp.linear.app/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: Some("https://mcp.linear.app/mcp/readonly"),
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Linear in your browser. Tokens stay in your OS Keychain.",
+            scopes_summary: &[
+                "Search and read issues, projects, and comments",
+                "Create or update issues when approved by your Permission Gate",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "Personal API Key",
+                description: "Paste a Linear personal API key (`lin_api_...`).",
+                helper_label: "Create Linear API Key",
+                helper_url: "https://linear.app/settings/account/security",
+                hints: &[
+                    "Open Linear Settings -> Security & access -> Personal API keys.",
+                    "Create a key for Seri Desktop and paste it below.",
                 ],
-                mcp_endpoint_aliases: vec![],
-                account_config_schema: vec![],
-                binding_config_schema: vec![],
-            },
-            "https://mcp.linear.app/mcp",
-            Some("https://mcp.linear.app/mcp/readonly".to_string()),
-        )),
-        // 2. Notion — Official Remote MCP (1-click OAuth 2.1 CIMD/DCR)
-        Arc::new(McpBackedConnector::new(
-            ConnectorDescriptor {
-                id: "notion".to_string(),
-                display_name: "Notion".to_string(),
-                tagline: "Search pages, query databases, and draft docs via Notion MCP."
-                    .to_string(),
-                category: ConnectorCategory::Knowledge,
-                backend: ConnectorBackendKind::McpRemote,
-                icon_key: "notion".to_string(),
-                docs_url: Some("https://developers.notion.com/docs/mcp".to_string()),
-                capabilities: tools_only_caps(),
-                auth_modes: vec![
-                    ConnectorAuthMode {
-                        id: "mcp-oauth".to_string(),
-                        label: "1-Click OAuth".to_string(),
-                        badge: Some("Recommended".to_string()),
-                        description: "Choose which Notion pages Seri can access in your browser."
-                            .to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::McpOAuth {
-                            mcp_endpoint_url: "https://mcp.notion.com/mcp".to_string(),
-                            readonly_endpoint_url: None,
-                            fallback_scopes: vec![],
-                            scopes_summary: vec![
-                                "Read and search only the Notion pages you grant".to_string(),
-                                "Create or update pages when approved by your Permission Gate"
-                                    .to_string(),
-                            ],
-                        },
-                    },
-                    ConnectorAuthMode {
-                        id: "api-key".to_string(),
-                        label: "Integration Token".to_string(),
-                        badge: None,
-                        description: "Connect using a Notion internal integration token."
-                            .to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::SecretPaste {
-                            helper_actions: vec![SetupHelperAction::OpenUrl {
-                                label: "Open Notion Integrations".to_string(),
-                                url: "https://www.notion.so/profile/integrations".to_string(),
-                            }],
-                            numbered_hints: vec![
-                                "Create an internal integration in Notion and share target pages with it."
-                                    .to_string(),
-                                "Paste the integration token (`ntn_...`) below.".to_string(),
-                            ],
-                            fields: vec![secret_token_field(
-                                "token",
-                                "Notion Token",
-                                "ntn_...",
-                                Some("ntn_"),
-                            )],
-                            smart_prefix_routing: true,
-                            requires_pairing_step: false,
-                        },
-                    },
+                field_label: "Linear API Key",
+                placeholder: "lin_api_...",
+                prefix_hint: Some("lin_api_"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "notion",
+            display_name: "Notion",
+            tagline: "Search pages, query databases, and draft docs via Notion MCP.",
+            category: ConnectorCategory::Knowledge,
+            docs_url: "https://developers.notion.com/docs/mcp",
+            oauth_endpoint_url: "https://mcp.notion.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Choose which Notion pages Seri can access in your browser.",
+            scopes_summary: &[
+                "Read and search only the Notion pages you grant",
+                "Create or update pages when approved by your Permission Gate",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "Integration Token",
+                description: "Connect using a Notion internal integration token.",
+                helper_label: "Open Notion Integrations",
+                helper_url: "https://www.notion.so/profile/integrations",
+                hints: &[
+                    "Create an internal integration in Notion and share target pages with it.",
+                    "Paste the integration token (`ntn_...`) below.",
                 ],
-                mcp_endpoint_aliases: vec![],
-                account_config_schema: vec![],
-                binding_config_schema: vec![],
-            },
-            "https://mcp.notion.com/mcp",
-            None,
-        )),
-        // 3. GitHub — 1-Click OAuth / 1-Click Local `gh` CLI Import / PAT
-        Arc::new(McpBackedConnector::new(
-            ConnectorDescriptor {
-                id: "github".to_string(),
-                display_name: "GitHub".to_string(),
-                tagline: "Inspect pull requests, issues, CI runs, and code via GitHub MCP."
-                    .to_string(),
-                category: ConnectorCategory::DevOps,
-                backend: ConnectorBackendKind::McpRemote,
-                icon_key: "github".to_string(),
-                docs_url: Some("https://github.com/github/github-mcp-server".to_string()),
-                capabilities: tools_only_caps(),
-                auth_modes: vec![
-                    ConnectorAuthMode {
-                        id: "local-import".to_string(),
-                        label: "Import from gh CLI".to_string(),
-                        badge: Some("1-Click".to_string()),
-                        description:
-                            "Reuse your existing authenticated GitHub CLI session locally."
-                                .to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::LocalImport {
-                            source_label: "GitHub CLI (gh)".to_string(),
-                            command_hint: "gh auth token".to_string(),
-                            description: "Reads your local `gh` auth token and saves it in your OS Keychain."
-                                .to_string(),
-                        },
-                    },
-                    ConnectorAuthMode {
-                        id: "mcp-oauth".to_string(),
-                        label: "Browser OAuth".to_string(),
-                        badge: None,
-                        description: "Authorize GitHub MCP in your browser.".to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::McpOAuth {
-                            mcp_endpoint_url: "https://api.githubcopilot.com/mcp/".to_string(),
-                            readonly_endpoint_url: None,
-                            fallback_scopes: vec![],
-                            scopes_summary: vec![
-                                "Read repositories, pull requests, and issues".to_string(),
-                                "Comment or open PRs only with Permission Gate approval"
-                                    .to_string(),
-                            ],
-                        },
-                    },
-                    ConnectorAuthMode {
-                        id: "api-key".to_string(),
-                        label: "Personal Access Token".to_string(),
-                        badge: None,
-                        description: "Connect with a fine-grained GitHub PAT.".to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::SecretPaste {
-                            helper_actions: vec![SetupHelperAction::OpenUrl {
-                                label: "Generate GitHub Token".to_string(),
-                                url: "https://github.com/settings/personal-access-tokens/new"
-                                    .to_string(),
-                            }],
-                            numbered_hints: vec![
-                                "Create a fine-grained token with the repositories you want Seri to inspect."
-                                    .to_string(),
-                                "Paste the token (`github_pat_...` or `ghp_...`) below.".to_string(),
-                            ],
-                            fields: vec![secret_token_field(
-                                "token",
-                                "GitHub PAT",
-                                "github_pat_...",
-                                Some("github_pat_"),
-                            )],
-                            smart_prefix_routing: true,
-                            requires_pairing_step: false,
-                        },
-                    },
+                field_label: "Notion Token",
+                placeholder: "ntn_...",
+                prefix_hint: Some("ntn_"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "atlassian",
+            display_name: "Atlassian",
+            tagline: "Search and manage Jira issues and Confluence pages via Atlassian Rovo MCP.",
+            category: ConnectorCategory::IssueTracking,
+            docs_url: "https://www.atlassian.com/platform/remote-mcp-server",
+            oauth_endpoint_url: "https://mcp.atlassian.com/v2/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Atlassian for Jira and Confluence in your browser.",
+            scopes_summary: &[
+                "Search and read Jira issues and Confluence pages",
+                "Create or update tickets and pages with Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "asana",
+            display_name: "Asana",
+            tagline: "Track tasks, milestones, portfolios, and project updates via Asana MCP.",
+            category: ConnectorCategory::IssueTracking,
+            docs_url: "https://developers.asana.com/docs/using-asanas-model-context-protocol-mcp-server",
+            oauth_endpoint_url: "https://mcp.asana.com/v2/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.asana.com/sse"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Asana in your browser. Respects your workspace permissions.",
+            scopes_summary: &[
+                "Search tasks, projects, milestones, and team status updates",
+                "Create or update tasks with Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "clickup",
+            display_name: "ClickUp",
+            tagline: "Manage spaces, lists, tasks, sprints, and docs via ClickUp MCP.",
+            category: ConnectorCategory::IssueTracking,
+            docs_url: "https://help.clickup.com/hc/en-us/articles/33335772678423-What-is-ClickUp-MCP",
+            oauth_endpoint_url: "https://mcp.clickup.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with ClickUp in your browser. Tokens stay in your OS Keychain.",
+            scopes_summary: &[
+                "Read tasks, comments, lists, and workspace docs",
+                "Create or update tasks with Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "monday",
+            display_name: "monday.com",
+            tagline: "Inspect boards, columns, timelines, and team workflows via monday.com MCP.",
+            category: ConnectorCategory::Productivity,
+            docs_url: "https://developer.monday.com/apps/docs/monday-mcp",
+            oauth_endpoint_url: "https://mcp.monday.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with monday.com in your browser.",
+            scopes_summary: &[
+                "Read boards, items, status columns, and updates",
+                "Create or update board items with Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "airtable",
+            display_name: "Airtable",
+            tagline: "Query bases, tables, views, and structured records via Airtable MCP.",
+            category: ConnectorCategory::Productivity,
+            docs_url: "https://support.airtable.com/docs/airtable-mcp",
+            oauth_endpoint_url: "https://mcp.airtable.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Choose which Airtable bases Seri can read in your browser.",
+            scopes_summary: &[
+                "List bases, inspect table schemas, and search records",
+                "Create or update records when approved by your Permission Gate",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "Personal Access Token",
+                description: "Connect using an Airtable personal access token (`pat...`).",
+                helper_label: "Create Airtable Token",
+                helper_url: "https://airtable.com/create/tokens",
+                hints: &[
+                    "Create a scoped token in Airtable Developer Hub with base access.",
+                    "Paste the token (`pat...`) below.",
                 ],
-                mcp_endpoint_aliases: vec![],
-                account_config_schema: vec![],
-                binding_config_schema: vec![],
-            },
-            "https://api.githubcopilot.com/mcp/",
-            None,
-        )),
-        // 4. Sentry — Official Remote MCP
-        Arc::new(McpBackedConnector::new(
-            ConnectorDescriptor {
-                id: "sentry".to_string(),
-                display_name: "Sentry".to_string(),
-                tagline: "Investigate production stack traces, issues, and releases via Sentry MCP."
-                    .to_string(),
-                category: ConnectorCategory::DevOps,
-                backend: ConnectorBackendKind::McpRemote,
-                icon_key: "sentry".to_string(),
-                docs_url: Some("https://docs.sentry.io/product/sentry-mcp/".to_string()),
-                capabilities: tools_only_caps(),
-                auth_modes: vec![ConnectorAuthMode {
-                    id: "mcp-oauth".to_string(),
-                    label: "1-Click OAuth".to_string(),
-                    badge: Some("Recommended".to_string()),
-                    description: "Sign in with Sentry in your browser.".to_string(),
-                    unlocked_capabilities: tools_only_caps(),
-                    flow: AuthFlowSpec::McpOAuth {
-                        mcp_endpoint_url: "https://mcp.sentry.dev/mcp".to_string(),
-                        readonly_endpoint_url: None,
-                        fallback_scopes: vec![],
-                        scopes_summary: vec![
-                            "Query Sentry issues, events, and stack traces".to_string(),
-                        ],
-                    },
-                }],
-                mcp_endpoint_aliases: vec![],
-                account_config_schema: vec![],
-                binding_config_schema: vec![],
-            },
-            "https://mcp.sentry.dev/mcp",
-            None,
-        )),
-        // 5. Vercel — Official Remote MCP (1-click OAuth 2.1 + API Token fallback)
-        Arc::new(McpBackedConnector::new(
-            ConnectorDescriptor {
-                id: "vercel".to_string(),
-                display_name: "Vercel".to_string(),
-                tagline: "Inspect deployments, runtime logs, domains, and projects via Vercel MCP."
-                    .to_string(),
-                category: ConnectorCategory::DevOps,
-                backend: ConnectorBackendKind::McpRemote,
-                icon_key: "vercel".to_string(),
-                docs_url: Some("https://vercel.com/docs/mcp/vercel-mcp".to_string()),
-                capabilities: tools_only_caps(),
-                auth_modes: vec![
-                    ConnectorAuthMode {
-                        id: "mcp-oauth".to_string(),
-                        label: "1-Click OAuth".to_string(),
-                        badge: Some("Recommended".to_string()),
-                        description:
-                            "Sign in with Vercel in your browser. Tokens stay in your OS Keychain."
-                                .to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::McpOAuth {
-                            mcp_endpoint_url: "https://mcp.vercel.com".to_string(),
-                            readonly_endpoint_url: None,
-                            fallback_scopes: vec![],
-                            scopes_summary: vec![
-                                "List projects, inspect deployments, and stream build or runtime logs"
-                                    .to_string(),
-                                "Mutating operations require Permission Gate approval".to_string(),
-                            ],
-                        },
-                    },
-                    ConnectorAuthMode {
-                        id: "api-key".to_string(),
-                        label: "Access Token".to_string(),
-                        badge: None,
-                        description: "Connect using a Vercel personal access token.".to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::SecretPaste {
-                            helper_actions: vec![SetupHelperAction::OpenUrl {
-                                label: "Create Vercel Token".to_string(),
-                                url: "https://vercel.com/account/tokens".to_string(),
-                            }],
-                            numbered_hints: vec![
-                                "Open Vercel Account Settings -> Tokens and create a scoped token."
-                                    .to_string(),
-                                "Paste the token below; Seri stores it in your OS Keychain."
-                                    .to_string(),
-                            ],
-                            fields: vec![secret_token_field(
-                                "token",
-                                "Vercel Token",
-                                "Paste Vercel access token...",
-                                None,
-                            )],
-                            smart_prefix_routing: false,
-                            requires_pairing_step: false,
-                        },
-                    },
+                field_label: "Airtable PAT",
+                placeholder: "pat...",
+                prefix_hint: Some("pat"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "todoist",
+            display_name: "Todoist",
+            tagline: "Review daily tasks, projects, and due lists via Todoist MCP.",
+            category: ConnectorCategory::Productivity,
+            docs_url: "https://ai.todoist.net/",
+            oauth_endpoint_url: "https://ai.todoist.net/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.todoist.com/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Todoist in your browser.",
+            scopes_summary: &[
+                "List today's tasks, upcoming deadlines, projects, and labels",
+                "Add or complete tasks when approved by your Permission Gate",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "granola",
+            display_name: "Granola",
+            tagline: "Search meeting notes, transcripts, and action items via Granola MCP.",
+            category: ConnectorCategory::Knowledge,
+            docs_url: "https://docs.granola.ai/help-center/sharing/integrations/mcp",
+            oauth_endpoint_url: "https://mcp.granola.ai/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Granola in your browser to query your meeting notes.",
+            scopes_summary: &[
+                "Search meetings, read summaries, and extract follow-up action items",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "dropbox",
+            display_name: "Dropbox",
+            tagline: "Search folders, inspect documents, and read cloud files via Dropbox MCP.",
+            category: ConnectorCategory::Knowledge,
+            docs_url: "https://www.dropbox.com/",
+            oauth_endpoint_url: "https://mcp.dropbox.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Dropbox in your browser.",
+            scopes_summary: &[
+                "Search files, inspect folder metadata, and read document contents",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "box",
+            display_name: "Box",
+            tagline: "Search enterprise files, contracts, and shared folders via Box MCP.",
+            category: ConnectorCategory::Knowledge,
+            docs_url: "https://developer.box.com/guides/box-mcp/",
+            oauth_endpoint_url: "https://mcp.box.com",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.box.com/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Box in your browser.",
+            scopes_summary: &[
+                "Search files, summarize documents, and inspect shared Box folders",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        // ─────────────────────────────────────────────────────────────────────
+        // Business & Support
+        // ─────────────────────────────────────────────────────────────────────
+        RemoteMcpPreset {
+            id: "stripe",
+            display_name: "Stripe",
+            tagline: "Query revenue, subscriptions, invoices, customers, and disputes via Stripe MCP.",
+            category: ConnectorCategory::Business,
+            docs_url: "https://docs.stripe.com/mcp",
+            oauth_endpoint_url: "https://mcp.stripe.com",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Stripe in your browser with account-level permissions.",
+            scopes_summary: &[
+                "Inspect customers, subscriptions, invoices, payments, and balances",
+                "Mutating billing actions require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "Restricted API Key",
+                description: "Connect with a Stripe restricted API key (`rk_...`).",
+                helper_label: "Create Stripe Restricted Key",
+                helper_url: "https://dashboard.stripe.com/apikeys",
+                hints: &[
+                    "Create a Restricted Key in Stripe Dashboard (read-only recommended for reports).",
+                    "Paste the key (`rk_live_...` or `rk_test_...`) below.",
                 ],
-                mcp_endpoint_aliases: vec![],
-                account_config_schema: vec![],
-                binding_config_schema: vec![],
-            },
-            "https://mcp.vercel.com",
-            None,
-        )),
-        // 6. Cloudflare — Official Remote MCP (1-click OAuth 2.1)
-        Arc::new(McpBackedConnector::new(
-            ConnectorDescriptor {
-                id: "cloudflare".to_string(),
-                display_name: "Cloudflare".to_string(),
-                tagline:
-                    "Query Workers, D1, R2, KV, DNS records, and observability logs via Cloudflare MCP."
-                        .to_string(),
-                category: ConnectorCategory::DevOps,
-                backend: ConnectorBackendKind::McpRemote,
-                icon_key: "cloudflare".to_string(),
-                docs_url: Some(
-                    "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/"
-                        .to_string(),
-                ),
-                capabilities: tools_only_caps(),
-                auth_modes: vec![ConnectorAuthMode {
-                    id: "mcp-oauth".to_string(),
-                    label: "1-Click OAuth".to_string(),
-                    badge: Some("Recommended".to_string()),
-                    description: "Authorize Cloudflare Remote MCP in your browser.".to_string(),
-                    unlocked_capabilities: tools_only_caps(),
-                    flow: AuthFlowSpec::McpOAuth {
-                        mcp_endpoint_url: "https://mcp.cloudflare.com/mcp".to_string(),
-                        readonly_endpoint_url: None,
-                        fallback_scopes: vec![],
-                        scopes_summary: vec![
-                            "Inspect Workers, KV, D1, R2, DNS, and observability traces"
-                                .to_string(),
-                            "Write actions require Permission Gate approval".to_string(),
-                        ],
-                    },
-                }],
-                mcp_endpoint_aliases: vec![],
-                account_config_schema: vec![],
-                binding_config_schema: vec![],
-            },
-            "https://mcp.cloudflare.com/mcp",
-            None,
-        )),
-        // 7. Supabase — Official Remote MCP (1-click OAuth 2.1 + Read-Only toggle)
-        Arc::new(McpBackedConnector::new(
-            ConnectorDescriptor {
-                id: "supabase".to_string(),
-                display_name: "Supabase".to_string(),
-                tagline:
-                    "Inspect Postgres schemas, run queries, and view Edge Function logs via Supabase MCP."
-                        .to_string(),
-                category: ConnectorCategory::DevOps,
-                backend: ConnectorBackendKind::McpRemote,
-                icon_key: "supabase".to_string(),
-                docs_url: Some("https://supabase.com/docs/guides/getting-started/mcp".to_string()),
-                capabilities: tools_only_caps(),
-                auth_modes: vec![ConnectorAuthMode {
-                    id: "mcp-oauth".to_string(),
-                    label: "1-Click OAuth".to_string(),
-                    badge: Some("Recommended".to_string()),
-                    description:
-                        "Sign in with Supabase in your browser with optional read-only mode."
-                            .to_string(),
-                    unlocked_capabilities: tools_only_caps(),
-                    flow: AuthFlowSpec::McpOAuth {
-                        mcp_endpoint_url: "https://mcp.supabase.com/mcp".to_string(),
-                        readonly_endpoint_url: Some(
-                            "https://mcp.supabase.com/mcp?read_only=true".to_string(),
-                        ),
-                        fallback_scopes: vec![],
-                        scopes_summary: vec![
-                            "Inspect tables, migrations, advisors, and logs".to_string(),
-                            "Enable Read-Only to restrict queries to non-mutating SQL".to_string(),
-                        ],
-                    },
-                }],
-                mcp_endpoint_aliases: vec![],
-                account_config_schema: vec![],
-                binding_config_schema: vec![],
-            },
-            "https://mcp.supabase.com/mcp",
-            Some("https://mcp.supabase.com/mcp?read_only=true".to_string()),
-        )),
-        // 8. PostHog — Official Remote MCP (1-click OAuth 2.1 + Personal API Key fallback)
-        Arc::new(McpBackedConnector::new(
-            ConnectorDescriptor {
-                id: "posthog".to_string(),
-                display_name: "PostHog".to_string(),
-                tagline:
-                    "Analyze product funnels, feature flags, experiments, and errors via PostHog MCP."
-                        .to_string(),
-                category: ConnectorCategory::Productivity,
-                backend: ConnectorBackendKind::McpRemote,
-                icon_key: "posthog".to_string(),
-                docs_url: Some("https://posthog.com/docs/model-context-protocol".to_string()),
-                capabilities: tools_only_caps(),
-                auth_modes: vec![
-                    ConnectorAuthMode {
-                        id: "mcp-oauth".to_string(),
-                        label: "1-Click OAuth".to_string(),
-                        badge: Some("Recommended".to_string()),
-                        description: "Sign in with PostHog in your browser.".to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::McpOAuth {
-                            mcp_endpoint_url: "https://mcp.posthog.com/mcp".to_string(),
-                            readonly_endpoint_url: None,
-                            fallback_scopes: vec![],
-                            scopes_summary: vec![
-                                "Query insights, events, error tracking, and feature flags"
-                                    .to_string(),
-                            ],
-                        },
-                    },
-                    ConnectorAuthMode {
-                        id: "api-key".to_string(),
-                        label: "Personal API Key".to_string(),
-                        badge: None,
-                        description: "Paste a PostHog personal API key (`phx_...`).".to_string(),
-                        unlocked_capabilities: tools_only_caps(),
-                        flow: AuthFlowSpec::SecretPaste {
-                            helper_actions: vec![SetupHelperAction::OpenUrl {
-                                label: "Create PostHog API Key".to_string(),
-                                url: "https://app.posthog.com/settings/user-api-keys".to_string(),
-                            }],
-                            numbered_hints: vec![
-                                "Open PostHog User Settings -> Personal API Keys and create a key."
-                                    .to_string(),
-                                "Paste the key (`phx_...`) below.".to_string(),
-                            ],
-                            fields: vec![secret_token_field(
-                                "token",
-                                "PostHog Personal API Key",
-                                "phx_...",
-                                Some("phx_"),
-                            )],
-                            smart_prefix_routing: true,
-                            requires_pairing_step: false,
-                        },
-                    },
+                field_label: "Stripe API Key",
+                placeholder: "rk_live_...",
+                prefix_hint: Some("rk_"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "hubspot",
+            display_name: "HubSpot",
+            tagline: "Search CRM contacts, companies, deals, and pipeline activity via HubSpot MCP.",
+            category: ConnectorCategory::Business,
+            docs_url: "https://developers.hubspot.com/mcp",
+            oauth_endpoint_url: "https://mcp.hubspot.com",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with HubSpot in your browser. Inherits your CRM user access.",
+            scopes_summary: &[
+                "Search contacts, companies, deals, tickets, and engagements",
+                "CRM updates require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "intercom",
+            display_name: "Intercom",
+            tagline: "Review customer conversations, support tickets, and help articles via Intercom MCP.",
+            category: ConnectorCategory::Business,
+            docs_url: "https://developers.intercom.com/docs/guides/mcp",
+            oauth_endpoint_url: "https://mcp.intercom.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[
+                "https://mcp.eu.intercom.com/mcp",
+                "https://mcp.au.intercom.com/mcp",
+            ],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Intercom in your browser.",
+            scopes_summary: &[
+                "Search customer conversations, tickets, contacts, and help center context",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "zapier",
+            display_name: "Zapier",
+            tagline: "Bridge Seri to thousands of business apps and Zaps through Zapier MCP.",
+            category: ConnectorCategory::Business,
+            docs_url: "https://zapier.com/mcp",
+            oauth_endpoint_url: "https://mcp.zapier.com/api/v1/connect",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.zapier.com/api/mcp/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Connect your Zapier MCP actions in your browser.",
+            scopes_summary: &[
+                "Invoke only the Zapier actions you explicitly enable in your Zapier dashboard",
+                "Write actions require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "calendly",
+            display_name: "Calendly",
+            tagline: "Check upcoming bookings, invitees, and scheduling availability via Calendly MCP.",
+            category: ConnectorCategory::Business,
+            docs_url: "https://developer.calendly.com/",
+            oauth_endpoint_url: "https://mcp.calendly.com",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Calendly in your browser.",
+            scopes_summary: &[
+                "Read upcoming scheduled meetings, invitee details, and event types",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        // ─────────────────────────────────────────────────────────────────────
+        // Design & Creative
+        // ─────────────────────────────────────────────────────────────────────
+        RemoteMcpPreset {
+            id: "figma",
+            display_name: "Figma",
+            tagline: "Read design frames, variables, components, and specs directly via Figma MCP.",
+            category: ConnectorCategory::Design,
+            docs_url: "https://help.figma.com/hc/en-us/articles/32132100833559-Guide-to-the-Dev-Mode-MCP-Server",
+            oauth_endpoint_url: "https://mcp.figma.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.figma-gov.com/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Figma in your browser to inspect frames and tokens.",
+            scopes_summary: &[
+                "Read selected Figma frames, design tokens, and component specs",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "canva",
+            display_name: "Canva",
+            tagline: "Search brand kits, generate presentations, and manage visual designs via Canva MCP.",
+            category: ConnectorCategory::Design,
+            docs_url: "https://www.canva.dev/docs/connect/",
+            oauth_endpoint_url: "https://mcp.canva.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Canva in your browser.",
+            scopes_summary: &[
+                "Search Canva designs, templates, folders, and brand kits",
+                "Create or export designs when approved by your Permission Gate",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "miro",
+            display_name: "Miro",
+            tagline: "Inspect collaborative boards, diagrams, sticky notes, and roadmaps via Miro MCP.",
+            category: ConnectorCategory::Design,
+            docs_url: "https://developers.miro.com/docs/miro-mcp",
+            oauth_endpoint_url: "https://mcp.miro.com/",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Miro in your browser.",
+            scopes_summary: &[
+                "Read Miro boards, diagrams, frames, and sticky notes",
+                "Create board items when approved by your Permission Gate",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "webflow",
+            display_name: "Webflow",
+            tagline: "Inspect sites, CMS collections, pages, and publishing status via Webflow MCP.",
+            category: ConnectorCategory::Design,
+            docs_url: "https://developers.webflow.com/mcp",
+            oauth_endpoint_url: "https://mcp.webflow.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.eu.webflow.com/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Webflow in your browser.",
+            scopes_summary: &[
+                "Inspect Webflow sites, CMS collections, and page metadata",
+                "CMS updates or publishing require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        // ─────────────────────────────────────────────────────────────────────
+        // Developer & Cloud
+        // ─────────────────────────────────────────────────────────────────────
+        RemoteMcpPreset {
+            id: "github",
+            display_name: "GitHub",
+            tagline: "Inspect pull requests, issues, CI runs, and code via GitHub MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://github.com/github/github-mcp-server",
+            oauth_endpoint_url: "https://api.githubcopilot.com/mcp/",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "Browser OAuth",
+            oauth_badge: None,
+            oauth_description: "Authorize GitHub MCP in your browser.",
+            scopes_summary: &[
+                "Read repositories, pull requests, and issues",
+                "Comment or open PRs only with Permission Gate approval",
+            ],
+            local_import: Some(LocalImportSpec {
+                label: "Import from gh CLI",
+                badge: Some("1-Click"),
+                description: "Reuse your existing authenticated GitHub CLI session locally.",
+                source_label: "GitHub CLI (gh)",
+                command_hint: "gh auth token",
+                flow_description: "Reads your local `gh` auth token and saves it in your OS Keychain.",
+            }),
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "Personal Access Token",
+                description: "Connect with a fine-grained GitHub PAT.",
+                helper_label: "Generate GitHub Token",
+                helper_url: "https://github.com/settings/personal-access-tokens/new",
+                hints: &[
+                    "Create a fine-grained token with the repositories you want Seri to inspect.",
+                    "Paste the token (`github_pat_...` or `ghp_...`) below.",
                 ],
-                mcp_endpoint_aliases: vec!["https://mcp-eu.posthog.com/mcp".to_string()],
-                account_config_schema: vec![],
-                binding_config_schema: vec![],
-            },
-            "https://mcp.posthog.com/mcp",
-            None,
-        )),
-        // 9. Figma — Official Remote MCP (1-click OAuth 2.1)
-        Arc::new(McpBackedConnector::new(
-            ConnectorDescriptor {
-                id: "figma".to_string(),
-                display_name: "Figma".to_string(),
-                tagline:
-                    "Read design frames, variables, components, and specs directly via Figma MCP."
-                        .to_string(),
-                category: ConnectorCategory::Productivity,
-                backend: ConnectorBackendKind::McpRemote,
-                icon_key: "figma".to_string(),
-                docs_url: Some(
-                    "https://help.figma.com/hc/en-us/articles/32132100833559-Guide-to-the-Dev-Mode-MCP-Server"
-                        .to_string(),
-                ),
-                capabilities: tools_only_caps(),
-                auth_modes: vec![ConnectorAuthMode {
-                    id: "mcp-oauth".to_string(),
-                    label: "1-Click OAuth".to_string(),
-                    badge: Some("Recommended".to_string()),
-                    description: "Sign in with Figma in your browser to inspect frames and tokens."
-                        .to_string(),
-                    unlocked_capabilities: tools_only_caps(),
-                    flow: AuthFlowSpec::McpOAuth {
-                        mcp_endpoint_url: "https://mcp.figma.com/mcp".to_string(),
-                        readonly_endpoint_url: None,
-                        fallback_scopes: vec![],
-                        scopes_summary: vec![
-                            "Read selected Figma frames, design tokens, and component specs"
-                                .to_string(),
-                        ],
-                    },
-                }],
-                mcp_endpoint_aliases: vec!["https://mcp.figma-gov.com/mcp".to_string()],
-                account_config_schema: vec![],
-                binding_config_schema: vec![],
-            },
-            "https://mcp.figma.com/mcp",
-            None,
-        )),
-        // 10. Atlassian (Jira + Confluence) — Official Remote MCP (1-click OAuth 2.1)
-        Arc::new(McpBackedConnector::new(
-            ConnectorDescriptor {
-                id: "atlassian".to_string(),
-                display_name: "Atlassian".to_string(),
-                tagline:
-                    "Search and manage Jira issues and Confluence pages via Atlassian Rovo MCP."
-                        .to_string(),
-                category: ConnectorCategory::IssueTracking,
-                backend: ConnectorBackendKind::McpRemote,
-                icon_key: "atlassian".to_string(),
-                docs_url: Some("https://www.atlassian.com/platform/remote-mcp-server".to_string()),
-                capabilities: tools_only_caps(),
-                auth_modes: vec![ConnectorAuthMode {
-                    id: "mcp-oauth".to_string(),
-                    label: "1-Click OAuth".to_string(),
-                    badge: Some("Recommended".to_string()),
-                    description: "Sign in with Atlassian for Jira and Confluence in your browser."
-                        .to_string(),
-                    unlocked_capabilities: tools_only_caps(),
-                    flow: AuthFlowSpec::McpOAuth {
-                        mcp_endpoint_url: "https://mcp.atlassian.com/v2/mcp".to_string(),
-                        readonly_endpoint_url: None,
-                        fallback_scopes: vec![],
-                        scopes_summary: vec![
-                            "Search and read Jira issues and Confluence pages".to_string(),
-                            "Create or update tickets and pages with Permission Gate approval"
-                                .to_string(),
-                        ],
-                    },
-                }],
-                mcp_endpoint_aliases: vec![],
-                account_config_schema: vec![],
-                binding_config_schema: vec![],
-            },
-            "https://mcp.atlassian.com/v2/mcp",
-            None,
-        )),
-    ]
+                field_label: "GitHub PAT",
+                placeholder: "github_pat_...",
+                prefix_hint: Some("github_pat_"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "sentry",
+            display_name: "Sentry",
+            tagline: "Investigate production stack traces, issues, and releases via Sentry MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://docs.sentry.io/product/sentry-mcp/",
+            oauth_endpoint_url: "https://mcp.sentry.dev/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Sentry in your browser.",
+            scopes_summary: &["Query Sentry issues, events, and stack traces"],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "vercel",
+            display_name: "Vercel",
+            tagline: "Inspect deployments, runtime logs, domains, and projects via Vercel MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://vercel.com/docs/mcp/vercel-mcp",
+            oauth_endpoint_url: "https://mcp.vercel.com",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Vercel in your browser. Tokens stay in your OS Keychain.",
+            scopes_summary: &[
+                "List projects, inspect deployments, and stream build or runtime logs",
+                "Mutating operations require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "Access Token",
+                description: "Connect using a Vercel personal access token.",
+                helper_label: "Create Vercel Token",
+                helper_url: "https://vercel.com/account/tokens",
+                hints: &[
+                    "Open Vercel Account Settings -> Tokens and create a scoped token.",
+                    "Paste the token below; Seri stores it in your OS Keychain.",
+                ],
+                field_label: "Vercel Token",
+                placeholder: "Paste Vercel access token...",
+                prefix_hint: None,
+                smart_prefix_routing: false,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "cloudflare",
+            display_name: "Cloudflare",
+            tagline: "Query Workers, D1, R2, KV, DNS records, and observability logs via Cloudflare MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
+            oauth_endpoint_url: "https://mcp.cloudflare.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Authorize Cloudflare Remote MCP in your browser.",
+            scopes_summary: &[
+                "Inspect Workers, KV, D1, R2, DNS, and observability traces",
+                "Write actions require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "supabase",
+            display_name: "Supabase",
+            tagline: "Inspect Postgres schemas, run queries, and view Edge Function logs via Supabase MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://supabase.com/docs/guides/getting-started/mcp",
+            oauth_endpoint_url: "https://mcp.supabase.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: Some("https://mcp.supabase.com/mcp?read_only=true"),
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Supabase in your browser with optional read-only mode.",
+            scopes_summary: &[
+                "Inspect tables, migrations, advisors, and logs",
+                "Enable Read-Only to restrict queries to non-mutating SQL",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "posthog",
+            display_name: "PostHog",
+            tagline: "Analyze product funnels, feature flags, experiments, and errors via PostHog MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://posthog.com/docs/model-context-protocol",
+            oauth_endpoint_url: "https://mcp.posthog.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp-eu.posthog.com/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with PostHog in your browser.",
+            scopes_summary: &["Query insights, events, error tracking, and feature flags"],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "Personal API Key",
+                description: "Paste a PostHog personal API key (`phx_...`).",
+                helper_label: "Create PostHog API Key",
+                helper_url: "https://app.posthog.com/settings/user-api-keys",
+                hints: &[
+                    "Open PostHog User Settings -> Personal API Keys and create a key.",
+                    "Paste the key (`phx_...`) below.",
+                ],
+                field_label: "PostHog Personal API Key",
+                placeholder: "phx_...",
+                prefix_hint: Some("phx_"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "neon",
+            display_name: "Neon",
+            tagline: "Inspect serverless Postgres branches, schemas, and slow queries via Neon MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://neon.com/docs/ai/neon-mcp-server",
+            oauth_endpoint_url: "https://mcp.neon.tech/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Neon in your browser.",
+            scopes_summary: &[
+                "List projects, inspect Postgres branches and schemas, and run queries",
+                "Schema migrations require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "API Key",
+                description: "Connect using a Neon API key (`napi_...`).",
+                helper_label: "Create Neon API Key",
+                helper_url: "https://console.neon.tech/app/settings/api-keys",
+                hints: &[
+                    "Open Neon Console -> Account Settings -> API keys and create a key.",
+                    "Paste the key (`napi_...`) below.",
+                ],
+                field_label: "Neon API Key",
+                placeholder: "napi_...",
+                prefix_hint: Some("napi_"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "netlify",
+            display_name: "Netlify",
+            tagline: "Inspect sites, deploy previews, functions, and environment settings via Netlify MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://docs.netlify.com/build/build-with-ai/netlify-mcp-server/",
+            oauth_endpoint_url: "https://mcp.netlify.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Netlify in your browser.",
+            scopes_summary: &[
+                "Inspect Netlify sites, deploys, build logs, and env vars",
+                "Deploys and config changes require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "render",
+            display_name: "Render",
+            tagline: "Check services, deploys, logs, databases, and metrics via Render MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://render.com/docs/mcp-server",
+            oauth_endpoint_url: "https://mcp.render.com/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Render in your browser.",
+            scopes_summary: &[
+                "Inspect services, deploy statuses, logs, and runtime metrics",
+                "Service changes require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "API Key",
+                description: "Connect using a Render API key (`rnd_...`).",
+                helper_label: "Create Render API Key",
+                helper_url: "https://dashboard.render.com/u/settings#api-keys",
+                hints: &[
+                    "Open Render Account Settings -> API Keys and create a key.",
+                    "Paste the key (`rnd_...`) below.",
+                ],
+                field_label: "Render API Key",
+                placeholder: "rnd_...",
+                prefix_hint: Some("rnd_"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "gitlab",
+            display_name: "GitLab",
+            tagline: "Inspect merge requests, CI pipelines, issues, and repositories via GitLab MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/",
+            oauth_endpoint_url: "https://gitlab.com/api/v4/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with GitLab.com in your browser.",
+            scopes_summary: &[
+                "Read projects, merge requests, pipelines, and issues",
+                "Comments or edits require Permission Gate approval",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "Personal Access Token",
+                description: "Connect using a GitLab personal access token (`glpat-...`).",
+                helper_label: "Create GitLab PAT",
+                helper_url: "https://gitlab.com/-/user_settings/personal_access_tokens",
+                hints: &[
+                    "Create a personal access token with `mcp` or `read_api` scope.",
+                    "Paste the token (`glpat-...`) below.",
+                ],
+                field_label: "GitLab PAT",
+                placeholder: "glpat-...",
+                prefix_hint: Some("glpat-"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "datadog",
+            display_name: "Datadog",
+            tagline: "Search logs, monitors, APM traces, incidents, and dashboards via Datadog MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://docs.datadoghq.com/bits_ai/mcp_server/",
+            oauth_endpoint_url: "https://mcp.datadoghq.com/v1/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[
+                "https://mcp.datadoghq.eu/v1/mcp",
+                "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp",
+            ],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Datadog in your browser.",
+            scopes_summary: &[
+                "Query monitors, logs, metrics, traces, and active incidents",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        RemoteMcpPreset {
+            id: "honeycomb",
+            display_name: "Honeycomb",
+            tagline: "Query telemetry datasets, BubbleUp anomalies, and SLOs via Honeycomb MCP.",
+            category: ConnectorCategory::DevOps,
+            docs_url: "https://docs.honeycomb.io/troubleshoot/product-lifecycle/mcp/",
+            oauth_endpoint_url: "https://mcp.honeycomb.io/mcp",
+            api_key_endpoint_url: None,
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.eu1.honeycomb.io/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Honeycomb in your browser.",
+            scopes_summary: &[
+                "Inspect datasets, run trace queries, and check SLO burn rates",
+            ],
+            local_import: None,
+            api_key: None,
+        },
+        // ─────────────────────────────────────────────────────────────────────
+        // Research & Docs
+        // ─────────────────────────────────────────────────────────────────────
+        RemoteMcpPreset {
+            id: "context7",
+            display_name: "Context7",
+            tagline: "Fetch up-to-date library documentation and code examples via Context7 MCP.",
+            category: ConnectorCategory::Research,
+            docs_url: "https://context7.com/docs",
+            oauth_endpoint_url: "https://mcp.context7.com/mcp/oauth",
+            api_key_endpoint_url: Some("https://mcp.context7.com/mcp"),
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &["https://mcp.context7.com/mcp"],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Context7 in your browser for higher rate limits.",
+            scopes_summary: &[
+                "Resolve library IDs and retrieve current versioned API documentation",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "API Key",
+                description: "Connect with a Context7 API key (`ctx7sk-...`).",
+                helper_label: "Get Context7 API Key",
+                helper_url: "https://context7.com/dashboard",
+                hints: &[
+                    "Open Context7 Dashboard and copy your API key.",
+                    "Paste the key (`ctx7sk-...`) below.",
+                ],
+                field_label: "Context7 API Key",
+                placeholder: "ctx7sk-...",
+                prefix_hint: Some("ctx7sk-"),
+                smart_prefix_routing: true,
+                auth_header: None,
+            }),
+        },
+        RemoteMcpPreset {
+            id: "firecrawl",
+            display_name: "Firecrawl",
+            tagline: "Crawl websites, extract structured data, and scrape clean Markdown via Firecrawl MCP.",
+            category: ConnectorCategory::Research,
+            docs_url: "https://docs.firecrawl.dev/mcp-server",
+            oauth_endpoint_url: "https://mcp.firecrawl.dev/v2/mcp-oauth",
+            api_key_endpoint_url: Some("https://mcp.firecrawl.dev/v2/mcp-oauth"),
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[
+                "https://mcp.firecrawl.dev/v2/mcp",
+                "https://mcp.firecrawl.dev/mcp",
+            ],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Firecrawl in your browser.",
+            scopes_summary: &[
+                "Scrape pages, crawl documentation sites, and extract structured web data",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "API Key",
+                description: "Connect using a Firecrawl API key (`fc-...`).",
+                helper_label: "Get Firecrawl API Key",
+                helper_url: "https://www.firecrawl.dev/app/api-keys",
+                hints: &[
+                    "Open Firecrawl Dashboard -> API Keys and copy your key.",
+                    "Paste the key (`fc-...`) below.",
+                ],
+                field_label: "Firecrawl API Key",
+                placeholder: "fc-...",
+                prefix_hint: Some("fc-"),
+                smart_prefix_routing: true,
+                auth_header: Some(("x-firecrawl-api-key", "")),
+            }),
+        },
+        RemoteMcpPreset {
+            id: "exa",
+            display_name: "Exa",
+            tagline: "Run deep neural web research, company lookups, and code search via Exa MCP.",
+            category: ConnectorCategory::Research,
+            docs_url: "https://docs.exa.ai/reference/exa-mcp",
+            oauth_endpoint_url: "https://mcp.exa.ai/mcp",
+            api_key_endpoint_url: Some("https://mcp.exa.ai/mcp"),
+            readonly_endpoint_url: None,
+            mcp_endpoint_aliases: &[],
+            oauth_label: "1-Click OAuth",
+            oauth_badge: Some("Recommended"),
+            oauth_description: "Sign in with Exa in your browser.",
+            scopes_summary: &[
+                "Run semantic web research, deep company lookups, and technical code search",
+            ],
+            local_import: None,
+            api_key: Some(ApiKeyFallbackSpec {
+                label: "API Key",
+                description: "Connect with an Exa API key.",
+                helper_label: "Get Exa API Key",
+                helper_url: "https://dashboard.exa.ai/api-keys",
+                hints: &[
+                    "Open Exa Dashboard -> API Keys and copy your key.",
+                    "Paste the key below.",
+                ],
+                field_label: "Exa API Key",
+                placeholder: "Paste Exa API key...",
+                prefix_hint: None,
+                smart_prefix_routing: false,
+                auth_header: Some(("x-api-key", "")),
+            }),
+        },
+    ];
+
+    presets
+        .into_iter()
+        .map(build_remote_mcp_connector)
+        .collect()
 }

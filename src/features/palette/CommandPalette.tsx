@@ -12,12 +12,12 @@ import {
   History,
   Infinity as InfinityIcon,
   Layers,
+  LayoutGrid,
   type LucideIcon,
   MessageSquare,
   MessageSquarePlus,
   Mic,
   Network,
-  Plug,
   RotateCcw,
   Settings,
   Shield,
@@ -25,6 +25,7 @@ import {
   Sparkles,
   Swords,
   Terminal,
+  Wrench,
   Zap,
 } from "lucide-react";
 import {
@@ -150,10 +151,13 @@ export function CommandPalette() {
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const openSettings = useAppSelector((s) => s.openSettings);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
   const openArena = useAppSelector((s) => s.openArena);
   const openPersistent = useAppSelector((s) => s.openPersistent);
   const openSwarm = useAppSelector((s) => s.openSwarm);
   const openReflexes = useAppSelector((s) => s.openReflexes);
+  const openAutomationsHub = useAppSelector((s) => s.openAutomationsHub);
+  const openCreateAutomationModal = useAppSelector((s) => s.openCreateAutomationModal);
   const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
   const checkForUpdates = useAppSelector((s) => s.checkForUpdates);
   const selectProject = useAppSelector((s) => s.selectProject);
@@ -371,6 +375,29 @@ export function CommandPalette() {
         },
       },
       {
+        id: "action-open-automations",
+        group: "Actions",
+        label: "Open Automations",
+        subtitle: "View, test, and manage your scheduled background automations",
+        keywords: "automations schedules cron recurring hub background",
+        icon: Clock,
+        onSelect: () => {
+          openAutomationsHub();
+        },
+      },
+      {
+        id: "action-new-automation",
+        group: "Actions",
+        label: "New Automation",
+        subtitle: "Describe a recurring task in plain language or pick a template",
+        keywords: "new automation create schedule recurring cron template",
+        icon: Sparkles,
+        onSelect: () => {
+          openAutomationsHub();
+          openCreateAutomationModal();
+        },
+      },
+      {
         id: "action-open-reflexes",
         group: "Actions",
         label: "Reflexes",
@@ -379,6 +406,18 @@ export function CommandPalette() {
         icon: Zap,
         onSelect: () => {
           openReflexes();
+        },
+      },
+      {
+        id: "action-open-integrations",
+        group: "Actions",
+        label: "Integrations",
+        subtitle: "Browse connectors, chat bridges, custom MCP servers, and plugins",
+        keywords:
+          "integrations connectors plugins custom mcp registry slack telegram whatsapp discord linear github notion vercel cloudflare supabase",
+        icon: LayoutGrid,
+        onSelect: () => {
+          openIntegrations({ tab: "catalog" });
         },
       },
       {
@@ -505,19 +544,19 @@ export function CommandPalette() {
       {
         id: "settings-automations",
         group: "Settings",
-        label: "Automations & Reflexes",
-        subtitle: "Scheduled tasks, run history, and compiled 0-token Reflexes",
-        keywords: "settings automations schedules cron interval reflexes",
+        label: "Automations Preferences",
+        subtitle: "Background execution preferences and 0-token compiled Reflexes",
+        keywords: "settings automations preferences schedules cron interval reflexes tray",
         icon: Clock,
         onSelect: () => openSettings("automations"),
       },
       {
         id: "settings-extensions",
         group: "Settings",
-        label: "Extensions & Tools",
-        subtitle: "Plugins, MCP, Code Intelligence (LSP), Browser, and search routing",
-        keywords: "settings extensions plugins mcp hooks lsp browser cdp web search routing",
-        icon: Plug,
+        label: "Tools",
+        subtitle: "Code Intelligence (LSP), Browser, Search & Routing, Voice & Hooks Trust",
+        keywords: "settings tools hooks trust lsp browser cdp web search routing voice whisper",
+        icon: Wrench,
         onSelect: () => openSettings("extensions"),
       },
       {
@@ -639,7 +678,10 @@ export function CommandPalette() {
     historyHits,
     open,
     openArena,
+    openAutomationsHub,
+    openCreateAutomationModal,
     openEvolveModal,
+    openIntegrations,
     openPersistent,
     openReflexes,
     openSettings,
@@ -719,7 +761,7 @@ export function CommandPalette() {
         data-testid="command-palette"
         className="ds-modal ds-animate-modal relative z-10 flex w-full max-w-[600px] flex-col overflow-visible rounded-[12px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
       >
-        <div className="flex items-center gap-2.5 border-b border-[var(--ds-border-color)] px-3 py-2.5">
+        <div className="flex items-center gap-2.5 px-3.5 py-3">
           <div ref={categoryMenuRef} className="relative shrink-0">
             <button
               type="button"

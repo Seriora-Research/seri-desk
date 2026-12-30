@@ -299,7 +299,7 @@ export function ReflexModal() {
     >
       <div className="flex h-[620px] max-h-[85vh] flex-col overflow-hidden bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-[var(--ds-border-color)] px-6 pt-5 pb-3.5">
+        <div className="flex shrink-0 items-center justify-between px-6 pt-5 pb-3">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
               <Zap className="h-4 w-4" strokeWidth={1.7} />
@@ -436,7 +436,7 @@ export function ReflexModal() {
                   </span>
                 </div>
 
-                <ol className="ds-border divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]">
+                <ol className="divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-recessed)]">
                   {draftSteps.map((step, idx) => {
                     const { Icon, title, detail } = describeReflexStep(step);
                     const isOpen = expandedCompileStepId === step.id;
@@ -583,7 +583,7 @@ export function ReflexModal() {
             </div>
 
             {/* Footer */}
-            <div className="flex shrink-0 items-center justify-end border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-6 py-3.5">
+            <div className="flex shrink-0 items-center justify-end bg-[var(--ds-bg-surface)] px-6 py-3.5">
               <div className="flex items-center gap-2">
                 <Button variant="ghost" size="sm" onClick={dismissReflexCompileDraft}>
                   Cancel
@@ -603,7 +603,7 @@ export function ReflexModal() {
         ) : (
           <div className="flex min-h-0 flex-1">
             {/* Sidebar list */}
-            <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-recessed)] p-3">
+            <aside className="flex w-60 shrink-0 flex-col bg-[var(--ds-bg-surface)] p-3">
               <div className="px-2.5 pb-2 text-[11px] font-medium text-[var(--ds-text-muted)]">
                 Saved Reflexes
               </div>
@@ -1060,7 +1060,7 @@ export function ReflexModal() {
                       </div>
                     )}
 
-                    <ol className="ds-border divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]">
+                    <ol className="divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-recessed)]">
                       {selectedReflex.steps.map((step, idx) => {
                         const { Icon, title, detail } = describeReflexStep(step);
                         const liveStep = activeRunForSelected
@@ -1261,7 +1261,7 @@ export function ReflexModal() {
                       <span className="block text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
                         Recent runs · {runs.length}
                       </span>
-                      <ul className="ds-border divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]">
+                      <ul className="divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-recessed)]">
                         {runs.slice(0, 6).map((run) => (
                           <li
                             key={run.id}

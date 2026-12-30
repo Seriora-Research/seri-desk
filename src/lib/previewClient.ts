@@ -11,6 +11,7 @@ import type {
   AudioInputDeviceView,
   BackgroundProcessLogsView_Serialize,
   BackgroundProcessSummary_Serialize,
+  BlueprintChildSpec_Serialize,
   BrowserNavDirection,
   BrowserRuntimeStatus_Serialize,
   BrowserViewportState,
@@ -35,6 +36,7 @@ import type {
   GenerateSessionTitleInput_Deserialize,
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
+  InstantiateTreeBlueprintResult_Serialize,
   InterruptResponse_Deserialize,
   KeyValidationResult_Serialize,
   LocalEndpointRecord,
@@ -44,6 +46,7 @@ import type {
   LocalWhisperModelId,
   LspLanguage,
   LspStatusOverview_Serialize,
+  MarkReadOutcome,
   McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
@@ -98,6 +101,7 @@ import type {
   TodoItem,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
+  TreeBlueprint_Serialize,
   TurnEvent_Deserialize,
   UpdateCheckResult_Serialize,
   UpdateInstallResult_Serialize,
@@ -656,6 +660,27 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
     runtimeKind: session.runtimeKind ?? "native",
     acpAgentId: session.acpAgentId ?? null,
     acpSessionId: session.acpSessionId ?? null,
+    integrationThread: session.integrationThread
+      ? {
+          connectorId: session.integrationThread.connectorId,
+          accountId: session.integrationThread.accountId ?? null,
+          kind: session.integrationThread.kind,
+          scopeLabel: session.integrationThread.scopeLabel,
+          scopedToolsOnly: session.integrationThread.scopedToolsOnly,
+          readOnly: session.integrationThread.readOnly,
+          watchIntervalMins: session.integrationThread.watchIntervalMins ?? null,
+          unreadCount: session.integrationThread.unreadCount,
+          digestSummary: session.integrationThread.digestSummary,
+          digestUpdatedAtMs: session.integrationThread.digestUpdatedAtMs,
+          routeInherited: session.integrationThread.routeInherited ?? true,
+          linkedExternalChatId: session.integrationThread.linkedExternalChatId ?? null,
+        }
+      : null,
+    pinned: session.pinned ?? false,
+    archived: session.archived ?? false,
+    markedUnread: session.markedUnread ?? false,
+    sortOrder: session.sortOrder ?? null,
+    lastMessageAtMs: session.lastMessageAtMs ?? null,
     createdAtMs: session.createdAtMs,
     updatedAtMs: session.updatedAtMs,
   };
@@ -700,12 +725,19 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     kind: "general",
     roots: [],
     archived: false,
+    pinned: false,
+    defaultRoute: null,
     createdAtMs: baseNow,
     updatedAtMs: baseNow,
   };
   projects.set(generalProject.id, generalProject);
   for (const project of seed.projects ?? []) {
-    projects.set(project.id, { ...project, roots: [...project.roots] });
+    projects.set(project.id, {
+      ...project,
+      pinned: Boolean(project.pinned),
+      defaultRoute: project.defaultRoute ?? null,
+      roots: [...project.roots],
+    });
   }
 
   const sessions = new Map<string, SessionSummary_Serialize>();
@@ -799,7 +831,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   }
   const schedulesMap = new Map<string, ScheduleRecord_Serialize>();
   for (const sched of seed.schedules ?? []) {
-    schedulesMap.set(sched.id, { ...sched });
+    schedulesMap.set(sched.id, { ...sched, targetSessionId: sched.targetSessionId ?? null });
   }
   const scheduleRunsById = new Map<string, ScheduleRunRecord_Serialize[]>();
   for (const [sid, list] of Object.entries(seed.scheduleRunsById ?? {})) {
@@ -852,7 +884,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     ? { ...seed.desktopPreferences }
     : {
         notificationsEnabled: true,
-        trayEnabled: false,
+        trayEnabled: true,
+        autostartEnabled: true,
         quickLauncherShortcut: null,
         autoUpdateOnStartup: true,
         autoResumeInterruptedTasks: true,
@@ -2232,7 +2265,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       id: "posthog",
       displayName: "PostHog",
       tagline: "Analyze product funnels, feature flags, experiments, and errors via PostHog MCP.",
-      category: "productivity",
+      category: "dev-ops",
       backend: "mcp-remote",
       iconKey: "posthog",
       docsUrl: "https://posthog.com/docs/model-context-protocol",
@@ -2261,7 +2294,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       id: "figma",
       displayName: "Figma",
       tagline: "Read design frames, variables, components, and specs directly via Figma MCP.",
-      category: "productivity",
+      category: "design",
       backend: "mcp-remote",
       iconKey: "figma",
       docsUrl:
@@ -2316,10 +2349,281 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       accountConfigSchema: [],
       bindingConfigSchema: [],
     },
+    ...(
+      [
+        [
+          "asana",
+          "Asana",
+          "Track tasks, milestones, portfolios, and project updates via Asana MCP.",
+          "issue-tracking",
+          "https://mcp.asana.com/v2/mcp",
+          "https://developers.asana.com/docs/using-asanas-model-context-protocol-mcp-server",
+          ["https://mcp.asana.com/sse"],
+        ],
+        [
+          "clickup",
+          "ClickUp",
+          "Manage spaces, lists, tasks, sprints, and docs via ClickUp MCP.",
+          "issue-tracking",
+          "https://mcp.clickup.com/mcp",
+          "https://help.clickup.com/hc/en-us/articles/33335772678423-What-is-ClickUp-MCP",
+          [],
+        ],
+        [
+          "monday",
+          "monday.com",
+          "Inspect boards, columns, timelines, and team workflows via monday.com MCP.",
+          "productivity",
+          "https://mcp.monday.com/mcp",
+          "https://developer.monday.com/apps/docs/monday-mcp",
+          [],
+        ],
+        [
+          "airtable",
+          "Airtable",
+          "Query bases, tables, views, and structured records via Airtable MCP.",
+          "productivity",
+          "https://mcp.airtable.com/mcp",
+          "https://support.airtable.com/docs/airtable-mcp",
+          [],
+        ],
+        [
+          "todoist",
+          "Todoist",
+          "Review daily tasks, projects, and due lists via Todoist MCP.",
+          "productivity",
+          "https://ai.todoist.net/mcp",
+          "https://ai.todoist.net/",
+          ["https://mcp.todoist.com/mcp"],
+        ],
+        [
+          "granola",
+          "Granola",
+          "Search meeting notes, transcripts, and action items via Granola MCP.",
+          "knowledge",
+          "https://mcp.granola.ai/mcp",
+          "https://docs.granola.ai/help-center/sharing/integrations/mcp",
+          [],
+        ],
+        [
+          "dropbox",
+          "Dropbox",
+          "Search folders, inspect documents, and read cloud files via Dropbox MCP.",
+          "knowledge",
+          "https://mcp.dropbox.com/mcp",
+          "https://www.dropbox.com/",
+          [],
+        ],
+        [
+          "box",
+          "Box",
+          "Search enterprise files, contracts, and shared folders via Box MCP.",
+          "knowledge",
+          "https://mcp.box.com",
+          "https://developer.box.com/guides/box-mcp/",
+          ["https://mcp.box.com/mcp"],
+        ],
+        [
+          "stripe",
+          "Stripe",
+          "Query revenue, subscriptions, invoices, customers, and disputes via Stripe MCP.",
+          "business",
+          "https://mcp.stripe.com",
+          "https://docs.stripe.com/mcp",
+          [],
+        ],
+        [
+          "hubspot",
+          "HubSpot",
+          "Search CRM contacts, companies, deals, and pipeline activity via HubSpot MCP.",
+          "business",
+          "https://mcp.hubspot.com",
+          "https://developers.hubspot.com/mcp",
+          [],
+        ],
+        [
+          "intercom",
+          "Intercom",
+          "Review customer conversations, support tickets, and help articles via Intercom MCP.",
+          "business",
+          "https://mcp.intercom.com/mcp",
+          "https://developers.intercom.com/docs/guides/mcp",
+          ["https://mcp.eu.intercom.com/mcp", "https://mcp.au.intercom.com/mcp"],
+        ],
+        [
+          "zapier",
+          "Zapier",
+          "Bridge Seri to thousands of business apps and Zaps through Zapier MCP.",
+          "business",
+          "https://mcp.zapier.com/api/v1/connect",
+          "https://zapier.com/mcp",
+          ["https://mcp.zapier.com/api/mcp/mcp"],
+        ],
+        [
+          "calendly",
+          "Calendly",
+          "Check upcoming bookings, invitees, and scheduling availability via Calendly MCP.",
+          "business",
+          "https://mcp.calendly.com",
+          "https://developer.calendly.com/",
+          [],
+        ],
+        [
+          "canva",
+          "Canva",
+          "Search brand kits, generate presentations, and manage visual designs via Canva MCP.",
+          "design",
+          "https://mcp.canva.com/mcp",
+          "https://www.canva.dev/docs/connect/",
+          [],
+        ],
+        [
+          "miro",
+          "Miro",
+          "Inspect collaborative boards, diagrams, sticky notes, and roadmaps via Miro MCP.",
+          "design",
+          "https://mcp.miro.com/",
+          "https://developers.miro.com/docs/miro-mcp",
+          [],
+        ],
+        [
+          "webflow",
+          "Webflow",
+          "Inspect sites, CMS collections, pages, and publishing status via Webflow MCP.",
+          "design",
+          "https://mcp.webflow.com/mcp",
+          "https://developers.webflow.com/mcp",
+          ["https://mcp.eu.webflow.com/mcp"],
+        ],
+        [
+          "neon",
+          "Neon",
+          "Inspect serverless Postgres branches, schemas, and slow queries via Neon MCP.",
+          "dev-ops",
+          "https://mcp.neon.tech/mcp",
+          "https://neon.com/docs/ai/neon-mcp-server",
+          [],
+        ],
+        [
+          "netlify",
+          "Netlify",
+          "Inspect sites, deploy previews, functions, and environment settings via Netlify MCP.",
+          "dev-ops",
+          "https://mcp.netlify.com/mcp",
+          "https://docs.netlify.com/build/build-with-ai/netlify-mcp-server/",
+          [],
+        ],
+        [
+          "render",
+          "Render",
+          "Check services, deploys, logs, databases, and metrics via Render MCP.",
+          "dev-ops",
+          "https://mcp.render.com/mcp",
+          "https://render.com/docs/mcp-server",
+          [],
+        ],
+        [
+          "gitlab",
+          "GitLab",
+          "Inspect merge requests, CI pipelines, issues, and repositories via GitLab MCP.",
+          "dev-ops",
+          "https://gitlab.com/api/v4/mcp",
+          "https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/",
+          [],
+        ],
+        [
+          "datadog",
+          "Datadog",
+          "Search logs, monitors, APM traces, incidents, and dashboards via Datadog MCP.",
+          "dev-ops",
+          "https://mcp.datadoghq.com/v1/mcp",
+          "https://docs.datadoghq.com/bits_ai/mcp_server/",
+          [
+            "https://mcp.datadoghq.eu/v1/mcp",
+            "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp",
+          ],
+        ],
+        [
+          "honeycomb",
+          "Honeycomb",
+          "Query telemetry datasets, BubbleUp anomalies, and SLOs via Honeycomb MCP.",
+          "dev-ops",
+          "https://mcp.honeycomb.io/mcp",
+          "https://docs.honeycomb.io/troubleshoot/product-lifecycle/mcp/",
+          ["https://mcp.eu1.honeycomb.io/mcp"],
+        ],
+        [
+          "context7",
+          "Context7",
+          "Fetch up-to-date library documentation and code examples via Context7 MCP.",
+          "research",
+          "https://mcp.context7.com/mcp/oauth",
+          "https://context7.com/docs",
+          ["https://mcp.context7.com/mcp"],
+        ],
+        [
+          "firecrawl",
+          "Firecrawl",
+          "Crawl websites, extract structured data, and scrape clean Markdown via Firecrawl MCP.",
+          "research",
+          "https://mcp.firecrawl.dev/v2/mcp-oauth",
+          "https://docs.firecrawl.dev/mcp-server",
+          ["https://mcp.firecrawl.dev/v2/mcp", "https://mcp.firecrawl.dev/mcp"],
+        ],
+        [
+          "exa",
+          "Exa",
+          "Run deep neural web research, company lookups, and code search via Exa MCP.",
+          "research",
+          "https://mcp.exa.ai/mcp",
+          "https://docs.exa.ai/reference/exa-mcp",
+          [],
+        ],
+      ] as const
+    ).map(
+      ([
+        id,
+        displayName,
+        tagline,
+        category,
+        mcpEndpointUrl,
+        docsUrl,
+        aliases,
+      ]): ConnectorDescriptor_Serialize => ({
+        id,
+        displayName,
+        tagline,
+        category,
+        backend: "mcp-remote",
+        iconKey: id,
+        docsUrl,
+        capabilities: defaultConnectorToolsCaps,
+        authModes: [
+          {
+            id: "mcp-oauth",
+            label: "1-Click OAuth",
+            badge: "Recommended",
+            description: `Sign in with ${displayName} in your browser.`,
+            unlockedCapabilities: defaultConnectorToolsCaps,
+            flow: {
+              kind: "mcp-oauth",
+              mcpEndpointUrl,
+              readonlyEndpointUrl: null,
+              fallbackScopes: [],
+              scopesSummary: [tagline],
+            },
+          },
+        ],
+        mcpEndpointAliases: [...aliases],
+        accountConfigSchema: [],
+        bindingConfigSchema: [],
+      }),
+    ),
   ];
   const connectorAccounts = new Map<string, ConnectorAccountView_Serialize>();
   const connectorBindings = new Map<string, ConnectorBindingRecord>();
   const pendingPairings = new Map<string, PendingPairingCandidate_Serialize>();
+  const treeBlueprints = new Map<string, TreeBlueprint_Serialize>();
   let connectorSeq = 1;
 
   const emitConnectorStatus = (event: ConnectorStatusChangedEvent_Serialize) => {
@@ -2494,10 +2798,16 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         .sort((a, b) => {
           if (a.kind === "general" && b.kind !== "general") return -1;
           if (a.kind !== "general" && b.kind === "general") return 1;
+          const pinnedDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+          if (pinnedDiff !== 0) return pinnedDiff;
           if (b.updatedAtMs !== a.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
           return b.createdAtMs - a.createdAtMs;
         })
-        .map((project) => ({ ...project, roots: [...project.roots] }));
+        .map((project) => ({
+          ...project,
+          pinned: Boolean(project.pinned),
+          roots: [...project.roots],
+        }));
     },
     async createProject(input) {
       const name = input.name.trim();
@@ -2511,6 +2821,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         kind: "workspace",
         roots: dedupeRoots(input.roots),
         archived: false,
+        pinned: false,
+        defaultRoute: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -2527,6 +2839,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         if (input.archived === true) {
           throw new Error("The default General project cannot be archived.");
         }
+        if (input.pinned === true) {
+          throw new Error("The default General project cannot be pinned.");
+        }
         if (input.roots && dedupeRoots(input.roots).length > 0) {
           throw new Error("The default General project cannot bind workspace roots.");
         }
@@ -2537,6 +2852,23 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (nextName.length === 0) {
         throw new Error("Project name cannot be empty.");
       }
+      const hasDefaultRoutePatch = Object.hasOwn(input, "defaultRoute");
+      const nextDefaultRoute = hasDefaultRoutePatch
+        ? input.defaultRoute
+          ? {
+              providerId: input.defaultRoute.providerId.trim(),
+              modelId: input.defaultRoute.modelId.trim(),
+              credentialKind: input.defaultRoute.credentialKind.trim(),
+              credentialId: input.defaultRoute.credentialId?.trim() || null,
+              reasoningEffort: input.defaultRoute.reasoningEffort?.trim() || null,
+            }
+          : null
+        : (existing.defaultRoute ?? null);
+      const touchUpdated =
+        input.name !== undefined ||
+        input.roots !== undefined ||
+        input.archived !== undefined ||
+        hasDefaultRoutePatch;
 
       const updated: Project = {
         ...existing,
@@ -2549,7 +2881,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           input.archived !== undefined && input.archived !== null
             ? input.archived
             : existing.archived,
-        updatedAtMs: nextTimestamp(),
+        pinned:
+          input.pinned !== undefined && input.pinned !== null
+            ? input.pinned
+            : Boolean(existing.pinned),
+        defaultRoute: nextDefaultRoute,
+        updatedAtMs: touchUpdated ? nextTimestamp() : existing.updatedAtMs,
       };
       projects.set(id, updated);
       return { ...updated, roots: [...updated.roots] };
@@ -2577,30 +2914,45 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async listSessions(projectId) {
       return Array.from(sessions.values())
         .filter((session) => session.projectId === projectId)
+        .map((session) => {
+          let lastMessageAtMs = session.lastMessageAtMs ?? null;
+          for (const msg of messages) {
+            if (msg.sessionId === session.id) {
+              const ts = msg.createdAtMs ?? session.updatedAtMs;
+              if (lastMessageAtMs === null || ts > lastMessageAtMs) {
+                lastMessageAtMs = ts;
+              }
+            }
+          }
+          return { ...session, lastMessageAtMs };
+        })
         .sort((a, b) => {
+          const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+          if (pinDiff !== 0) return pinDiff;
           if (b.updatedAtMs !== a.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
           return b.createdAtMs - a.createdAtMs;
-        })
-        .map((session) => ({ ...session }));
+        });
     },
     async createSession(input) {
-      if (!projects.has(input.projectId)) {
+      const project = projects.get(input.projectId);
+      if (!project) {
         throw new Error(`Project '${input.projectId}' not found.`);
       }
       const trimmedTitle = input.title?.trim() ?? "";
       const title = trimmedTitle.length > 0 ? trimmedTitle : DEFAULT_SESSION_TITLE;
       const now = nextTimestamp();
+      const def = project.defaultRoute ?? null;
       const session: SessionSummary_Serialize = {
         id: nextId("sess"),
         projectId: input.projectId,
         parentSessionId: null,
         forkFromSeq: null,
         title,
-        modelProvider: null,
-        modelId: null,
-        credentialKind: null,
-        credentialId: null,
-        reasoningEffort: null,
+        modelProvider: def?.providerId ?? null,
+        modelId: def?.modelId ?? null,
+        credentialKind: def?.credentialKind ?? null,
+        credentialId: def?.credentialId ?? null,
+        reasoningEffort: def?.reasoningEffort ?? null,
         agentName: null,
         systemPromptOverride: null,
         workspaceMode: "inherit",
@@ -2611,6 +2963,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         runtimeKind: "native",
         acpAgentId: null,
         acpSessionId: null,
+        integrationThread: null,
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        lastMessageAtMs: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -2618,7 +2976,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       return { ...session };
     },
     async createAgentSession(input) {
-      if (!projects.has(input.projectId)) {
+      const project = projects.get(input.projectId);
+      if (!project) {
         throw new Error(`Project '${input.projectId}' not found.`);
       }
       const handle = input.agentName?.trim().replace(/^@/, "").toLowerCase() || null;
@@ -2626,18 +2985,33 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const now = nextTimestamp();
       const id = nextId("sess");
       const isWorktree = (input.workspaceMode ?? "inherit") === "worktree";
-      const isAcp = input.modelProvider === "antigravity-acp";
+      const hasExplicit = Boolean(input.modelProvider?.trim() && input.modelId?.trim());
+      const def = !hasExplicit ? (project.defaultRoute ?? null) : null;
+      const resolvedProvider = hasExplicit
+        ? (input.modelProvider ?? null)
+        : (def?.providerId ?? input.modelProvider ?? null);
+      const resolvedModel = hasExplicit
+        ? (input.modelId ?? null)
+        : (def?.modelId ?? input.modelId ?? null);
+      const resolvedKind = hasExplicit
+        ? (input.credentialKind ?? null)
+        : (def?.credentialKind ?? input.credentialKind ?? null);
+      const resolvedCredId = hasExplicit
+        ? (input.credentialId ?? null)
+        : (def?.credentialId ?? input.credentialId ?? null);
+      const resolvedEffort = input.reasoningEffort ?? def?.reasoningEffort ?? null;
+      const isAcp = resolvedProvider === "antigravity-acp";
       const session: SessionSummary_Serialize = {
         id,
         projectId: input.projectId,
         parentSessionId: input.parentSessionId ?? null,
         forkFromSeq: null,
         title,
-        modelProvider: input.modelProvider ?? null,
-        modelId: input.modelId ?? null,
-        credentialKind: input.credentialKind ?? null,
-        credentialId: input.credentialId ?? null,
-        reasoningEffort: input.reasoningEffort ?? null,
+        modelProvider: resolvedProvider,
+        modelId: resolvedModel,
+        credentialKind: resolvedKind,
+        credentialId: resolvedCredId,
+        reasoningEffort: resolvedEffort,
         agentName: handle,
         systemPromptOverride: input.systemPromptOverride?.trim() || null,
         workspaceMode: input.workspaceMode ?? "inherit",
@@ -2648,6 +3022,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         runtimeKind: isAcp ? "acp" : "native",
         acpAgentId: isAcp ? "antigravity" : null,
         acpSessionId: null,
+        integrationThread: null,
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        lastMessageAtMs: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -3208,19 +3588,26 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const trimmedTitle = newTitle?.trim() ?? "";
       const title = trimmedTitle.length > 0 ? trimmedTitle : `${parent.title} (fork)`;
       const now = nextTimestamp();
+      const parentMessages = messages
+        .filter((msg) => msg.sessionId === sessionId && msg.seq <= upToSeq)
+        .sort((a, b) => a.seq - b.seq);
+      const effectiveForkSeq =
+        upToSeq >= 0xffffffff ? (parentMessages[parentMessages.length - 1]?.seq ?? 0) : upToSeq;
       const child: SessionSummary_Serialize = {
         ...parent,
         id: nextId("sess"),
         parentSessionId: parent.id,
-        forkFromSeq: upToSeq,
+        forkFromSeq: effectiveForkSeq,
         title,
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        integrationThread: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
       sessions.set(child.id, child);
-      const parentMessages = messages
-        .filter((msg) => msg.sessionId === sessionId && msg.seq <= upToSeq)
-        .sort((a, b) => a.seq - b.seq);
       for (const msg of parentMessages) {
         messages.push({
           ...msg,
@@ -3254,6 +3641,221 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       };
       sessions.set(sessionId, updated);
       return { ...updated };
+    },
+    async updateSessionRoute(input) {
+      const existing = sessions.get(input.sessionId);
+      if (!existing) {
+        throw new Error(`Session '${input.sessionId}' not found.`);
+      }
+      const now = nextTimestamp();
+      if (input.inheritFromParent) {
+        if (!existing.integrationThread) {
+          throw new Error("only integration sub-threads can inherit a route from a parent");
+        }
+        const parent = existing.parentSessionId ? sessions.get(existing.parentSessionId) : null;
+        const projDef = projects.get(existing.projectId)?.defaultRoute ?? null;
+        const hasParentRoute = Boolean(
+          parent?.modelProvider && parent.modelId && parent.credentialKind,
+        );
+        const updated: SessionSummary_Serialize = {
+          ...existing,
+          modelProvider: hasParentRoute
+            ? (parent?.modelProvider ?? null)
+            : (projDef?.providerId ?? null),
+          modelId: hasParentRoute ? (parent?.modelId ?? null) : (projDef?.modelId ?? null),
+          credentialKind: hasParentRoute
+            ? (parent?.credentialKind ?? null)
+            : (projDef?.credentialKind ?? null),
+          credentialId: hasParentRoute
+            ? (parent?.credentialId ?? null)
+            : (projDef?.credentialId ?? null),
+          reasoningEffort: hasParentRoute
+            ? (parent?.reasoningEffort ?? null)
+            : (projDef?.reasoningEffort ?? null),
+          updatedAtMs: now,
+          integrationThread: {
+            ...existing.integrationThread,
+            routeInherited: true,
+          },
+        };
+        sessions.set(updated.id, updated);
+        return { session: { ...updated }, cascadedChildren: [] };
+      }
+
+      const providerId = input.providerId?.trim() ?? "";
+      const modelId = input.modelId?.trim() ?? "";
+      const credentialKind = input.credentialKind ?? "";
+      if (!providerId || !modelId || !credentialKind) {
+        throw new Error("session route requires providerId, modelId, and credentialKind");
+      }
+      const credentialId = input.credentialId?.trim() || null;
+      const reasoningEffort = input.reasoningEffort ?? null;
+      const updated: SessionSummary_Serialize = {
+        ...existing,
+        modelProvider: providerId,
+        modelId,
+        credentialKind,
+        credentialId,
+        reasoningEffort,
+        updatedAtMs: now,
+        integrationThread: existing.integrationThread
+          ? { ...existing.integrationThread, routeInherited: false }
+          : null,
+      };
+      sessions.set(updated.id, updated);
+
+      const cascadedChildren: SessionSummary_Serialize[] = [];
+      if (!existing.integrationThread) {
+        for (const [id, child] of sessions.entries()) {
+          if (
+            child.parentSessionId === existing.id &&
+            child.integrationThread &&
+            child.integrationThread.routeInherited !== false
+          ) {
+            const nextChild: SessionSummary_Serialize = {
+              ...child,
+              modelProvider: providerId,
+              modelId,
+              credentialKind,
+              credentialId,
+              reasoningEffort,
+              updatedAtMs: now,
+            };
+            sessions.set(id, nextChild);
+            cascadedChildren.push({ ...nextChild });
+          }
+        }
+      }
+
+      return { session: { ...updated }, cascadedChildren };
+    },
+    async updateSessionMetadata(sessionId, input) {
+      const existing = sessions.get(sessionId);
+      if (!existing) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      const isChild = existing.integrationThread !== null;
+      if (isChild) {
+        if (input.archived !== undefined && input.archived !== null) {
+          throw new Error(
+            "integration sub-threads cannot be archived independently; archive the parent conversation instead",
+          );
+        }
+        if (input.pinned === true) {
+          throw new Error("integration sub-threads cannot be pinned independently");
+        }
+      }
+      const updated: SessionSummary_Serialize = {
+        ...existing,
+        pinned: input.pinned ?? existing.pinned,
+        archived: input.archived ?? existing.archived,
+        markedUnread: input.markedUnread ?? existing.markedUnread,
+      };
+      sessions.set(sessionId, updated);
+      if (input.archived !== undefined && input.archived !== null && !isChild) {
+        for (const [id, s] of sessions.entries()) {
+          if (s.parentSessionId === sessionId && s.integrationThread !== null) {
+            sessions.set(id, { ...s, archived: input.archived });
+          }
+        }
+      }
+      return { ...updated };
+    },
+    async markSessionRead(sessionId, includeChildren = true): Promise<MarkReadOutcome> {
+      const existing = sessions.get(sessionId);
+      if (!existing) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      let sessionsCleared = 0;
+      let mailCleared = 0;
+      let integrationThreadsCleared = 0;
+      const clearOne = (s: SessionSummary_Serialize) => {
+        const next = { ...s };
+        if (next.markedUnread) {
+          next.markedUnread = false;
+          sessionsCleared += 1;
+        }
+        if (next.unreadMailCount > 0) {
+          mailCleared += next.unreadMailCount;
+          next.unreadMailCount = 0;
+        }
+        if (next.integrationThread && next.integrationThread.unreadCount > 0) {
+          integrationThreadsCleared += 1;
+          next.integrationThread = { ...next.integrationThread, unreadCount: 0 };
+        }
+        sessions.set(next.id, next);
+      };
+      clearOne(existing);
+      if (includeChildren && existing.integrationThread === null) {
+        for (const s of Array.from(sessions.values())) {
+          if (s.parentSessionId === sessionId && s.integrationThread !== null) {
+            clearOne(s);
+          }
+        }
+      }
+      return { sessionsCleared, mailCleared, integrationThreadsCleared };
+    },
+    async markProjectRead(projectId): Promise<MarkReadOutcome> {
+      if (!projects.has(projectId)) {
+        throw new Error(`Project '${projectId}' not found.`);
+      }
+      let sessionsCleared = 0;
+      let mailCleared = 0;
+      let integrationThreadsCleared = 0;
+      for (const s of Array.from(sessions.values())) {
+        if (s.projectId !== projectId) continue;
+        const next = { ...s };
+        if (next.markedUnread) {
+          next.markedUnread = false;
+          sessionsCleared += 1;
+        }
+        if (next.unreadMailCount > 0) {
+          mailCleared += next.unreadMailCount;
+          next.unreadMailCount = 0;
+        }
+        if (next.integrationThread && next.integrationThread.unreadCount > 0) {
+          integrationThreadsCleared += 1;
+          next.integrationThread = { ...next.integrationThread, unreadCount: 0 };
+        }
+        sessions.set(next.id, next);
+      }
+      return { sessionsCleared, mailCleared, integrationThreadsCleared };
+    },
+    async markAllSessionsRead(): Promise<MarkReadOutcome> {
+      let sessionsCleared = 0;
+      let mailCleared = 0;
+      let integrationThreadsCleared = 0;
+      for (const s of Array.from(sessions.values())) {
+        const next = { ...s };
+        if (next.markedUnread) {
+          next.markedUnread = false;
+          sessionsCleared += 1;
+        }
+        if (next.unreadMailCount > 0) {
+          mailCleared += next.unreadMailCount;
+          next.unreadMailCount = 0;
+        }
+        if (next.integrationThread && next.integrationThread.unreadCount > 0) {
+          integrationThreadsCleared += 1;
+          next.integrationThread = { ...next.integrationThread, unreadCount: 0 };
+        }
+        sessions.set(next.id, next);
+      }
+      return { sessionsCleared, mailCleared, integrationThreadsCleared };
+    },
+    async reorderSessions(projectId, orderedSessionIds) {
+      if (!projects.has(projectId)) {
+        throw new Error(`Project '${projectId}' not found.`);
+      }
+      orderedSessionIds.forEach((sid, idx) => {
+        const existing = sessions.get(sid);
+        if (existing && existing.projectId === projectId) {
+          sessions.set(sid, { ...existing, sortOrder: idx });
+        }
+      });
+      return Array.from(sessions.values())
+        .filter((session) => session.projectId === projectId)
+        .map((session) => ({ ...session }));
     },
     async generateSessionTitle(input) {
       const existing = sessions.get(input.sessionId);
@@ -4648,6 +5250,10 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         }
       }
       const now = nextTimestamp();
+      const defaultMisfirePolicy =
+        input.cadenceKind === "interval" && Number(cadenceValue) < 1800
+          ? ("skip-missed" as const)
+          : ("catch-up-once" as const);
       const record: ScheduleRecord_Serialize = {
         id: nextId("sched"),
         projectId: input.projectId,
@@ -4655,12 +5261,37 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         prompt: targetKind === "reflex" ? prompt : prompt,
         targetKind,
         reflexId: targetKind === "reflex" ? reflexId : null,
+        targetSessionId: null,
+        reflexParams: targetKind === "reflex" ? (input.reflexParams ?? {}) : {},
         cadenceKind: input.cadenceKind,
         cadenceValue,
         timezone: input.timezone?.trim() || "UTC",
         allowWebTools: targetKind === "reflex" ? false : input.allowWebTools,
+        capabilityGrants: (input.capabilityGrants ?? []).map((g) => ({
+          ...g,
+          readOnly: g.readOnly ?? true,
+        })),
+        deliveryTargets: (input.deliveryTargets ?? []).map((t) =>
+          t.kind === "seri-inbox"
+            ? { kind: "seri-inbox" as const, desktopNotification: t.desktopNotification ?? true }
+            : {
+                kind: "connector-channel" as const,
+                accountId: t.accountId,
+                connectorId: t.connectorId,
+                targetChatId: t.targetChatId ?? null,
+                targetLabel: t.targetLabel ?? null,
+              },
+        ),
+        notifyOnlyOnActionable: input.notifyOnlyOnActionable ?? false,
         retentionDays: input.retentionDays ?? 30,
         maxDurationSeconds: input.maxDurationSeconds ?? 300,
+        misfirePolicy: input.misfirePolicy ?? defaultMisfirePolicy,
+        misfireWindowSeconds: input.misfireWindowSeconds ?? 43_200,
+        modelProvider: input.modelProvider ?? null,
+        modelId: input.modelId ?? null,
+        credentialKind: input.credentialKind ?? null,
+        credentialId: input.credentialId ?? null,
+        reasoningEffort: input.reasoningEffort ?? null,
         enabled: input.enabled ?? true,
         phase: "idle",
         nextRunAtMs: input.nextRunAtMs ?? now + 60_000,
@@ -4692,14 +5323,63 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         prompt: input.prompt != null ? input.prompt.trim() : existing.prompt,
         targetKind: nextTargetKind,
         reflexId: nextReflexId,
+        reflexParams:
+          nextTargetKind === "reflex" ? (input.reflexParams ?? existing.reflexParams) : {},
         cadenceKind: input.cadenceKind ?? existing.cadenceKind,
         cadenceValue:
           input.cadenceValue != null ? input.cadenceValue.trim() : existing.cadenceValue,
         timezone: input.timezone != null ? input.timezone.trim() : existing.timezone,
         allowWebTools:
           nextTargetKind === "reflex" ? false : (input.allowWebTools ?? existing.allowWebTools),
+        capabilityGrants: input.capabilityGrants
+          ? input.capabilityGrants.map((g) => ({ ...g, readOnly: g.readOnly ?? true }))
+          : existing.capabilityGrants,
+        deliveryTargets: input.deliveryTargets
+          ? input.deliveryTargets.map((t) =>
+              t.kind === "seri-inbox"
+                ? {
+                    kind: "seri-inbox" as const,
+                    desktopNotification: t.desktopNotification ?? true,
+                  }
+                : {
+                    kind: "connector-channel" as const,
+                    accountId: t.accountId,
+                    connectorId: t.connectorId,
+                    targetChatId: t.targetChatId ?? null,
+                    targetLabel: t.targetLabel ?? null,
+                  },
+            )
+          : existing.deliveryTargets,
+        notifyOnlyOnActionable: input.notifyOnlyOnActionable ?? existing.notifyOnlyOnActionable,
         retentionDays: input.retentionDays ?? existing.retentionDays,
         maxDurationSeconds: input.maxDurationSeconds ?? existing.maxDurationSeconds,
+        misfirePolicy: input.misfirePolicy ?? existing.misfirePolicy,
+        misfireWindowSeconds: input.misfireWindowSeconds ?? existing.misfireWindowSeconds,
+        modelProvider: input.clearModelRoute
+          ? null
+          : input.modelProvider !== undefined
+            ? (input.modelProvider ?? null)
+            : existing.modelProvider,
+        modelId: input.clearModelRoute
+          ? null
+          : input.modelId !== undefined
+            ? (input.modelId ?? null)
+            : existing.modelId,
+        credentialKind: input.clearModelRoute
+          ? null
+          : input.credentialKind !== undefined
+            ? (input.credentialKind ?? null)
+            : existing.credentialKind,
+        credentialId: input.clearModelRoute
+          ? null
+          : input.credentialId !== undefined
+            ? (input.credentialId ?? null)
+            : existing.credentialId,
+        reasoningEffort: input.clearModelRoute
+          ? null
+          : input.reasoningEffort !== undefined
+            ? (input.reasoningEffort ?? null)
+            : existing.reasoningEffort,
         enabled: input.enabled ?? existing.enabled,
         nextRunAtMs: input.nextRunAtMs !== undefined ? input.nextRunAtMs : existing.nextRunAtMs,
         updatedAtMs: nextTimestamp(),
@@ -4764,10 +5444,26 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             projectId: existing.projectId,
             sessionId: null,
             status: "ok" as const,
+            triggerReason: "manual" as const,
             startedAtMs: nextTimestamp(),
             finishedAtMs: nextTimestamp(),
             summary: defaultSummary,
             error: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 0,
+            slotScheduledAtMs: null,
+            dedupeHash: null,
+            deliveryReceipts: [
+              {
+                targetLabel: "Seri Inbox",
+                connectorId: null,
+                delivered: true,
+                skippedQuiet: false,
+                error: null,
+              },
+            ],
+            wasQuiet: false,
             createdAtMs: nextTimestamp(),
           };
       const prev = scheduleRunsById.get(id) ?? [];
@@ -4778,6 +5474,189 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         updatedAtMs: nextTimestamp(),
       });
       return { ...run };
+    },
+    async runSchedulePreview(id) {
+      const existing = schedulesMap.get(id);
+      if (!existing) {
+        throw new Error(`Schedule '${id}' not found.`);
+      }
+      return {
+        scheduleId: existing.id,
+        status: "ok",
+        summary: `Preview result for "${existing.name}".`,
+        error: null,
+        wasQuiet: false,
+        wouldDeliverTo:
+          existing.deliveryTargets.length > 0
+            ? existing.deliveryTargets.map((t) =>
+                t.kind === "seri-inbox"
+                  ? "Seri Inbox"
+                  : `${t.connectorId} (${t.targetLabel ?? "Direct Message"})`,
+              )
+            : ["Seri Inbox"],
+        sessionId: null,
+      };
+    },
+    async listAutomationCapabilities(projectId) {
+      const pid = projectId?.trim() || GENERAL_PROJECT_ID;
+      const allAccounts = Array.from(connectorAccounts.values());
+      const integrations = connectorDescriptors.map((desc) => {
+        const accounts = allAccounts
+          .filter((a) => a.connectorId === desc.id)
+          .map((a) => ({
+            accountId: a.id,
+            label: a.label,
+            status: a.status,
+            enabled: a.enabled,
+            pairedOwnerChatId: a.status === "connected" ? "owner-dm-preview" : null,
+          }));
+        return {
+          connectorId: desc.id,
+          displayName: desc.displayName,
+          category: desc.category,
+          summary: desc.tagline,
+          supportsReadTools: desc.capabilities.tools,
+          supportsDelivery: desc.capabilities.chatChannel,
+          accounts,
+        };
+      });
+      const userList = Array.from(userMcpServers.values());
+      const userNames = new Set(userList.map((s) => s.name));
+      const projectList = (mcpServersByProject.get(pid) ?? []).filter(
+        (s) => !userNames.has(s.name),
+      );
+      const mcpServers = [...userList, ...projectList].map((s) => ({
+        serverName: s.name,
+        transport: s.transportKind,
+        source: s.source,
+        approved: s.transportKind === "http" ? true : s.approvedStdio,
+        enabled: s.enabled,
+      }));
+      return { projectId: pid, integrations, mcpServers };
+    },
+    async draftAutomationFromPrompt(naturalLanguage, activeProjectId) {
+      const text = naturalLanguage.trim();
+      const lower = text.toLowerCase();
+      const isHourly = lower.includes("hour") || lower.includes("hora");
+      const isWeekdays = lower.includes("weekday") || lower.includes("lunes a viernes");
+      const allowWebTools =
+        lower.includes("web") ||
+        lower.includes("news") ||
+        lower.includes("noticias") ||
+        lower.includes("search") ||
+        lower.includes("busca");
+      const notifyOnlyOnActionable =
+        lower.includes("fail") ||
+        lower.includes("error") ||
+        lower.includes("alert") ||
+        lower.includes("si hay");
+      const deliveryTargets: ScheduleRecord_Serialize["deliveryTargets"] = [
+        { kind: "seri-inbox", desktopNotification: true },
+      ];
+      const capabilityGrants: ScheduleRecord_Serialize["capabilityGrants"] = [];
+      const missingConnections: Array<{ connectorId: string; displayName: string; role: string }> =
+        [];
+      const allAccounts = Array.from(connectorAccounts.values());
+      for (const desc of connectorDescriptors) {
+        const matched =
+          lower.includes(desc.id.toLowerCase()) ||
+          lower.includes(desc.displayName.toLowerCase()) ||
+          (desc.id === "whatsapp" && lower.includes("wsp"));
+        if (!matched) continue;
+        const activeAcc = allAccounts.find((a) => a.connectorId === desc.id && a.enabled);
+        if (desc.capabilities.chatChannel) {
+          if (activeAcc) {
+            deliveryTargets.push({
+              kind: "connector-channel",
+              accountId: activeAcc.id,
+              connectorId: desc.id,
+              targetChatId: "owner-dm-preview",
+              targetLabel: activeAcc.label,
+            });
+          } else {
+            missingConnections.push({
+              connectorId: desc.id,
+              displayName: desc.displayName,
+              role: "delivery",
+            });
+          }
+        } else if (desc.capabilities.tools) {
+          if (activeAcc) {
+            capabilityGrants.push({
+              kind: "connector-account",
+              accountId: activeAcc.id,
+              connectorId: desc.id,
+              readOnly: true,
+            });
+          } else {
+            missingConnections.push({
+              connectorId: desc.id,
+              displayName: desc.displayName,
+              role: "read",
+            });
+          }
+        }
+      }
+      return {
+        projectId: activeProjectId?.trim() || GENERAL_PROJECT_ID,
+        name: text.split(/\s+/).slice(0, 6).join(" ") || "New automation",
+        prompt: text,
+        cadenceKind: isHourly ? "interval" : "cron",
+        cadenceValue: isHourly ? "3600" : isWeekdays ? "0 9 * * 1-5" : "0 9 * * *",
+        timezone: "local",
+        humanSchedule: isHourly
+          ? "Every hour"
+          : isWeekdays
+            ? "Weekdays at 9:00 AM"
+            : "Every day at 9:00 AM",
+        allowWebTools,
+        capabilityGrants,
+        deliveryTargets,
+        notifyOnlyOnActionable,
+        missingConnections,
+      };
+    },
+    async cancelScheduleRun() {
+      return false;
+    },
+    async promoteAutomationSession(sessionId) {
+      const existing = sessions.get(sessionId);
+      if (existing) {
+        return { ...existing };
+      }
+      const now = nextTimestamp();
+      const created: SessionSummary_Serialize = {
+        id: sessionId,
+        projectId: GENERAL_PROJECT_ID,
+        parentSessionId: null,
+        forkFromSeq: null,
+        title: "Automation Run",
+        modelProvider: null,
+        modelId: null,
+        credentialKind: null,
+        reasoningEffort: null,
+        agentName: null,
+        systemPromptOverride: null,
+        credentialId: null,
+        workspaceMode: "inherit",
+        worktreePath: null,
+        worktreeBranch: null,
+        agentState: "idle",
+        unreadMailCount: 0,
+        runtimeKind: "native",
+        acpAgentId: null,
+        acpSessionId: null,
+        integrationThread: null,
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        lastMessageAtMs: null,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      sessions.set(sessionId, created);
+      return { ...created };
     },
     async listScheduleRuns(scheduleId, limit = 50) {
       const list = scheduleRunsById.get(scheduleId) ?? [];
@@ -5022,7 +5901,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async updateDesktopPreferences(preferences) {
       desktopPreferences = {
         notificationsEnabled: preferences.notificationsEnabled,
-        trayEnabled: preferences.trayEnabled,
+        trayEnabled: preferences.trayEnabled ?? desktopPreferences.trayEnabled,
+        autostartEnabled: preferences.autostartEnabled ?? desktopPreferences.autostartEnabled,
         quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
         autoUpdateOnStartup:
           preferences.autoUpdateOnStartup ?? desktopPreferences.autoUpdateOnStartup,
@@ -6326,6 +7206,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           runtimeKind: "native",
           acpAgentId: null,
           acpSessionId: null,
+          integrationThread: null,
+          pinned: false,
+          archived: false,
+          markedUnread: false,
+          sortOrder: null,
+          lastMessageAtMs: null,
           createdAtMs: now + idx,
           updatedAtMs: now + idx + 1000,
         };
@@ -7052,6 +7938,420 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       };
       connectorBindings.set(id, record);
       return { ...record };
+    },
+    async attachIntegrationThread(input): Promise<SessionSummary_Serialize> {
+      const parent = sessions.get(input.parentSessionId);
+      if (!parent) {
+        throw new Error(`Parent session '${input.parentSessionId}' not found.`);
+      }
+      const rootParentId =
+        parent.integrationThread != null ? (parent.parentSessionId ?? parent.id) : parent.id;
+      const rootParent = sessions.get(rootParentId) ?? parent;
+      const projDef = projects.get(parent.projectId)?.defaultRoute ?? null;
+      const hasExplicitRoute = Boolean(input.modelProvider?.trim() && input.modelId?.trim());
+      const hasParentRoute = Boolean(
+        rootParent.modelProvider && rootParent.modelId && rootParent.credentialKind,
+      );
+      const resolvedRoute = hasExplicitRoute
+        ? {
+            modelProvider: input.modelProvider?.trim() ?? null,
+            modelId: input.modelId?.trim() ?? null,
+            credentialKind: input.credentialKind ?? null,
+            credentialId: input.credentialId?.trim() || null,
+            reasoningEffort: input.reasoningEffort ?? null,
+          }
+        : hasParentRoute
+          ? {
+              modelProvider: rootParent.modelProvider,
+              modelId: rootParent.modelId,
+              credentialKind: rootParent.credentialKind,
+              credentialId: rootParent.credentialId,
+              reasoningEffort: input.reasoningEffort ?? rootParent.reasoningEffort,
+            }
+          : projDef
+            ? {
+                modelProvider: projDef.providerId,
+                modelId: projDef.modelId,
+                credentialKind: projDef.credentialKind,
+                credentialId: projDef.credentialId ?? null,
+                reasoningEffort: input.reasoningEffort ?? projDef.reasoningEffort ?? null,
+              }
+            : {
+                modelProvider: null,
+                modelId: null,
+                credentialKind: null,
+                credentialId: null,
+                reasoningEffort: input.reasoningEffort ?? null,
+              };
+      if (input.connectorId.startsWith("mcp:")) {
+        const serverName = input.connectorId.slice(4).trim();
+        const projectServers = mcpServersByProject.get(parent.projectId) ?? [];
+        const matched =
+          userMcpServers.get(serverName) ?? projectServers.find((s) => s.name === serverName);
+        if (!matched) {
+          throw new Error(`Unknown MCP server '${serverName}'.`);
+        }
+        const scopeLabel = input.scopeLabel?.trim() || matched.name;
+        const now = nextTimestamp();
+        const created: SessionSummary_Serialize = {
+          id: nextId("sess"),
+          projectId: parent.projectId,
+          parentSessionId: rootParentId,
+          forkFromSeq: null,
+          title: scopeLabel,
+          modelProvider: resolvedRoute.modelProvider,
+          modelId: resolvedRoute.modelId,
+          credentialKind: resolvedRoute.credentialKind,
+          credentialId: resolvedRoute.credentialId,
+          reasoningEffort: resolvedRoute.reasoningEffort,
+          agentName: null,
+          systemPromptOverride: null,
+          workspaceMode: "inherit",
+          worktreePath: null,
+          worktreeBranch: null,
+          agentState: "idle",
+          unreadMailCount: 0,
+          runtimeKind: "native",
+          acpAgentId: null,
+          acpSessionId: null,
+          integrationThread: {
+            connectorId: `mcp:${matched.name}`,
+            accountId: null,
+            kind: "mcp-thread",
+            scopeLabel,
+            scopedToolsOnly: input.scopedToolsOnly ?? true,
+            readOnly: input.readOnly ?? false,
+            watchIntervalMins: input.watchIntervalMins ?? null,
+            unreadCount: 0,
+            digestSummary: "",
+            digestUpdatedAtMs: 0,
+            routeInherited: !hasExplicitRoute,
+            linkedExternalChatId: null,
+          },
+          pinned: false,
+          archived: false,
+          markedUnread: false,
+          sortOrder: null,
+          lastMessageAtMs: null,
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        sessions.set(created.id, created);
+        return { ...created };
+      }
+      const desc = connectorDescriptors.find((d) => d.id === input.connectorId);
+      if (!desc) {
+        throw new Error(`Unknown connector '${input.connectorId}'.`);
+      }
+      const resolvedAccount = input.accountId
+        ? (connectorAccounts.get(input.accountId) ?? null)
+        : (Array.from(connectorAccounts.values()).find(
+            (acc) => acc.connectorId === input.connectorId && acc.enabled,
+          ) ?? null);
+      const kind = desc.capabilities.chatChannel ? "bridge" : "mcp-thread";
+      const scopeLabel = input.scopeLabel?.trim() || desc.displayName;
+      let linkedExternalChatId: string | null = null;
+      if (kind === "bridge" && resolvedAccount) {
+        const channelBinding = Array.from(connectorBindings.values()).find(
+          (b) => b.accountId === resolvedAccount.id && b.kind === "channel",
+        );
+        let parsedPolicy: {
+          ownerDmChatId?: string | null;
+          allowedChannelIds?: string[];
+        } = {};
+        if (channelBinding) {
+          try {
+            parsedPolicy = JSON.parse(channelBinding.routingPolicyJson);
+          } catch {
+            parsedPolicy = {};
+          }
+        }
+        linkedExternalChatId =
+          input.externalChatId?.trim() ||
+          parsedPolicy.allowedChannelIds?.find(
+            (cid) => cid.toLowerCase() === scopeLabel.toLowerCase(),
+          ) ||
+          parsedPolicy.ownerDmChatId?.trim() ||
+          null;
+      }
+      const now = nextTimestamp();
+      const created: SessionSummary_Serialize = {
+        id: nextId("sess"),
+        projectId: parent.projectId,
+        parentSessionId: rootParentId,
+        forkFromSeq: null,
+        title: scopeLabel,
+        modelProvider: resolvedRoute.modelProvider,
+        modelId: resolvedRoute.modelId,
+        credentialKind: resolvedRoute.credentialKind,
+        credentialId: resolvedRoute.credentialId,
+        reasoningEffort: resolvedRoute.reasoningEffort,
+        agentName: null,
+        systemPromptOverride: null,
+        workspaceMode: "inherit",
+        worktreePath: null,
+        worktreeBranch: null,
+        agentState: "idle",
+        unreadMailCount: 0,
+        runtimeKind: "native",
+        acpAgentId: null,
+        acpSessionId: null,
+        integrationThread: {
+          connectorId: input.connectorId,
+          accountId: resolvedAccount?.id ?? null,
+          kind,
+          scopeLabel,
+          scopedToolsOnly: input.scopedToolsOnly ?? kind === "mcp-thread",
+          readOnly: input.readOnly ?? false,
+          watchIntervalMins: input.watchIntervalMins ?? null,
+          unreadCount: 0,
+          digestSummary: "",
+          digestUpdatedAtMs: 0,
+          routeInherited: !hasExplicitRoute,
+          linkedExternalChatId,
+        },
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        lastMessageAtMs: null,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      sessions.set(created.id, created);
+      return { ...created };
+    },
+    async updateIntegrationThread(input): Promise<SessionSummary_Serialize> {
+      const existing = sessions.get(input.sessionId);
+      if (!existing?.integrationThread) {
+        throw new Error(`Integration thread '${input.sessionId}' not found.`);
+      }
+      const nextScope =
+        input.scopeLabel !== undefined && input.scopeLabel !== null
+          ? input.scopeLabel.trim()
+          : existing.integrationThread.scopeLabel;
+      const updated: SessionSummary_Serialize = {
+        ...existing,
+        title: nextScope.length > 0 ? nextScope : existing.title,
+        updatedAtMs: nextTimestamp(),
+        integrationThread: {
+          ...existing.integrationThread,
+          scopeLabel: nextScope,
+          scopedToolsOnly: input.scopedToolsOnly ?? existing.integrationThread.scopedToolsOnly,
+          readOnly: input.readOnly ?? existing.integrationThread.readOnly,
+          watchIntervalMins:
+            input.watchIntervalMins !== undefined
+              ? (input.watchIntervalMins ?? null)
+              : existing.integrationThread.watchIntervalMins,
+        },
+      };
+      sessions.set(updated.id, updated);
+      return { ...updated };
+    },
+    async markIntegrationThreadRead(sessionId): Promise<SessionSummary_Serialize> {
+      const existing = sessions.get(sessionId);
+      if (!existing) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      if (!existing.integrationThread) {
+        return { ...existing };
+      }
+      const updated: SessionSummary_Serialize = {
+        ...existing,
+        integrationThread: {
+          ...existing.integrationThread,
+          unreadCount: 0,
+        },
+      };
+      sessions.set(updated.id, updated);
+      return { ...updated };
+    },
+    async listTreeBlueprints(): Promise<TreeBlueprint_Serialize[]> {
+      return Array.from(treeBlueprints.values())
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+        .map((bp) => ({ ...bp, children: bp.children.map((ch) => ({ ...ch })) }));
+    },
+    async saveTreeBlueprintFromSession(input): Promise<TreeBlueprint_Serialize> {
+      const target = sessions.get(input.sessionId);
+      if (!target) {
+        throw new Error(`Session '${input.sessionId}' not found.`);
+      }
+      const rootId =
+        target.integrationThread != null ? (target.parentSessionId ?? target.id) : target.id;
+      const root = sessions.get(rootId) ?? target;
+      const name = input.name.trim();
+      if (!name) {
+        throw new Error("Blueprint name cannot be empty.");
+      }
+      const children: BlueprintChildSpec_Serialize[] = Array.from(sessions.values())
+        .filter((s) => s.integrationThread != null && s.parentSessionId === root.id)
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)
+        .map((child) => {
+          const meta = child.integrationThread as NonNullable<typeof child.integrationThread>;
+          return {
+            connectorId: meta.connectorId,
+            accountId: meta.accountId ?? null,
+            scopeLabel: meta.scopeLabel || child.title,
+            scopedToolsOnly: meta.scopedToolsOnly,
+            readOnly: meta.readOnly,
+            watchIntervalMins: meta.watchIntervalMins ?? null,
+            routeInherited: meta.routeInherited,
+            modelProvider: meta.routeInherited ? null : child.modelProvider,
+            modelId: meta.routeInherited ? null : child.modelId,
+            credentialKind: meta.routeInherited ? null : child.credentialKind,
+            credentialId: meta.routeInherited ? null : child.credentialId,
+            reasoningEffort: meta.routeInherited ? null : child.reasoningEffort,
+          };
+        });
+      const now = nextTimestamp();
+      const blueprint: TreeBlueprint_Serialize = {
+        id: nextId("bp"),
+        name,
+        description: input.description?.trim() ?? "",
+        agentName: root.agentName ?? null,
+        systemPromptOverride: root.systemPromptOverride ?? null,
+        workspaceMode: root.workspaceMode,
+        modelProvider: root.modelProvider ?? null,
+        modelId: root.modelId ?? null,
+        credentialKind: root.credentialKind ?? null,
+        credentialId: root.credentialId ?? null,
+        reasoningEffort: root.reasoningEffort ?? null,
+        children,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      treeBlueprints.set(blueprint.id, blueprint);
+      return { ...blueprint, children: blueprint.children.map((ch) => ({ ...ch })) };
+    },
+    async instantiateTreeBlueprint(input): Promise<InstantiateTreeBlueprintResult_Serialize> {
+      const blueprint = treeBlueprints.get(input.blueprintId);
+      if (!blueprint) {
+        throw new Error(`Tree blueprint '${input.blueprintId}' not found.`);
+      }
+      const project = projects.get(input.projectId);
+      if (!project) {
+        throw new Error(`Project '${input.projectId}' not found.`);
+      }
+      let agentName: string | null = null;
+      if (blueprint.agentName) {
+        const used = new Set(
+          Array.from(sessions.values())
+            .filter((s) => s.projectId === project.id && s.agentName)
+            .map((s) => (s.agentName as string).toLowerCase()),
+        );
+        const base = blueprint.agentName.toLowerCase();
+        if (!used.has(base)) {
+          agentName = base;
+        } else {
+          let suffix = 2;
+          while (used.has(`${base}-${suffix}`)) {
+            suffix += 1;
+          }
+          agentName = `${base}-${suffix}`;
+        }
+      }
+      const effectiveWorkspaceMode =
+        blueprint.workspaceMode === "worktree" && project.roots.length === 0
+          ? "inherit"
+          : blueprint.workspaceMode;
+      const projDef = project.defaultRoute ?? null;
+      const hasBpRoute = Boolean(blueprint.modelProvider && blueprint.modelId);
+      const now = nextTimestamp();
+      const parent: SessionSummary_Serialize = {
+        id: nextId("sess"),
+        projectId: project.id,
+        parentSessionId: null,
+        forkFromSeq: null,
+        title: input.title?.trim() || blueprint.name,
+        modelProvider: hasBpRoute ? blueprint.modelProvider : (projDef?.providerId ?? null),
+        modelId: hasBpRoute ? blueprint.modelId : (projDef?.modelId ?? null),
+        credentialKind: hasBpRoute ? blueprint.credentialKind : (projDef?.credentialKind ?? null),
+        credentialId: hasBpRoute ? blueprint.credentialId : (projDef?.credentialId ?? null),
+        reasoningEffort:
+          blueprint.reasoningEffort ?? (hasBpRoute ? null : (projDef?.reasoningEffort ?? null)),
+        agentName,
+        systemPromptOverride: blueprint.systemPromptOverride ?? null,
+        workspaceMode: effectiveWorkspaceMode,
+        worktreePath:
+          effectiveWorkspaceMode === "worktree" && project.roots[0]
+            ? `${project.roots[0]}/.seri-worktrees/${agentName ?? "agent"}`
+            : null,
+        worktreeBranch:
+          effectiveWorkspaceMode === "worktree" ? `seri/${agentName ?? "agent"}` : null,
+        agentState: "idle",
+        unreadMailCount: 0,
+        runtimeKind: "native",
+        acpAgentId: null,
+        acpSessionId: null,
+        integrationThread: null,
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        lastMessageAtMs: null,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      sessions.set(parent.id, parent);
+
+      const children: SessionSummary_Serialize[] = [];
+      for (const spec of blueprint.children) {
+        const desc = spec.connectorId.startsWith("mcp:")
+          ? null
+          : (connectorDescriptors.find((d) => d.id === spec.connectorId) ?? null);
+        const kind = desc?.capabilities.chatChannel ? "bridge" : "mcp-thread";
+        const usePinned = !spec.routeInherited && Boolean(spec.modelProvider && spec.modelId);
+        const childNow = nextTimestamp();
+        const child: SessionSummary_Serialize = {
+          id: nextId("sess"),
+          projectId: project.id,
+          parentSessionId: parent.id,
+          forkFromSeq: null,
+          title: spec.scopeLabel || desc?.displayName || spec.connectorId,
+          modelProvider: usePinned ? spec.modelProvider : parent.modelProvider,
+          modelId: usePinned ? spec.modelId : parent.modelId,
+          credentialKind: usePinned ? spec.credentialKind : parent.credentialKind,
+          credentialId: usePinned ? spec.credentialId : parent.credentialId,
+          reasoningEffort: usePinned ? spec.reasoningEffort : parent.reasoningEffort,
+          agentName: null,
+          systemPromptOverride: null,
+          workspaceMode: "inherit",
+          worktreePath: null,
+          worktreeBranch: null,
+          agentState: "idle",
+          unreadMailCount: 0,
+          runtimeKind: "native",
+          acpAgentId: null,
+          acpSessionId: null,
+          integrationThread: {
+            connectorId: spec.connectorId,
+            accountId: spec.accountId ?? null,
+            kind,
+            scopeLabel: spec.scopeLabel,
+            scopedToolsOnly: spec.scopedToolsOnly,
+            readOnly: spec.readOnly,
+            watchIntervalMins: spec.watchIntervalMins ?? null,
+            unreadCount: 0,
+            digestSummary: "",
+            digestUpdatedAtMs: 0,
+            routeInherited: !usePinned,
+            linkedExternalChatId: null,
+          },
+          pinned: false,
+          archived: false,
+          markedUnread: false,
+          sortOrder: null,
+          lastMessageAtMs: null,
+          createdAtMs: childNow,
+          updatedAtMs: childNow,
+        };
+        sessions.set(child.id, child);
+        children.push({ ...child });
+      }
+      return { parent: { ...parent }, children };
+    },
+    async deleteTreeBlueprint(blueprintId): Promise<boolean> {
+      return treeBlueprints.delete(blueprintId);
     },
     subscribeConnectorStatusEvents(listener) {
       connectorStatusListeners.add(listener);

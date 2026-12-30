@@ -14,7 +14,11 @@ import type {
   ArenaDefaultsConfig_Serialize,
   ArenaRunView_Serialize,
   AttachedImageView,
+  AttachIntegrationThreadInput_Deserialize,
   AudioInputDeviceView,
+  AutomationCapabilitiesCatalog_Serialize,
+  AutomationDraft_Serialize,
+  AutomationPreviewResult_Serialize,
   BackgroundProcessLogsView_Serialize,
   BackgroundProcessSummary_Serialize,
   BrowserConfig_Deserialize,
@@ -49,6 +53,8 @@ import type {
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
   ImportConnectorLocalInput_Deserialize,
+  InstantiateTreeBlueprintInput_Deserialize,
+  InstantiateTreeBlueprintResult_Serialize,
   InterruptRequest_Deserialize,
   InterruptResponse_Deserialize,
   IsolationLevel,
@@ -59,6 +65,7 @@ import type {
   LocalWhisperModelId,
   LspConfig_Deserialize,
   LspStatusOverview_Serialize,
+  MarkReadOutcome,
   McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
@@ -100,6 +107,7 @@ import type {
   RunPolicyEvolveInput_Deserialize,
   SaveReflexInput_Deserialize,
   SaveSubagentRoleRoutesInput,
+  SaveTreeBlueprintInput_Deserialize,
   SaveUserMcpServerInput_Deserialize,
   SaveVoiceConfigInput_Deserialize,
   SaveWebSearchConfigInput_Deserialize,
@@ -128,16 +136,19 @@ import type {
   TodoItem,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
+  TreeBlueprint_Serialize,
   TurnEvent_Deserialize,
   UndoToMessageOutcome_Serialize,
   UpdateCheckResult_Serialize,
   UpdateConnectorAccountCmdInput_Deserialize,
   UpdateInstallResult_Serialize,
+  UpdateIntegrationThreadCmdInput_Deserialize,
   UpdateLocalEndpointInput_Deserialize,
   UpdateProgressEvent,
   UpdateProjectInput_Deserialize,
   UpdateScheduleInput_Deserialize,
   UpdateSessionAgentConfigRequest_Deserialize,
+  UpdateSessionMetadataInput_Deserialize,
   UpsertConnectorBindingInput_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
   VoiceConfigView_Serialize,
@@ -179,6 +190,17 @@ export interface ActiveModeRunningIds {
   swarm: Record<string, boolean>;
 }
 
+export type MainView = "chat" | "integrations" | "automations";
+
+export type IntegrationsTab = "catalog" | "installed";
+
+export interface OpenIntegrationsOptions {
+  tab?: IntegrationsTab;
+  connectorId?: string | null;
+  accountId?: string | null;
+  openAddMcp?: boolean;
+}
+
 export type SettingsSection =
   | "general"
   | "projects"
@@ -186,14 +208,13 @@ export type SettingsSection =
   | "permissions"
   | "review"
   | "automations"
-  | "integrations"
   | "extensions"
   | "diagnostics";
 
 export type SettingsSubTab =
   | "accounts"
   | "catalog"
-  | "plugins"
+  | "hooks"
   | "lsp"
   | "browser"
   | "search-routing"
@@ -309,6 +330,18 @@ export interface AppState {
   sessionsByProject: Record<string, SessionSummary[]>;
   sessionsById: Record<string, SessionSummary>;
   activeSessionId: string | null;
+  activeMainView: MainView;
+  integrationsTab: IntegrationsTab;
+  integrationsFocusConnectorId: string | null;
+  integrationsFocusAccountId: string | null;
+  integrationsOpenAddMcpNonce: number;
+  selectedAutomationId: string | null;
+  automationsCreateModalOpen: boolean;
+  automationsCreateModalInitialPrompt: string;
+  automationsEditingId: string | null;
+  automationCapabilities: AutomationCapabilitiesCatalog_Serialize | null;
+  automationCapabilitiesLoading: boolean;
+  seenAutomationRunAtById: Record<string, number>;
   sidebarOpen: boolean;
   settingsOpen: boolean;
   activeSettingsSection: SettingsSection;
@@ -414,6 +447,7 @@ export interface AppState {
   commandPaletteCategory: SearchModalCategory;
   checkpointsOpen: boolean;
   composerDraftRequest: ComposerDraftRequest | null;
+  hasDraftBySessionId: Record<string, boolean>;
   navHistory: NavHistoryEntry[];
   navIndex: number;
   reflexes: ReflexRecord_Serialize[];
@@ -457,6 +491,9 @@ export interface AppState {
   connectorBindings: ConnectorBindingRecord[];
   connectorsLoading: boolean;
   connectorAuthProgress: ConnectorAuthProgressEvent_Deserialize | null;
+  attachIntegrationModalParentId: string | null;
+  treeBlueprints: TreeBlueprint_Serialize[];
+  treeBlueprintsLoading: boolean;
 }
 
 export interface BootstrapOptions {
@@ -478,8 +515,26 @@ export interface AppActions {
   startNewConversation: (projectId?: string) => Promise<void>;
   createSession: (title?: string | null, projectId?: string) => Promise<SessionSummary | null>;
   deleteSession: (id: string) => Promise<boolean>;
+  updateSessionMetadata: (
+    sessionId: string,
+    input: UpdateSessionMetadataInput_Deserialize,
+  ) => Promise<SessionSummary | null>;
+  markSessionRead: (
+    sessionId: string,
+    includeChildren?: boolean,
+  ) => Promise<MarkReadOutcome | null>;
+  markProjectRead: (projectId: string) => Promise<MarkReadOutcome | null>;
+  markAllSessionsRead: () => Promise<MarkReadOutcome | null>;
+  reorderSessions: (projectId: string, orderedSessionIds: string[]) => Promise<void>;
+  forkSessionLatest: (sessionId: string) => Promise<SessionSummary | null>;
+  getComposerDraft: (scopeKey: string) => string;
+  setComposerDraft: (scopeKey: string, text: string) => void;
   pickFolders: () => Promise<string[]>;
   toggleSidebar: () => void;
+  openIntegrations: (options?: OpenIntegrationsOptions) => void;
+  closeIntegrations: () => void;
+  setIntegrationsTab: (tab: IntegrationsTab) => void;
+  clearIntegrationsFocus: () => void;
   openSettings: (section?: SettingsSection, subTab?: SettingsSubTab | null) => void;
   closeSettings: () => void;
   setActiveSettingsSection: (section: SettingsSection, subTab?: SettingsSubTab | null) => void;
@@ -627,6 +682,7 @@ export interface AppActions {
   exportMarkdown: (sessionId: string) => Promise<string | null>;
   setSelectedModel: (model: SelectedModel | null) => void;
   selectModelWithPrefs: (model: SelectedModel, patch: ModelExecutionPrefs) => void;
+  inheritParentSessionRoute: (sessionId: string) => Promise<SessionSummary_Serialize | null>;
   setSelectedEffort: (effort: ReasoningEffort) => void;
   setSelectedContextWindow: (tokens: number | null) => void;
   setSelectedSpeedMode: (mode: SpeedMode) => void;
@@ -744,6 +800,31 @@ export interface AppActions {
   pauseSchedule: (id: string, reason?: string | null) => Promise<ScheduleRecord_Serialize>;
   resumeSchedule: (id: string) => Promise<ScheduleRecord_Serialize>;
   runScheduleNow: (id: string) => Promise<ScheduleRunRecord_Serialize>;
+  runSchedulePreview: (id: string) => Promise<AutomationPreviewResult_Serialize>;
+  cancelScheduleRun: (scheduleId: string) => Promise<boolean>;
+  promoteAutomationSession: (sessionId: string) => Promise<SessionSummary | null>;
+  loadAutomationCapabilities: (
+    projectId?: string | null,
+  ) => Promise<AutomationCapabilitiesCatalog_Serialize | null>;
+  draftAutomationFromPrompt: (
+    naturalLanguage: string,
+    activeProjectId?: string | null,
+  ) => Promise<AutomationDraft_Serialize>;
+  setActiveMainView: (view: MainView) => void;
+  openAutomationsHub: (scheduleId?: string | null) => void;
+  selectAutomation: (scheduleId: string | null) => void;
+  openCreateAutomationModal: (options?: {
+    initialPrompt?: string;
+    editScheduleId?: string | null;
+  }) => void;
+  closeCreateAutomationModal: () => void;
+  handleScheduleUpdated: (
+    payload: ScheduleRecord_Serialize | { id: string; deleted: true },
+  ) => void;
+  handleScheduleRunUpdated: (payload: {
+    scheduleId: string;
+    run: ScheduleRunRecord_Serialize;
+  }) => void;
   loadScheduleRuns: (
     scheduleId: string,
     limit?: number | null,
@@ -965,6 +1046,23 @@ export interface AppActions {
     senderId: string,
     projectId: string | null,
   ) => Promise<ConnectorBindingRecord>;
+  openAttachIntegrationModal: (parentSessionId: string) => void;
+  closeAttachIntegrationModal: () => void;
+  attachIntegrationThread: (
+    input: AttachIntegrationThreadInput_Deserialize,
+  ) => Promise<SessionSummary_Serialize | null>;
+  updateIntegrationThread: (
+    input: UpdateIntegrationThreadCmdInput_Deserialize,
+  ) => Promise<SessionSummary_Serialize | null>;
+  markIntegrationThreadRead: (sessionId: string) => Promise<SessionSummary_Serialize | null>;
+  loadTreeBlueprints: () => Promise<TreeBlueprint_Serialize[]>;
+  saveTreeBlueprintFromSession: (
+    input: SaveTreeBlueprintInput_Deserialize,
+  ) => Promise<TreeBlueprint_Serialize | null>;
+  instantiateTreeBlueprint: (
+    input: InstantiateTreeBlueprintInput_Deserialize,
+  ) => Promise<InstantiateTreeBlueprintResult_Serialize | null>;
+  deleteTreeBlueprint: (blueprintId: string) => Promise<boolean>;
   handleConnectorStatusChanged: (event: ConnectorStatusChangedEvent_Deserialize) => void;
   handleConnectorAuthProgress: (event: ConnectorAuthProgressEvent_Deserialize) => void;
   clearConnectorAuthProgress: () => void;
@@ -1286,6 +1384,18 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     sessionsByProject: {},
     sessionsById: {},
     activeSessionId: null,
+    activeMainView: "chat",
+    integrationsTab: "catalog",
+    integrationsFocusConnectorId: null,
+    integrationsFocusAccountId: null,
+    integrationsOpenAddMcpNonce: 0,
+    selectedAutomationId: null,
+    automationsCreateModalOpen: false,
+    automationsCreateModalInitialPrompt: "",
+    automationsEditingId: null,
+    automationCapabilities: null,
+    automationCapabilitiesLoading: false,
+    seenAutomationRunAtById: {},
     sidebarOpen: true,
     settingsOpen: false,
     activeSettingsSection: "general",
@@ -1391,6 +1501,7 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     commandPaletteCategory: "all",
     checkpointsOpen: false,
     composerDraftRequest: null,
+    hasDraftBySessionId: {},
     navHistory: [],
     navIndex: -1,
     reflexes: [],
@@ -1434,6 +1545,9 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     connectorBindings: [],
     connectorsLoading: false,
     connectorAuthProgress: null,
+    attachIntegrationModalParentId: null,
+    treeBlueprints: [],
+    treeBlueprintsLoading: false,
   };
 }
 
@@ -1535,8 +1649,20 @@ export type WorkspaceSlice = Pick<
   | "startNewConversation"
   | "createSession"
   | "deleteSession"
+  | "updateSessionMetadata"
+  | "markSessionRead"
+  | "markProjectRead"
+  | "markAllSessionsRead"
+  | "reorderSessions"
+  | "forkSessionLatest"
+  | "getComposerDraft"
+  | "setComposerDraft"
   | "pickFolders"
   | "toggleSidebar"
+  | "openIntegrations"
+  | "closeIntegrations"
+  | "setIntegrationsTab"
+  | "clearIntegrationsFocus"
   | "openSettings"
   | "closeSettings"
   | "setActiveSettingsSection"
@@ -1633,6 +1759,7 @@ export type ModelsSlice = Pick<
   | "deleteLocalModelOverride"
   | "setSelectedModel"
   | "selectModelWithPrefs"
+  | "inheritParentSessionRoute"
   | "setSelectedEffort"
   | "setSelectedContextWindow"
   | "setSelectedSpeedMode"
@@ -1716,6 +1843,18 @@ export type ExtensionsSlice = Pick<
   | "pauseSchedule"
   | "resumeSchedule"
   | "runScheduleNow"
+  | "runSchedulePreview"
+  | "cancelScheduleRun"
+  | "promoteAutomationSession"
+  | "loadAutomationCapabilities"
+  | "draftAutomationFromPrompt"
+  | "setActiveMainView"
+  | "openAutomationsHub"
+  | "selectAutomation"
+  | "openCreateAutomationModal"
+  | "closeCreateAutomationModal"
+  | "handleScheduleUpdated"
+  | "handleScheduleRunUpdated"
   | "loadScheduleRuns"
   | "loadProjectHooks"
   | "approveHooksDir"
@@ -1821,6 +1960,15 @@ export type ConnectorsSlice = Pick<
   | "startConnectorPairing"
   | "listPendingPairings"
   | "confirmConnectorPairing"
+  | "openAttachIntegrationModal"
+  | "closeAttachIntegrationModal"
+  | "attachIntegrationThread"
+  | "updateIntegrationThread"
+  | "markIntegrationThreadRead"
+  | "loadTreeBlueprints"
+  | "saveTreeBlueprintFromSession"
+  | "instantiateTreeBlueprint"
+  | "deleteTreeBlueprint"
   | "handleConnectorStatusChanged"
   | "handleConnectorAuthProgress"
   | "clearConnectorAuthProgress"

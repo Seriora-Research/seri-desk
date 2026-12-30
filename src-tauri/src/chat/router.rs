@@ -45,6 +45,10 @@ use crate::credentials::{
 };
 use crate::state::{AppState, CatalogMemoryCache};
 
+use super::automation_tools::{
+    automation_tool_definitions, execute_automation_chat_tool, is_automation_chat_read_only_tool,
+    is_automation_chat_tool,
+};
 use super::coordinator::{
     execute_list_project_sessions, execute_read_session_summary, execute_send_session_message,
     execute_spawn_agent_session, SessionRouteSnapshot,
@@ -169,30 +173,46 @@ impl ModelStreamer for HydratingModelStreamer {
 }
 
 #[derive(Clone)]
-pub(super) struct RegisteredMcpTool {
-    spec: McpServerSpec,
-    original_name: String,
-    fingerprint: String,
+pub(crate) struct RegisteredMcpTool {
+    pub(crate) spec: McpServerSpec,
+    pub(crate) original_name: String,
+    pub(crate) fingerprint: String,
+    pub(crate) read_only: bool,
 }
 
 #[derive(Default)]
-pub(super) struct McpToolRegistry {
-    pub(super) definitions: Vec<ToolDefinition>,
-    pub(super) by_qualified_name: HashMap<String, RegisteredMcpTool>,
+pub(crate) struct McpToolRegistry {
+    pub(crate) definitions: Vec<ToolDefinition>,
+    pub(crate) by_qualified_name: HashMap<String, RegisteredMcpTool>,
 }
 
-pub(super) async fn discover_turn_mcp_tools(
+#[derive(Default, Clone, Debug)]
+pub(crate) struct McpToolScopeFilter {
+    pub(crate) server_name: Option<String>,
+    pub(crate) read_only_only: bool,
+}
+
+pub(crate) async fn discover_turn_mcp_tools(
     mcp: &McpClient,
     db: &Database,
     specs: &[McpServerSpec],
+    scope: Option<&McpToolScopeFilter>,
     cancel: &CancellationToken,
 ) -> McpToolRegistry {
     if specs.is_empty() || cancel.is_cancelled() {
         return McpToolRegistry::default();
     }
 
+    let server_filter = scope.and_then(|s| s.server_name.as_deref());
+    let read_only_only = scope.is_some_and(|s| s.read_only_only);
+
     let mut join_set = tokio::task::JoinSet::new();
     for (idx, spec) in specs.iter().cloned().enumerate() {
+        if let Some(target_server) = server_filter {
+            if spec.name != target_server {
+                continue;
+            }
+        }
         match is_server_approved(db, &spec) {
             Ok(true) => {}
             Ok(false) => continue,
@@ -264,18 +284,31 @@ pub(super) async fn discover_turn_mcp_tools(
 
     let mut registry = McpToolRegistry::default();
     for (_, spec, tools) in discovered_by_server {
-        let defs = mcp_tools_to_definitions(&tools);
-        for (tool, def) in tools.into_iter().zip(defs) {
+        let filtered_tools: Vec<McpToolDescriptor> = if read_only_only {
+            tools
+                .into_iter()
+                .filter(|tool| {
+                    seri_connectors::infer_tool_read_only(&tool.name, tool.read_only_hint, false)
+                })
+                .collect()
+        } else {
+            tools
+        };
+        let defs = mcp_tools_to_definitions(&filtered_tools);
+        for (tool, def) in filtered_tools.into_iter().zip(defs) {
             let qualified = def.name.clone();
             if registry.by_qualified_name.contains_key(&qualified) {
                 continue;
             }
+            let read_only =
+                seri_connectors::infer_tool_read_only(&tool.name, tool.read_only_hint, false);
             registry.by_qualified_name.insert(
                 qualified,
                 RegisteredMcpTool {
                     spec: spec.clone(),
                     original_name: tool.name,
                     fingerprint: tool.fingerprint,
+                    read_only,
                 },
             );
             registry.definitions.push(def);
@@ -595,6 +628,7 @@ pub(super) struct AgentToolRouter {
     pub(super) mcp_tools: McpToolRegistry,
     pub(super) connector_tools: ProjectConnectorTools,
     pub(super) mcp_allowed_by_policy: bool,
+    pub(super) allow_automation_tools: bool,
     pub(super) subagent_registry: Arc<AgentRegistry>,
     pub(super) subagent_role_routes: RoleRouteTable,
     pub(super) subagent_route_resolver: Arc<dyn SubagentRouteResolver>,
@@ -979,6 +1013,9 @@ impl ToolExecutor for AgentToolRouter {
             defs.push(skill_def);
         }
         defs.extend(coordinator_tool_definitions());
+        if self.allow_automation_tools {
+            defs.extend(automation_tool_definitions());
+        }
         if self.plan_mode {
             defs.push(submit_plan_tool_definition());
             defs.extend(
@@ -1014,6 +1051,7 @@ impl ToolExecutor for AgentToolRouter {
         self.base.is_read_only(name)
             || is_plan_mode_tool(name)
             || is_coordinator_read_only_tool(name)
+            || is_automation_chat_read_only_tool(name)
             || matches!(name, TODO_TOOL_NAME | SKILL_TOOL_NAME)
             || self
                 .connector_tools
@@ -1154,6 +1192,35 @@ impl ToolExecutor for AgentToolRouter {
                 }
             }),
             other => {
+                if self.allow_automation_tools && is_automation_chat_tool(other) {
+                    if self.plan_mode && !is_automation_chat_read_only_tool(other) {
+                        return Box::pin(async move {
+                            ToolExecutionOutcome::Denied {
+                                kind: DenialKind::Blocked,
+                                reason: format!(
+                                    "Automation tool \"{other}\" is disabled while Plan Mode is active."
+                                ),
+                                is_destructive: false,
+                                withhold_arguments: false,
+                            }
+                        });
+                    }
+                    let state = self.app_state.clone();
+                    let interrupts = Arc::clone(&self.interrupts);
+                    let emit = Arc::clone(&self.emit_event);
+                    return Box::pin(async move {
+                        execute_automation_chat_tool(
+                            &state,
+                            &interrupts,
+                            &emit,
+                            other,
+                            arguments,
+                            ctx,
+                            cancel,
+                        )
+                        .await
+                    });
+                }
                 if self.mcp_tools.by_qualified_name.contains_key(other) {
                     return Box::pin(self.execute_mcp_tool(other, arguments, ctx, cancel));
                 }

@@ -712,14 +712,30 @@ export function createStoreSliceContext(
     const activeSession = state.activeSessionId
       ? (state.sessionsById[state.activeSessionId] ?? null)
       : null;
-    const resolved = resolveSelectedModelForSession(visible, state.selectedModel, activeSession);
+    const activeProject = state.projects.find((p) => p.id === state.activeProjectId) ?? null;
+    const routeHint =
+      activeSession?.modelProvider && activeSession.modelId
+        ? activeSession
+        : activeProject?.defaultRoute
+          ? {
+              modelProvider: activeProject.defaultRoute.providerId,
+              modelId: activeProject.defaultRoute.modelId,
+              credentialKind: activeProject.defaultRoute.credentialKind,
+              credentialId: activeProject.defaultRoute.credentialId ?? null,
+            }
+          : activeSession;
+    const resolved = resolveSelectedModelForSession(visible, state.selectedModel, routeHint);
     const nextModel = selectedModelsEqual(state.selectedModel, resolved)
       ? state.selectedModel
       : resolved;
+    const effortHint = (activeSession?.reasoningEffort ??
+      activeProject?.defaultRoute?.reasoningEffort ??
+      null) as ReasoningEffort | null;
     const executionState = resolveModelExecutionState(
       nextModel,
       state.modelPrefsByKey,
       state.selectedEffort,
+      effortHint,
     );
     if (
       nextModel === state.selectedModel &&
@@ -878,6 +894,7 @@ export function createStoreSliceContext(
     const initialState = get();
     if (
       navUpdate === "record" &&
+      initialState.activeMainView === "chat" &&
       initialState.activeProjectId === targetProjectId &&
       initialState.activeSessionId === sessionId &&
       !initialState.checkpointsOpen &&
@@ -914,6 +931,7 @@ export function createStoreSliceContext(
       return {
         ...lruPatch,
         ...navPatch,
+        activeMainView: "chat",
         activeProjectId: targetProjectId,
         activeSessionId: sessionId,
         checkpointsOpen: false,
@@ -925,6 +943,16 @@ export function createStoreSliceContext(
     }
 
     try {
+      if (sessionId) {
+        const currentSummary = get().sessionsById[sessionId];
+        if ((currentSummary?.integrationThread?.unreadCount ?? 0) > 0) {
+          await get().markIntegrationThreadRead(sessionId);
+        }
+        if (currentSummary?.markedUnread) {
+          await get().updateSessionMetadata(sessionId, { markedUnread: false });
+        }
+      }
+
       if (switchingProject && !(targetProjectId in get().sessionsByProject)) {
         const sessions = await client.listSessions(targetProjectId);
         set((state) => ({
@@ -979,12 +1007,13 @@ export function createStoreSliceContext(
     const sessions = await client.listSessions(projectId);
     let nextActiveId: string | null = null;
     set((state) => {
+      const firstActive = sessions.find((session) => !session.archived) ?? sessions[0] ?? null;
       nextActiveId =
         preferredSessionId !== undefined
           ? preferredSessionId
           : sessions.some((session) => session.id === state.activeSessionId)
             ? state.activeSessionId
-            : (sessions[0]?.id ?? null);
+            : (firstActive?.id ?? null);
       return {
         sessionsByProject: {
           ...state.sessionsByProject,

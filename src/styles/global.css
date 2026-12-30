@@ -44,6 +44,11 @@ b {
   border-color: var(--ds-border-color);
 }
 
+::selection {
+  background-color: var(--ds-accent-soft);
+  color: var(--ds-text-primary);
+}
+
 /* Vercel Shadow-as-Border & Elevation Utilities */
 .ds-border {
   box-shadow: var(--ds-shadow-border);
@@ -82,20 +87,24 @@ b {
   box-shadow: var(--ds-focus-ring);
 }
 
-.ds-input {
-  background-color: var(--ds-bg-elevated);
-  color: var(--ds-text-primary);
-  box-shadow: var(--ds-shadow-border);
-  border-radius: var(--ds-radius-control);
-}
+@layer components {
+  .ds-input {
+    background-color: var(--ds-bg-recessed);
+    color: var(--ds-text-primary);
+    border-radius: var(--ds-radius-control);
+    transition:
+      background-color 150ms ease,
+      box-shadow 150ms ease;
+  }
 
-.ds-input::placeholder {
-  color: var(--ds-text-muted);
-}
+  .ds-input::placeholder {
+    color: var(--ds-text-muted);
+  }
 
-.ds-input:focus {
-  outline: none;
-  box-shadow: var(--ds-focus-input);
+  .ds-input:focus {
+    outline: none;
+    box-shadow: var(--ds-focus-input);
+  }
 }
 
 @keyframes ds-overlay-in {

@@ -9,11 +9,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { Project } from "../../bindings/tauri";
 import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { dedupeRoots, GENERAL_PROJECT_ID } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
+import { catalogModelKey } from "../arena/arenaModels";
+import { SearchableModelPicker } from "../arena/SearchableModelPicker";
+import { getAvailableCatalogModels, getVisibleCatalogModels } from "../chat/chatModels";
 
 interface ProjectRowProps {
   project: Project;
@@ -23,6 +26,12 @@ function ProjectRow({ project }: ProjectRowProps) {
   const updateProject = useAppSelector((s) => s.updateProject);
   const deleteProject = useAppSelector((s) => s.deleteProject);
   const pickFolders = useAppSelector((s) => s.pickFolders);
+  const catalogModels = useAppSelector((s) => s.catalogModels);
+  const modelVisibility = useAppSelector((s) => s.modelVisibility);
+  const providerStatuses = useAppSelector((s) => s.providerStatuses);
+  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
+  const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
 
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(project.name);
@@ -30,6 +39,61 @@ function ProjectRow({ project }: ProjectRowProps) {
   const [busy, setBusy] = useState(false);
 
   const isGeneral = project.id === GENERAL_PROJECT_ID || project.kind === "general";
+
+  const availableModels = useMemo(() => {
+    const avail = getAvailableCatalogModels(
+      catalogModels,
+      providerStatuses,
+      subscriptionsOverview,
+      credentialAccounts,
+      localDiscoveries,
+    );
+    const visible = getVisibleCatalogModels(avail, modelVisibility);
+    return visible.length > 0 ? visible : avail;
+  }, [
+    catalogModels,
+    credentialAccounts,
+    localDiscoveries,
+    modelVisibility,
+    providerStatuses,
+    subscriptionsOverview,
+  ]);
+
+  const defaultRouteValue = useMemo(() => {
+    const def = project.defaultRoute;
+    if (!def) return "";
+    const matched = availableModels.find(
+      (m) =>
+        m.providerId === def.providerId &&
+        m.modelId === def.modelId &&
+        m.credentialKind === def.credentialKind &&
+        (m.credentialId ?? null) === (def.credentialId ?? null),
+    );
+    return matched ? catalogModelKey(matched) : "";
+  }, [availableModels, project.defaultRoute]);
+
+  const handleDefaultRouteChange = async (nextKey: string) => {
+    setBusy(true);
+    try {
+      if (!nextKey) {
+        await updateProject(project.id, { defaultRoute: null });
+        return;
+      }
+      const chosen = availableModels.find((m) => catalogModelKey(m) === nextKey);
+      if (!chosen) return;
+      await updateProject(project.id, {
+        defaultRoute: {
+          providerId: chosen.providerId,
+          modelId: chosen.modelId,
+          credentialKind: chosen.credentialKind,
+          credentialId: chosen.credentialId ?? null,
+          reasoningEffort: null,
+        },
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleSaveName = async () => {
     const trimmed = nameDraft.trim();
@@ -97,7 +161,7 @@ function ProjectRow({ project }: ProjectRowProps) {
   return (
     <article
       data-testid={`project-settings-row-${project.id}`}
-      className="flex flex-col gap-3 py-3.5 first:pt-1 last:pb-1"
+      className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-[180px] flex-1 items-center gap-2">
@@ -231,8 +295,31 @@ function ProjectRow({ project }: ProjectRowProps) {
         )}
       </div>
 
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
+            Default model &amp; account
+          </span>
+          <span className="text-[10.5px] text-[var(--ds-text-muted)]">
+            Inherited by new conversations &amp; sub-threads
+          </span>
+        </div>
+        <SearchableModelPicker
+          models={availableModels}
+          value={defaultRouteValue}
+          onChange={(nextKey) => void handleDefaultRouteChange(nextKey)}
+          allowAutoOption={{
+            label: "App default",
+            subtitle: "Use the active global model selection",
+          }}
+          ariaLabel={`Default model and account for ${project.name}`}
+          testId={`project-default-route-picker-${project.id}`}
+          triggerClassName="bg-[var(--ds-bg-recessed)] border-0 hover:bg-[var(--ds-bg-hover)]"
+        />
+      </div>
+
       {!isGeneral && (
-        <div className="ml-1 flex flex-col gap-2 border-l border-[var(--ds-border-color)] pl-3">
+        <div className="flex flex-col gap-2 pt-1">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
               Mounted folder roots
@@ -335,7 +422,7 @@ export function ProjectsSettings() {
         </Button>
       </div>
 
-      <div className="divide-y divide-[var(--ds-border-color)] border-t border-[var(--ds-border-color)] pt-2">
+      <div className="flex flex-col gap-3">
         {projects.map((project) => (
           <ProjectRow key={project.id} project={project} />
         ))}

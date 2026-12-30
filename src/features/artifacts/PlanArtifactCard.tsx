@@ -91,9 +91,9 @@ export function PlanArtifactCard({
       data-plan-id={plan.id}
       data-plan-status={plan.status}
       aria-label={`Plan artifact: ${plan.title}`}
-      className="ds-border w-full overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]"
+      className="w-full overflow-hidden rounded-[12px] bg-[var(--ds-bg-surface)]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-recessed)] px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--ds-bg-recessed)] px-4 py-2.5">
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
@@ -127,7 +127,7 @@ export function PlanArtifactCard({
       )}
 
       {plan.feedback && (
-        <div className="border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] px-4 py-2 text-xs text-[var(--ds-text-secondary)]">
+        <div className="bg-[var(--ds-bg-surface)] px-4 py-2 text-xs text-[var(--ds-text-secondary)]">
           <span className="font-mono text-[10px] text-[var(--ds-text-muted)] uppercase">
             Feedback:{" "}
           </span>
@@ -136,7 +136,7 @@ export function PlanArtifactCard({
       )}
 
       {isPending && (
-        <div className="border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] px-4 py-3">
+        <div className="bg-[var(--ds-bg-surface)] px-4 py-3">
           {requestingChanges && (
             <div className="mb-3 flex flex-col gap-2">
               <textarea

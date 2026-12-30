@@ -80,7 +80,8 @@ describe("Phase 8 Multi-Session, Mailbox, Worktree & Split View UI", () => {
       "@reviewer",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete Security Reviewer" }));
+    fireEvent.click(screen.getByTestId(`session-menu-btn-${reviewerSession?.id}`));
+    fireEvent.click(await screen.findByTestId("menu-delete-session"));
     const deleteSessionDialog = await screen.findByTestId("delete-conversation-dialog");
     expect(deleteSessionDialog).toHaveTextContent(/isolated git worktree and branch/i);
     fireEvent.click(within(deleteSessionDialog).getByTestId("confirm-dialog-cancel"));

@@ -25,7 +25,7 @@ import type {
 import { Badge, Button, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
-import { ConnectorIcon } from "./ConnectorIcon";
+import { ConnectorIcon, getConnectorBrandTheme } from "./ConnectorIcon";
 
 interface ConnectorConfigureViewProps {
   account: ConnectorAccountView_Serialize;
@@ -39,7 +39,18 @@ interface ParsedBridgePolicy {
   allowedChannelIds: string[];
   implicitPrivateOwner: boolean;
   remoteApprovalsEnabled: boolean;
+  parentSessionId: string | null;
+  extraFields: Record<string, unknown>;
 }
+
+const KNOWN_POLICY_KEYS = new Set([
+  "allowedSenderIds",
+  "ownerDmChatId",
+  "allowedChannelIds",
+  "implicitPrivateOwner",
+  "remoteApprovalsEnabled",
+  "parentSessionId",
+]);
 
 function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
   if (!raw) {
@@ -49,10 +60,20 @@ function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
       allowedChannelIds: [],
       implicitPrivateOwner: false,
       remoteApprovalsEnabled: true,
+      parentSessionId: null,
+      extraFields: {},
     };
   }
   try {
-    const parsed = JSON.parse(raw) as Partial<ParsedBridgePolicy>;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const extraFields: Record<string, unknown> = {};
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [key, val] of Object.entries(parsed)) {
+        if (!KNOWN_POLICY_KEYS.has(key)) {
+          extraFields[key] = val;
+        }
+      }
+    }
     return {
       allowedSenderIds: Array.isArray(parsed.allowedSenderIds)
         ? parsed.allowedSenderIds.filter((s): s is string => typeof s === "string")
@@ -63,6 +84,11 @@ function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
         : [],
       implicitPrivateOwner: Boolean(parsed.implicitPrivateOwner),
       remoteApprovalsEnabled: parsed.remoteApprovalsEnabled !== false,
+      parentSessionId:
+        typeof parsed.parentSessionId === "string" && parsed.parentSessionId.trim().length > 0
+          ? parsed.parentSessionId
+          : null,
+      extraFields,
     };
   } catch {
     return {
@@ -71,8 +97,18 @@ function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
       allowedChannelIds: [],
       implicitPrivateOwner: false,
       remoteApprovalsEnabled: true,
+      parentSessionId: null,
+      extraFields: {},
     };
   }
+}
+
+function serializeBridgePolicy(policy: ParsedBridgePolicy): string {
+  const { extraFields, ...known } = policy;
+  return JSON.stringify({
+    ...extraFields,
+    ...known,
+  });
 }
 
 function statusDotColor(status: ConnectorAccountView_Serialize["status"]): string {
@@ -294,7 +330,7 @@ export function ConnectorConfigureView({
         kind: "channel",
         enabled,
         externalScopeJson: channelBinding?.externalScopeJson ?? "{}",
-        routingPolicyJson: JSON.stringify(nextPolicy),
+        routingPolicyJson: serializeBridgePolicy(nextPolicy),
       });
     } catch (err) {
       setFeedback({ kind: "error", text: formatError(err) });
@@ -380,13 +416,20 @@ export function ConnectorConfigureView({
             Integrations
           </button>
           <span className="text-[var(--ds-text-muted)]">/</span>
-          <span className="ds-border flex h-6 w-6 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)]">
+          <span
+            className="flex h-7 w-7 items-center justify-center rounded-[7px]"
+            style={{
+              backgroundColor: getConnectorBrandTheme(descriptor?.iconKey ?? account.connectorId)
+                .tint,
+            }}
+          >
             <ConnectorIcon
               iconKey={descriptor?.iconKey ?? account.connectorId}
-              className="h-3.5 w-3.5"
+              variant="brand"
+              className="h-4 w-4"
             />
           </span>
-          <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+          <span className="text-[14px] font-medium text-[var(--ds-text-primary)]">
             {account.label}
           </span>
           <Badge variant="default" dotColor={statusDotColor(account.status)}>
@@ -441,7 +484,7 @@ export function ConnectorConfigureView({
         </div>
       )}
 
-      <div className="ds-border space-y-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4">
+      <div className="space-y-3 rounded-[14px] bg-[var(--ds-bg-elevated)] p-5">
         <div className="text-[11px] font-medium tracking-[0.05em] text-[var(--ds-text-muted)] uppercase">
           Account
         </div>
@@ -482,7 +525,7 @@ export function ConnectorConfigureView({
       {descriptor?.capabilities.chatChannel && (
         <div
           data-testid="connector-chat-bridge-section"
-          className="ds-border space-y-3.5 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4"
+          className="space-y-3.5 rounded-[14px] bg-[var(--ds-bg-elevated)] p-5"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[11px] font-medium tracking-[0.05em] text-[var(--ds-text-muted)] uppercase">
@@ -591,7 +634,7 @@ export function ConnectorConfigureView({
                   <span
                     key={senderId}
                     data-testid={`paired-owner-${senderId}`}
-                    className="ds-border inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-canvas)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--ds-text-primary)]"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--ds-text-primary)]"
                   >
                     <span>ID {senderId}</span>
                     <button
@@ -607,10 +650,26 @@ export function ConnectorConfigureView({
               </div>
             )}
 
+            <div className="pt-1 text-[11px] text-[var(--ds-text-muted)]">
+              Mobile switchboard:{" "}
+              <code className="rounded bg-[var(--ds-bg-elevated)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--ds-text-secondary)]">
+                /threads
+              </code>
+              ,{" "}
+              <code className="rounded bg-[var(--ds-bg-elevated)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--ds-text-secondary)]">
+                /switch &lt;n&gt;
+              </code>
+              , or{" "}
+              <code className="rounded bg-[var(--ds-bg-elevated)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--ds-text-secondary)]">
+                @handle &lt;message&gt;
+              </code>{" "}
+              to route one bot across any parent conversation.
+            </div>
+
             {pairingChallenge && (
               <div
                 data-testid="connector-pairing-challenge"
-                className="ds-border space-y-2 rounded-[8px] bg-[var(--ds-bg-canvas)] p-3"
+                className="space-y-2 rounded-[10px] bg-[var(--ds-bg-elevated)] p-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-[12px] text-[var(--ds-text-secondary)]">
@@ -635,7 +694,7 @@ export function ConnectorConfigureView({
                         target="_blank"
                         rel="noreferrer"
                         data-testid="connector-pairing-deeplink"
-                        className="ds-border inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
+                        className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                         Open in {descriptor.displayName}
@@ -651,7 +710,7 @@ export function ConnectorConfigureView({
                 {pendingCandidates.map((cand) => (
                   <div
                     key={`${cand.accountId}-${cand.senderId}`}
-                    className="ds-border flex items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-canvas)] px-3 py-2"
+                    className="flex items-center justify-between gap-2 rounded-[10px] bg-[var(--ds-bg-elevated)] px-3 py-2"
                   >
                     <div className="min-w-0">
                       <div className="truncate text-[12px] font-medium text-[var(--ds-text-primary)]">
@@ -680,7 +739,7 @@ export function ConnectorConfigureView({
       )}
 
       {descriptor?.capabilities.tools && (
-        <div className="ds-border space-y-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4">
+        <div className="space-y-3 rounded-[14px] bg-[var(--ds-bg-elevated)] p-5">
           <div className="flex items-center justify-between">
             <div>
               <div className="text-[11px] font-medium tracking-[0.05em] text-[var(--ds-text-muted)] uppercase">
@@ -693,7 +752,7 @@ export function ConnectorConfigureView({
             </div>
           </div>
 
-          <div className="divide-y divide-[var(--ds-border-color)] rounded-[8px] ds-border">
+          <div className="divide-y divide-[var(--ds-border-color)] rounded-[10px] bg-[var(--ds-bg-recessed)]">
             {projects.map((project) => {
               const binding = accountBindings.find(
                 (b) => b.projectId === project.id && b.kind === "tools",
@@ -720,7 +779,7 @@ export function ConnectorConfigureView({
       )}
 
       {descriptor?.capabilities.tools && (
-        <div className="ds-border space-y-2.5 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4">
+        <div className="space-y-2.5 rounded-[14px] bg-[var(--ds-bg-elevated)] p-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-[11px] font-medium tracking-[0.05em] text-[var(--ds-text-muted)] uppercase">
               <Wrench className="h-3.5 w-3.5" />
@@ -735,7 +794,7 @@ export function ConnectorConfigureView({
               {toolsLoading ? "Discovering tools…" : "Click Test to refresh discovered tools."}
             </p>
           ) : (
-            <div className="max-h-48 divide-y divide-[var(--ds-border-color)] overflow-y-auto rounded-[8px] ds-border">
+            <div className="max-h-48 divide-y divide-[var(--ds-border-color)] overflow-y-auto rounded-[10px] bg-[var(--ds-bg-recessed)]">
               {tools.map((tool) => (
                 <div
                   key={tool.qualifiedName}

@@ -371,7 +371,7 @@ export function CodeSplitPane() {
                 key={tab.path}
                 className={`group flex max-w-[200px] shrink-0 items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11.5px] transition-colors ${
                   isActive
-                    ? "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] ring-1 ring-inset ring-[var(--ds-border-color)]"
+                    ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
                     : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >
@@ -517,7 +517,7 @@ export function CodeSplitPane() {
           <div
             role="alert"
             data-testid="code-split-error"
-            className="m-4 rounded-[10px] border border-[var(--ds-border-color)] bg-[var(--ds-danger-bg)]/50 px-3.5 py-2.5 text-[12px] text-[var(--ds-danger-text)]"
+            className="m-4 rounded-[10px] bg-[var(--ds-danger-bg)]/60 px-3.5 py-2.5 text-[12px] text-[var(--ds-danger-text)]"
           >
             {error}
           </div>

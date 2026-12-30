@@ -35,7 +35,7 @@ export function ModelsAndAccountsSettings() {
       <div
         role="tablist"
         aria-label="Models and accounts views"
-        className="inline-flex w-fit items-center gap-0.5 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5"
+        className="inline-flex w-fit items-center gap-0.5 rounded-[8px] bg-[var(--ds-bg-recessed)] p-0.5"
       >
         {SUB_TABS.map((tab) => {
           const selected = activeTab === tab.id;
@@ -62,10 +62,10 @@ export function ModelsAndAccountsSettings() {
       {activeTab === "accounts" ? (
         <div className="flex flex-col gap-8">
           <SubscriptionsSettings />
-          <div className="border-t border-[var(--ds-border-color)] pt-6">
+          <div className="pt-2">
             <ProvidersSettings />
           </div>
-          <div className="border-t border-[var(--ds-border-color)] pt-6">
+          <div className="pt-2">
             <LocalModelsSettings />
           </div>
         </div>

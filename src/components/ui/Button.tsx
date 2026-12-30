@@ -1,6 +1,6 @@
 import type { ComponentPropsWithRef } from "react";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "danger-solid";
 export type ButtonSize = "sm" | "md" | "icon";
 
 export interface ButtonProps extends ComponentPropsWithRef<"button"> {
@@ -12,11 +12,13 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
     "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)] hover:bg-[var(--ds-bg-inverted-hover)]",
   secondary:
-    "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] ds-border hover:bg-[var(--ds-bg-hover)]",
+    "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]",
   ghost:
     "bg-transparent text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]",
   danger:
     "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)] hover:bg-[var(--ds-danger-bg-hover)]",
+  "danger-solid":
+    "bg-[var(--ds-danger-solid)] text-[var(--ds-on-danger)] hover:bg-[var(--ds-danger-solid-hover)]",
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
@@ -35,7 +37,7 @@ export function Button({
   return (
     <button
       type={type}
-      className={`ds-focus-ring inline-flex shrink-0 items-center rounded-[6px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
+      className={`ds-focus-ring inline-flex shrink-0 items-center rounded-[8px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-45 ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${className}`}
       {...rest}
     />
   );

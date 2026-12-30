@@ -1,28 +1,28 @@
 import { useEffect, useState } from "react";
 import { useAppSelector } from "../../stores/appStore";
 import { BrowserSettings } from "./BrowserSettings";
+import { HooksTrustSettings } from "./HooksTrustSettings";
 import { LspSettings } from "./LspSettings";
-import { PluginsSettings } from "./PluginsSettings";
 import { SearchAndRoutingSettings } from "./SearchAndRoutingSettings";
 import { VoiceSettings } from "./VoiceSettings";
 
-type ExtensionsTabId = "plugins" | "lsp" | "browser" | "search-routing" | "voice";
+type ToolsTabId = "lsp" | "browser" | "search-routing" | "voice" | "hooks";
 
-const SUB_TABS: readonly { id: ExtensionsTabId; label: string }[] = [
-  { id: "plugins", label: "Plugins & Custom MCP" },
+const SUB_TABS: readonly { id: ToolsTabId; label: string }[] = [
   { id: "lsp", label: "Code Intelligence" },
   { id: "browser", label: "Browser" },
   { id: "search-routing", label: "Search & Routing" },
   { id: "voice", label: "Voice" },
+  { id: "hooks", label: "Hooks Trust" },
 ];
 
-function isExtensionsTab(value: string | null): value is ExtensionsTabId {
+function isToolsTab(value: string | null): value is ToolsTabId {
   return (
-    value === "plugins" ||
     value === "lsp" ||
     value === "browser" ||
     value === "search-routing" ||
-    value === "voice"
+    value === "voice" ||
+    value === "hooks"
   );
 }
 
@@ -30,17 +30,17 @@ export function ExtensionsSettings() {
   const activeSettingsSubTab = useAppSelector((s) => s.activeSettingsSubTab);
   const setActiveSettingsSection = useAppSelector((s) => s.setActiveSettingsSection);
 
-  const [activeTab, setActiveTab] = useState<ExtensionsTabId>(
-    isExtensionsTab(activeSettingsSubTab) ? activeSettingsSubTab : "plugins",
+  const [activeTab, setActiveTab] = useState<ToolsTabId>(
+    isToolsTab(activeSettingsSubTab) ? activeSettingsSubTab : "lsp",
   );
 
   useEffect(() => {
-    if (isExtensionsTab(activeSettingsSubTab)) {
+    if (isToolsTab(activeSettingsSubTab)) {
       setActiveTab(activeSettingsSubTab);
     }
   }, [activeSettingsSubTab]);
 
-  const handleSelectTab = (tab: ExtensionsTabId) => {
+  const handleSelectTab = (tab: ToolsTabId) => {
     setActiveTab(tab);
     setActiveSettingsSection("extensions", tab);
   };
@@ -49,8 +49,8 @@ export function ExtensionsSettings() {
     <div data-testid="extensions-settings" className="flex flex-col gap-5">
       <div
         role="tablist"
-        aria-label="Extensions and tools views"
-        className="inline-flex w-fit flex-wrap items-center gap-0.5 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5"
+        aria-label="Tools settings views"
+        className="inline-flex w-fit flex-wrap items-center gap-0.5 rounded-[8px] bg-[var(--ds-bg-recessed)] p-0.5"
       >
         {SUB_TABS.map((tab) => {
           const selected = activeTab === tab.id;
@@ -74,11 +74,11 @@ export function ExtensionsSettings() {
         })}
       </div>
 
-      {activeTab === "plugins" && <PluginsSettings />}
       {activeTab === "lsp" && <LspSettings />}
       {activeTab === "browser" && <BrowserSettings />}
       {activeTab === "search-routing" && <SearchAndRoutingSettings />}
       {activeTab === "voice" && <VoiceSettings />}
+      {activeTab === "hooks" && <HooksTrustSettings standalone />}
     </div>
   );
 }

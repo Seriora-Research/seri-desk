@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 20;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 29;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -785,6 +785,170 @@ CREATE INDEX IF NOT EXISTS idx_connector_dedupe_expires
     ON connector_dedupe(expires_at_ms);
 "#;
 
+pub(super) const MIGRATION_V21_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS session_integration_threads (
+    session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    connector_id TEXT NOT NULL,
+    account_id TEXT REFERENCES connector_accounts(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('bridge', 'mcp-thread')),
+    scope_label TEXT NOT NULL DEFAULT '',
+    scoped_tools_only INTEGER NOT NULL DEFAULT 1,
+    read_only INTEGER NOT NULL DEFAULT 0,
+    watch_interval_mins INTEGER,
+    unread_count INTEGER NOT NULL DEFAULT 0,
+    digest_summary TEXT NOT NULL DEFAULT '',
+    digest_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_integration_threads_connector
+    ON session_integration_threads(connector_id, account_id);
+"#;
+
+pub(super) const MIGRATION_V22_SQL: &str = r#"
+ALTER TABLE projects ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN sort_order INTEGER;
+
+CREATE INDEX IF NOT EXISTS idx_sessions_project_archived
+    ON sessions(project_id, archived, pinned DESC, updated_at_ms DESC);
+"#;
+
+pub(super) const MIGRATION_V23_SQL: &str = r#"
+ALTER TABLE schedules ADD COLUMN misfire_policy TEXT NOT NULL DEFAULT 'catch-up-once'
+    CHECK (misfire_policy IN ('catch-up-once', 'skip-missed'));
+ALTER TABLE schedules ADD COLUMN misfire_window_seconds INTEGER NOT NULL DEFAULT 43200;
+ALTER TABLE schedules ADD COLUMN model_provider TEXT;
+ALTER TABLE schedules ADD COLUMN model_id TEXT;
+ALTER TABLE schedules ADD COLUMN credential_kind TEXT;
+ALTER TABLE schedules ADD COLUMN credential_id TEXT;
+ALTER TABLE schedules ADD COLUMN reasoning_effort TEXT;
+
+CREATE TABLE schedule_runs_v23 (
+    id TEXT PRIMARY KEY NOT NULL,
+    schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('claimed', 'running', 'ok', 'timed-out', 'failed', 'paused', 'skipped')),
+    trigger_reason TEXT NOT NULL DEFAULT 'scheduled' CHECK (trigger_reason IN ('scheduled', 'catch-up', 'manual')),
+    started_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    summary TEXT,
+    error TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    slot_scheduled_at_ms INTEGER,
+    dedupe_hash TEXT,
+    created_at_ms INTEGER NOT NULL
+);
+
+INSERT INTO schedule_runs_v23 (
+    id, schedule_id, project_id, session_id, status, trigger_reason,
+    started_at_ms, finished_at_ms, summary, error,
+    input_tokens, output_tokens, cost_usd, slot_scheduled_at_ms, dedupe_hash, created_at_ms
+)
+SELECT
+    id, schedule_id, project_id, session_id, status, 'scheduled',
+    started_at_ms, finished_at_ms, summary, error,
+    0, 0, 0.0, NULL, NULL, created_at_ms
+FROM schedule_runs;
+
+DROP TABLE schedule_runs;
+ALTER TABLE schedule_runs_v23 RENAME TO schedule_runs;
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule_started
+    ON schedule_runs(schedule_id, started_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_status
+    ON schedule_runs(status);
+
+ALTER TABLE sessions ADD COLUMN session_origin TEXT NOT NULL DEFAULT 'user'
+    CHECK (session_origin IN ('user', 'automation'));
+
+CREATE INDEX IF NOT EXISTS idx_sessions_project_origin_archived
+    ON sessions(project_id, session_origin, archived, pinned DESC, updated_at_ms DESC);
+"#;
+
+pub(super) const MIGRATION_V24_SQL: &str = r#"
+ALTER TABLE schedules ADD COLUMN capability_grants_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE schedules ADD COLUMN delivery_targets_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE schedules ADD COLUMN notify_only_on_actionable INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE schedule_runs ADD COLUMN delivery_receipts_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE schedule_runs ADD COLUMN was_quiet INTEGER NOT NULL DEFAULT 0;
+"#;
+
+pub(super) const MIGRATION_V25_SQL: &str = r#"
+CREATE TABLE review_proposals_v25 (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'skill', 'policy', 'reflex-patch', 'connector-action')),
+    scope TEXT NOT NULL,
+    project_id TEXT,
+    target_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    proposed_content TEXT NOT NULL,
+    base_sha256 TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at_ms INTEGER NOT NULL,
+    resolved_at_ms INTEGER
+);
+
+INSERT INTO review_proposals_v25 (
+    id, kind, scope, project_id, target_path, title, proposed_content,
+    base_sha256, status, created_at_ms, resolved_at_ms
+)
+SELECT
+    id, kind, scope, project_id, target_path, title, proposed_content,
+    base_sha256, status, created_at_ms, resolved_at_ms
+FROM review_proposals;
+
+DROP TABLE review_proposals;
+ALTER TABLE review_proposals_v25 RENAME TO review_proposals;
+
+CREATE INDEX IF NOT EXISTS idx_review_proposals_status
+    ON review_proposals(status, created_at_ms DESC);
+"#;
+
+pub(super) const MIGRATION_V26_SQL: &str = r#"
+ALTER TABLE schedules ADD COLUMN reflex_params_json TEXT NOT NULL DEFAULT '{}';
+"#;
+
+pub(super) const MIGRATION_V27_SQL: &str = r#"
+ALTER TABLE session_integration_threads
+    ADD COLUMN route_inherited INTEGER NOT NULL DEFAULT 1;
+"#;
+
+pub(super) const MIGRATION_V28_SQL: &str = r#"
+ALTER TABLE schedules
+    ADD COLUMN target_session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE;
+
+CREATE INDEX IF NOT EXISTS idx_schedules_target_session
+    ON schedules(target_session_id);
+"#;
+
+pub(super) const MIGRATION_V29_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS tree_blueprints (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    agent_name TEXT,
+    system_prompt_override TEXT,
+    workspace_mode TEXT NOT NULL DEFAULT 'inherit',
+    model_provider TEXT,
+    model_id TEXT,
+    credential_kind TEXT,
+    credential_id TEXT,
+    reasoning_effort TEXT,
+    children_json TEXT NOT NULL DEFAULT '[]',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -968,6 +1132,77 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         migrated = true;
     }
 
+    if current_version < 21 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V21_SQL)?;
+        tx.pragma_update(None, "user_version", 21i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 22 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V22_SQL)?;
+        tx.pragma_update(None, "user_version", 22i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 23 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V23_SQL)?;
+        tx.pragma_update(None, "user_version", 23i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 24 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V24_SQL)?;
+        tx.pragma_update(None, "user_version", 24i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 25 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V25_SQL)?;
+        tx.pragma_update(None, "user_version", 25i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 26 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V26_SQL)?;
+        tx.pragma_update(None, "user_version", 26i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 27 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V27_SQL)?;
+        tx.pragma_update(None, "user_version", 27i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 28 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V28_SQL)?;
+        tx.pragma_update(None, "user_version", 28i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 29 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V29_SQL)?;
+        tx.pragma_update(None, "user_version", 29i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
     Ok(migrated)
 }
 

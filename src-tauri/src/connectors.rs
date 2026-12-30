@@ -14,15 +14,23 @@ use seri_connectors::{
     StandardOAuthPkceOptions, TurnDispatchBridge,
 };
 use seri_core::{InterruptResponse, TurnEvent};
+use seri_providers::{CredentialKind, ReasoningEffort};
 use seri_storage::models::{
     ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
-    CreateConnectorAccountInput, UpdateConnectorAccountInput, UpsertConnectorBindingInput,
-    GENERAL_PROJECT_ID,
+    CreateConnectorAccountInput, CreateIntegrationThreadInput, IntegrationThreadKind,
+    SessionSummary, UpdateConnectorAccountInput, UpdateIntegrationThreadInput,
+    UpsertConnectorBindingInput, UpsertConnectorSessionLinkInput, GENERAL_PROJECT_ID,
 };
 use seri_storage::secrets::{mask_secret, SecretKey};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::automation::{
+    resolve_project_default_route, resolve_scheduled_model_route, resolve_session_pinned_route,
+    ScheduledModelRoute, SessionRouteLookup,
+};
+use crate::chat::routing::{credential_kind_to_str, reasoning_effort_to_str};
+use crate::credentials::subscription_service_display_name;
 use crate::state::AppState;
 
 pub const CONNECTOR_STATUS_CHANGED_EVENT: &str = "seri:connector-status-changed";
@@ -62,6 +70,70 @@ fn extract_final_assistant_text(view: &crate::chat::SessionTranscriptView) -> St
     String::new()
 }
 
+pub(crate) fn resolve_bridged_turn_route(
+    state: &AppState,
+    session_id: &str,
+    project_id: &str,
+) -> Result<ScheduledModelRoute, String> {
+    if let Ok(Some(session)) = state.db.get_session(session_id) {
+        match resolve_session_pinned_route(state, &session) {
+            SessionRouteLookup::Found(route) => return Ok(route),
+            SessionRouteLookup::UnavailableSubscription {
+                provider_id,
+                model_id,
+                ..
+            } => {
+                return Err(format!(
+                    "Chat bridge reply blocked: this conversation is pinned to {} subscription ({provider_id}/{model_id}), which is expired or disconnected. Reconnect it in Settings; chat bridges never silently fall back to a metered API key or another account.",
+                    subscription_service_display_name(&provider_id),
+                ));
+            }
+            SessionRouteLookup::None => {}
+        }
+
+        if let Some(parent_id) = session
+            .parent_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(Some(parent)) = state.db.get_session(parent_id) {
+                match resolve_session_pinned_route(state, &parent) {
+                    SessionRouteLookup::Found(route) => return Ok(route),
+                    SessionRouteLookup::UnavailableSubscription {
+                        provider_id,
+                        model_id,
+                        ..
+                    } => {
+                        return Err(format!(
+                            "Chat bridge reply blocked: the parent conversation is pinned to {} subscription ({provider_id}/{model_id}), which is expired or disconnected. Reconnect it in Settings; chat bridges never silently fall back to a metered API key or another account.",
+                            subscription_service_display_name(&provider_id),
+                        ));
+                    }
+                    SessionRouteLookup::None => {}
+                }
+            }
+        }
+    }
+
+    match resolve_project_default_route(state, project_id) {
+        SessionRouteLookup::Found(route) => return Ok(route),
+        SessionRouteLookup::UnavailableSubscription {
+            provider_id,
+            model_id,
+            ..
+        } => {
+            return Err(format!(
+                "Chat bridge reply blocked: this project's default route is pinned to {} subscription ({provider_id}/{model_id}), which is expired or disconnected. Reconnect it in Settings; chat bridges never silently fall back to a metered API key or another account.",
+                subscription_service_display_name(&provider_id),
+            ));
+        }
+        SessionRouteLookup::None => {}
+    }
+
+    resolve_scheduled_model_route(state, project_id)
+}
+
 impl TurnDispatchBridge for AppTurnDispatchBridge {
     fn run_bridged_turn<'a>(
         &'a self,
@@ -71,7 +143,7 @@ impl TurnDispatchBridge for AppTurnDispatchBridge {
     ) -> BoxFuture<'a, Result<BridgedTurnResult, String>> {
         let state = self.state.clone();
         Box::pin(async move {
-            let route = crate::automation::resolve_scheduled_model_route(&state, &req.project_id)?;
+            let route = resolve_bridged_turn_route(&state, &req.session_id, &req.project_id)?;
 
             let cancel_state = state.clone();
             let cancel_sid = req.session_id.clone();
@@ -91,7 +163,7 @@ impl TurnDispatchBridge for AppTurnDispatchBridge {
                 provider_id: route.provider_id,
                 model_id: route.model_id,
                 credential_kind: route.credential_kind,
-                credential_id: None,
+                credential_id: route.credential_id,
                 reasoning_effort: route.reasoning_effort,
                 max_duration_secs: None,
                 plan_mode: false,
@@ -1144,6 +1216,671 @@ pub async fn list_connector_tools_impl(
         .collect())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachIntegrationThreadInput {
+    pub parent_session_id: String,
+    pub connector_id: String,
+    pub account_id: Option<String>,
+    pub scope_label: Option<String>,
+    #[serde(default)]
+    pub scoped_tools_only: Option<bool>,
+    #[serde(default)]
+    pub read_only: bool,
+    pub watch_interval_mins: Option<u32>,
+    #[serde(default)]
+    pub model_provider: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub credential_kind: Option<CredentialKind>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub external_chat_id: Option<String>,
+    #[serde(default)]
+    pub external_thread_id: Option<String>,
+}
+
+fn deserialize_double_option_u32<'de, D>(deserializer: D) -> Result<Option<Option<u32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateIntegrationThreadCmdInput {
+    pub session_id: String,
+    pub scope_label: Option<String>,
+    pub scoped_tools_only: Option<bool>,
+    pub read_only: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option_u32")]
+    #[specta(type = Option<u32>)]
+    pub watch_interval_mins: Option<Option<u32>>,
+}
+
+pub(crate) fn sync_integration_watch_schedule(state: &AppState, session: &SessionSummary) {
+    let Some(ref meta) = session.integration_thread else {
+        return;
+    };
+    if meta.kind != IntegrationThreadKind::McpThread {
+        let _ = state.db.delete_schedules_for_target_session(&session.id);
+        return;
+    }
+
+    match meta.watch_interval_mins {
+        Some(mins) => {
+            let clamped = mins.clamp(5, 1440);
+            let cadence_value = (u64::from(clamped) * 60).to_string();
+            let name = format!("Watch · {}", session.title);
+            let connector_display = seri_connectors::custom_mcp_server_name(&meta.connector_id)
+                .unwrap_or(&meta.connector_id);
+            let prompt = format!(
+                "Check '{}' ({connector_display}) for new updates, issues, alerts, or changes since the last check. Summarize only actionable changes concisely.",
+                session.title
+            );
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+
+            if let Ok(Some(existing)) = state.db.get_schedule_by_target_session(&session.id) {
+                let _ = seri_core::update_validated_schedule(
+                    &state.db,
+                    &existing.id,
+                    seri_storage::models::UpdateScheduleInput {
+                        name: Some(name),
+                        prompt: Some(prompt),
+                        target_kind: Some(seri_storage::models::ScheduleTargetKind::Prompt),
+                        reflex_id: None,
+                        cadence_kind: Some(seri_storage::models::ScheduleCadenceKind::Interval),
+                        cadence_value: Some(cadence_value),
+                        timezone: None,
+                        allow_web_tools: Some(false),
+                        retention_days: None,
+                        max_duration_seconds: Some(180),
+                        enabled: Some(true),
+                        next_run_at_ms: None,
+                        ..Default::default()
+                    },
+                    now_ms,
+                );
+            } else if let Ok(created) = seri_core::create_validated_schedule(
+                &state.db,
+                seri_storage::models::CreateScheduleInput {
+                    project_id: session.project_id.clone(),
+                    name,
+                    prompt,
+                    target_kind: seri_storage::models::ScheduleTargetKind::Prompt,
+                    reflex_id: None,
+                    cadence_kind: seri_storage::models::ScheduleCadenceKind::Interval,
+                    cadence_value,
+                    timezone: None,
+                    allow_web_tools: false,
+                    retention_days: Some(14),
+                    max_duration_seconds: Some(180),
+                    enabled: Some(true),
+                    next_run_at_ms: None,
+                    ..Default::default()
+                },
+                now_ms,
+            ) {
+                let _ = state
+                    .db
+                    .set_schedule_target_session(&created.id, Some(&session.id));
+            }
+        }
+        None => {
+            let _ = state.db.delete_schedules_for_target_session(&session.id);
+        }
+    }
+}
+
+pub async fn attach_integration_thread_impl(
+    state: &AppState,
+    input: AttachIntegrationThreadInput,
+) -> Result<SessionSummary, String> {
+    let parent = state
+        .db
+        .get_session(&input.parent_session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Parent session '{}' not found.", input.parent_session_id))?;
+
+    let root_parent_id = if parent.integration_thread.is_some() {
+        parent
+            .parent_session_id
+            .clone()
+            .unwrap_or_else(|| parent.id.clone())
+    } else {
+        parent.id.clone()
+    };
+
+    if let Some(server_name) = seri_connectors::custom_mcp_server_name(&input.connector_id) {
+        let project = state
+            .db
+            .get_project(&parent.project_id)
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| format!("Project '{}' not found.", parent.project_id))?;
+        let workspace_roots: Vec<std::path::PathBuf> =
+            project.roots.iter().map(std::path::PathBuf::from).collect();
+        let mut effective = state
+            .plugins
+            .resolve_effective_extensions(&state.db, &parent.project_id, &workspace_roots)
+            .unwrap_or_default();
+        crate::extensions::merge_user_mcp_servers(state, &mut effective.mcp_servers);
+
+        let matched = effective
+            .mcp_servers
+            .iter()
+            .find(|spec| spec.name == server_name)
+            .ok_or_else(|| format!("Unknown MCP server '{server_name}'."))?;
+
+        let scoped_tools_only = input.scoped_tools_only.unwrap_or(true);
+        let scope_label = input
+            .scope_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| matched.name.clone());
+
+        let created = state
+            .db
+            .create_integration_thread_session(CreateIntegrationThreadInput {
+                project_id: parent.project_id.clone(),
+                parent_session_id: Some(root_parent_id),
+                title: Some(scope_label.clone()),
+                connector_id: format!(
+                    "{}{}",
+                    seri_connectors::CUSTOM_MCP_CONNECTOR_PREFIX,
+                    matched.name
+                ),
+                account_id: None,
+                kind: IntegrationThreadKind::McpThread,
+                scope_label,
+                scoped_tools_only,
+                read_only: input.read_only,
+                watch_interval_mins: input.watch_interval_mins,
+                model_provider: input.model_provider,
+                model_id: input.model_id,
+                credential_kind: input
+                    .credential_kind
+                    .map(|k| credential_kind_to_str(k).to_string()),
+                credential_id: input.credential_id,
+                reasoning_effort: input
+                    .reasoning_effort
+                    .map(|e| reasoning_effort_to_str(e).to_string()),
+            })
+            .map_err(|err| err.to_string())?;
+        sync_integration_watch_schedule(state, &created);
+        return Ok(created);
+    }
+
+    let connector = state
+        .connectors_registry
+        .get(&input.connector_id)
+        .ok_or_else(|| format!("Unknown connector '{}'.", input.connector_id))?;
+    let desc = connector.descriptor().clone();
+
+    let resolved_account = match input
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(aid) => state
+            .db
+            .get_connector_account(aid)
+            .map_err(|err| err.to_string())?,
+        None => state
+            .db
+            .list_connector_accounts()
+            .map_err(|err| err.to_string())?
+            .into_iter()
+            .find(|acc| acc.connector_id == input.connector_id && acc.enabled),
+    };
+
+    let kind = if desc.capabilities.chat_channel {
+        IntegrationThreadKind::Bridge
+    } else {
+        IntegrationThreadKind::McpThread
+    };
+    let scoped_tools_only = input
+        .scoped_tools_only
+        .unwrap_or(kind == IntegrationThreadKind::McpThread);
+    let scope_label = input
+        .scope_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| desc.display_name.clone());
+
+    let mut pending_bridge_link: Option<(String, String, String, String)> = None;
+    if let Some(ref account) = resolved_account {
+        if desc.capabilities.tools {
+            let existing_tools = state
+                .db
+                .list_connector_bindings_for_account(&account.id)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|b| {
+                    b.project_id == parent.project_id && b.kind == ConnectorBindingKind::Tools
+                });
+            if existing_tools.as_ref().is_none_or(|b| !b.enabled) {
+                let _ = state
+                    .db
+                    .upsert_connector_binding(UpsertConnectorBindingInput {
+                        id: existing_tools.map(|b| b.id),
+                        account_id: account.id.clone(),
+                        project_id: parent.project_id.clone(),
+                        kind: ConnectorBindingKind::Tools,
+                        enabled: true,
+                        external_scope_json: "{}".to_string(),
+                        routing_policy_json: "{}".to_string(),
+                    });
+            }
+        }
+        if kind == IntegrationThreadKind::Bridge {
+            let existing_channel = state
+                .db
+                .list_connector_bindings_for_account(&account.id)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|b| b.kind == ConnectorBindingKind::Channel);
+            if let Some(binding) = existing_channel {
+                let mut policy = BridgeRoutingPolicy::from_json(&binding.routing_policy_json);
+                policy
+                    .parent_sessions_by_project
+                    .insert(parent.project_id.clone(), root_parent_id.clone());
+                if binding.project_id == parent.project_id || policy.parent_session_id.is_none() {
+                    policy.parent_session_id = Some(root_parent_id.clone());
+                }
+                let explicit_chat = input
+                    .external_chat_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let target_chat_id = explicit_chat
+                    .or_else(|| {
+                        policy
+                            .allowed_channel_ids
+                            .iter()
+                            .find(|cid| cid.eq_ignore_ascii_case(&scope_label))
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        policy
+                            .owner_dm_chat_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                    });
+                if let Some(chat_id) = target_chat_id {
+                    let thread_id = input
+                        .external_thread_id
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_string();
+                    pending_bridge_link =
+                        Some((account.id.clone(), binding.id.clone(), chat_id, thread_id));
+                }
+                if let Ok(policy_json) = serde_json::to_string(&policy) {
+                    let _ = state
+                        .db
+                        .upsert_connector_binding(UpsertConnectorBindingInput {
+                            id: Some(binding.id),
+                            account_id: binding.account_id,
+                            project_id: binding.project_id,
+                            kind: ConnectorBindingKind::Channel,
+                            enabled: binding.enabled,
+                            external_scope_json: binding.external_scope_json,
+                            routing_policy_json: policy_json,
+                        });
+                }
+            }
+        }
+    }
+
+    let mut created = state
+        .db
+        .create_integration_thread_session(CreateIntegrationThreadInput {
+            project_id: parent.project_id.clone(),
+            parent_session_id: Some(root_parent_id),
+            title: Some(scope_label.clone()),
+            connector_id: input.connector_id,
+            account_id: resolved_account.map(|a| a.id),
+            kind,
+            scope_label,
+            scoped_tools_only,
+            read_only: input.read_only,
+            watch_interval_mins: input.watch_interval_mins,
+            model_provider: input.model_provider,
+            model_id: input.model_id,
+            credential_kind: input
+                .credential_kind
+                .map(|k| credential_kind_to_str(k).to_string()),
+            credential_id: input.credential_id,
+            reasoning_effort: input
+                .reasoning_effort
+                .map(|e| reasoning_effort_to_str(e).to_string()),
+        })
+        .map_err(|err| err.to_string())?;
+
+    if let Some((account_id, binding_id, external_chat_id, external_thread_id)) =
+        pending_bridge_link
+    {
+        let _ = state
+            .db
+            .upsert_connector_session_link(UpsertConnectorSessionLinkInput {
+                account_id,
+                external_chat_id,
+                external_thread_id,
+                binding_id,
+                session_id: created.id.clone(),
+                last_inbound_msg_id: None,
+                last_outbound_msg_id: None,
+            });
+        if let Ok(Some(reloaded)) = state.db.get_session(&created.id) {
+            created = reloaded;
+        }
+    }
+
+    sync_integration_watch_schedule(state, &created);
+    state.reconcile_connectors().await;
+    Ok(created)
+}
+
+pub fn update_integration_thread_impl(
+    state: &AppState,
+    input: UpdateIntegrationThreadCmdInput,
+) -> Result<SessionSummary, String> {
+    let updated = state
+        .db
+        .update_integration_thread(
+            &input.session_id,
+            UpdateIntegrationThreadInput {
+                scope_label: input.scope_label,
+                scoped_tools_only: input.scoped_tools_only,
+                read_only: input.read_only,
+                watch_interval_mins: input.watch_interval_mins,
+            },
+        )
+        .map_err(|err| err.to_string())?;
+    sync_integration_watch_schedule(state, &updated);
+    Ok(updated)
+}
+
+pub fn mark_integration_thread_read_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<SessionSummary, String> {
+    state
+        .db
+        .mark_integration_thread_read(session_id)
+        .map_err(|err| err.to_string())
+}
+
 pub fn summarize_connector_identity(identity_json: &str) -> Value {
     serde_json::from_str(identity_json).unwrap_or_else(|_| json!({}))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTreeBlueprintInput {
+    pub session_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InstantiateTreeBlueprintInput {
+    pub blueprint_id: String,
+    pub project_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+pub fn list_tree_blueprints_impl(
+    state: &AppState,
+) -> Result<Vec<seri_storage::models::TreeBlueprint>, String> {
+    state
+        .db
+        .list_tree_blueprints()
+        .map_err(|err| err.to_string())
+}
+
+pub fn save_tree_blueprint_from_session_impl(
+    state: &AppState,
+    input: SaveTreeBlueprintInput,
+) -> Result<seri_storage::models::TreeBlueprint, String> {
+    let source = state
+        .db
+        .get_session(&input.session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{}' not found.", input.session_id))?;
+    let root = if source.integration_thread.is_some() {
+        if let Some(ref pid) = source.parent_session_id {
+            state
+                .db
+                .get_session(pid)
+                .map_err(|err| err.to_string())?
+                .unwrap_or(source)
+        } else {
+            source
+        }
+    } else {
+        source
+    };
+
+    let attached_children = state
+        .db
+        .list_child_integration_threads(&root.id)
+        .map_err(|err| err.to_string())?;
+    let child_specs: Vec<seri_storage::models::BlueprintChildSpec> = attached_children
+        .into_iter()
+        .filter_map(|child| {
+            let meta = child.integration_thread?;
+            let (model_provider, model_id, credential_kind, credential_id, reasoning_effort) =
+                if meta.route_inherited {
+                    (None, None, None, None, None)
+                } else {
+                    (
+                        child.model_provider,
+                        child.model_id,
+                        child.credential_kind,
+                        child.credential_id,
+                        child.reasoning_effort,
+                    )
+                };
+            Some(seri_storage::models::BlueprintChildSpec {
+                connector_id: meta.connector_id,
+                account_id: meta.account_id,
+                scope_label: if meta.scope_label.trim().is_empty() {
+                    child.title
+                } else {
+                    meta.scope_label
+                },
+                scoped_tools_only: meta.scoped_tools_only,
+                read_only: meta.read_only,
+                watch_interval_mins: meta.watch_interval_mins,
+                route_inherited: meta.route_inherited,
+                model_provider,
+                model_id,
+                credential_kind,
+                credential_id,
+                reasoning_effort,
+            })
+        })
+        .collect();
+
+    state
+        .db
+        .create_tree_blueprint(seri_storage::models::CreateTreeBlueprintInput {
+            name: input.name,
+            description: input.description.unwrap_or_default(),
+            agent_name: root.agent_name,
+            system_prompt_override: root.system_prompt_override,
+            workspace_mode: root.workspace_mode,
+            model_provider: root.model_provider,
+            model_id: root.model_id,
+            credential_kind: root.credential_kind,
+            credential_id: root.credential_id,
+            reasoning_effort: root.reasoning_effort,
+            children: child_specs,
+        })
+        .map_err(|err| err.to_string())
+}
+
+fn deduplicate_agent_handle(
+    state: &AppState,
+    project_id: &str,
+    base_handle: &str,
+) -> Option<String> {
+    let trimmed = base_handle
+        .trim()
+        .trim_start_matches('@')
+        .to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let existing: std::collections::HashSet<String> = state
+        .db
+        .list_sessions(project_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| s.agent_name.map(|n| n.to_ascii_lowercase()))
+        .collect();
+    if !existing.contains(&trimmed) {
+        return Some(trimmed);
+    }
+    for n in 2..=99 {
+        let suffix = format!("-{n}");
+        let max_base = 32usize.saturating_sub(suffix.len());
+        let prefix: String = trimmed.chars().take(max_base).collect();
+        let candidate = format!("{prefix}{suffix}");
+        if !existing.contains(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub async fn instantiate_tree_blueprint_impl(
+    state: &AppState,
+    input: InstantiateTreeBlueprintInput,
+) -> Result<seri_storage::models::InstantiateTreeBlueprintResult, String> {
+    let blueprint = state
+        .db
+        .get_tree_blueprint(&input.blueprint_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Tree blueprint '{}' not found.", input.blueprint_id))?;
+    let project = state
+        .db
+        .get_project(&input.project_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", input.project_id))?;
+
+    let effective_workspace_mode = if blueprint.workspace_mode
+        == seri_storage::models::SessionWorkspaceMode::Worktree
+        && !project.roots.is_empty()
+    {
+        seri_storage::models::SessionWorkspaceMode::Worktree
+    } else {
+        seri_storage::models::SessionWorkspaceMode::Inherit
+    };
+
+    let resolved_handle = blueprint
+        .agent_name
+        .as_deref()
+        .and_then(|h| deduplicate_agent_handle(state, &project.id, h));
+    let resolved_title = input
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| blueprint.name.clone());
+
+    let parent = crate::chat::create_agent_session_impl(
+        state,
+        crate::chat::CreateAgentSessionRequest {
+            project_id: project.id.clone(),
+            agent_name: resolved_handle,
+            title: Some(resolved_title),
+            system_prompt_override: blueprint.system_prompt_override.clone(),
+            parent_session_id: None,
+            model_provider: blueprint.model_provider.clone(),
+            model_id: blueprint.model_id.clone(),
+            credential_kind: blueprint.credential_kind.clone(),
+            credential_id: blueprint.credential_id.clone(),
+            reasoning_effort: blueprint.reasoning_effort.clone(),
+            workspace_mode: effective_workspace_mode,
+            initial_task: None,
+            wake: false,
+        },
+    )?;
+
+    let mut children = Vec::with_capacity(blueprint.children.len());
+    for child in blueprint.children {
+        let (model_provider, model_id, credential_kind, credential_id, reasoning_effort) =
+            if child.route_inherited {
+                (None, None, None, None, None)
+            } else {
+                (
+                    child.model_provider,
+                    child.model_id,
+                    child
+                        .credential_kind
+                        .as_deref()
+                        .and_then(crate::chat::parse_credential_kind),
+                    child.credential_id,
+                    child
+                        .reasoning_effort
+                        .as_deref()
+                        .and_then(crate::chat::parse_reasoning_effort),
+                )
+            };
+        if let Ok(created_child) = attach_integration_thread_impl(
+            state,
+            AttachIntegrationThreadInput {
+                parent_session_id: parent.id.clone(),
+                connector_id: child.connector_id,
+                account_id: child.account_id,
+                scope_label: Some(child.scope_label),
+                scoped_tools_only: Some(child.scoped_tools_only),
+                read_only: child.read_only,
+                watch_interval_mins: child.watch_interval_mins,
+                model_provider,
+                model_id,
+                credential_kind,
+                credential_id,
+                reasoning_effort,
+                external_chat_id: None,
+                external_thread_id: None,
+            },
+        )
+        .await
+        {
+            children.push(created_child);
+        }
+    }
+
+    Ok(seri_storage::models::InstantiateTreeBlueprintResult { parent, children })
+}
+
+pub fn delete_tree_blueprint_impl(state: &AppState, blueprint_id: &str) -> Result<bool, String> {
+    state
+        .db
+        .delete_tree_blueprint(blueprint_id)
+        .map_err(|err| err.to_string())
 }

@@ -12,6 +12,14 @@ import {
   type WorkspaceSlice,
 } from "./types";
 
+const COMPOSER_DRAFTS_STORAGE_KEY = "seri.composer.drafts.v1";
+const SESSION_DRAFT_PREFIX = "session:";
+const DRAFT_PERSIST_DEBOUNCE_MS = 180;
+
+export function draftScopeKey(projectId: string, sessionId: string | null): string {
+  return sessionId ? `${SESSION_DRAFT_PREFIX}${sessionId}` : `new:${projectId}`;
+}
+
 export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
   const {
     client,
@@ -41,6 +49,114 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     activateSession,
     loadSessionsForProject,
   } = ctx;
+
+  const persistDraftsToStorage = client.mode === "desktop";
+  const draftsByScope = new Map<string, string>();
+  let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  let draftsHydrated = false;
+
+  const hydrateDraftsIfNeeded = () => {
+    if (draftsHydrated) return;
+    draftsHydrated = true;
+    if (!persistDraftsToStorage || typeof window === "undefined" || !window.sessionStorage) {
+      return;
+    }
+    try {
+      const raw = window.sessionStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const indicators: Record<string, boolean> = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === "string" && value.length > 0) {
+          draftsByScope.set(key, value);
+          if (key.startsWith(SESSION_DRAFT_PREFIX) && value.trim().length > 0) {
+            indicators[key.slice(SESSION_DRAFT_PREFIX.length)] = true;
+          }
+        }
+      }
+      if (Object.keys(indicators).length > 0) {
+        set({ hasDraftBySessionId: indicators });
+      }
+    } catch {
+      // Ignore storage read errors in restricted environments.
+    }
+  };
+
+  const flushDraftsToStorage = () => {
+    if (!persistDraftsToStorage || typeof window === "undefined" || !window.sessionStorage) {
+      return;
+    }
+    try {
+      if (draftsByScope.size === 0) {
+        window.sessionStorage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+        return;
+      }
+      const obj: Record<string, string> = {};
+      for (const [key, value] of draftsByScope.entries()) {
+        obj[key] = value;
+      }
+      window.sessionStorage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(obj));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  };
+
+  const scheduleDraftPersist = () => {
+    if (!persistDraftsToStorage || typeof window === "undefined" || !window.sessionStorage) {
+      return;
+    }
+    if (draftPersistTimer !== null) {
+      globalThis.clearTimeout(draftPersistTimer);
+    }
+    draftPersistTimer = globalThis.setTimeout(() => {
+      draftPersistTimer = null;
+      flushDraftsToStorage();
+    }, DRAFT_PERSIST_DEBOUNCE_MS);
+  };
+
+  const setScopeDraftInternal = (scopeKey: string, text: string) => {
+    hydrateDraftsIfNeeded();
+    if (text.length === 0) {
+      draftsByScope.delete(scopeKey);
+    } else {
+      draftsByScope.set(scopeKey, text);
+    }
+    scheduleDraftPersist();
+
+    if (scopeKey.startsWith(SESSION_DRAFT_PREFIX)) {
+      const sessionId = scopeKey.slice(SESSION_DRAFT_PREFIX.length);
+      const nextHasDraft = text.trim().length > 0;
+      const current = Boolean(get().hasDraftBySessionId[sessionId]);
+      if (current !== nextHasDraft) {
+        set((state) => {
+          if (nextHasDraft) {
+            return {
+              hasDraftBySessionId: {
+                ...state.hasDraftBySessionId,
+                [sessionId]: true,
+              },
+            };
+          }
+          const nextMap = { ...state.hasDraftBySessionId };
+          delete nextMap[sessionId];
+          return { hasDraftBySessionId: nextMap };
+        });
+      }
+    }
+  };
+
+  const clearSessionDraftInternal = (sessionId: string) => {
+    setScopeDraftInternal(`${SESSION_DRAFT_PREFIX}${sessionId}`, "");
+  };
+
+  const clearAllDraftsInternal = () => {
+    draftsByScope.clear();
+    if (draftPersistTimer !== null) {
+      globalThis.clearTimeout(draftPersistTimer);
+      draftPersistTimer = null;
+    }
+    flushDraftsToStorage();
+  };
 
   return {
     async bootstrap(options) {
@@ -133,9 +249,11 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
             : Promise.resolve();
 
         const activeSessions = await activeSessionsPromise;
+        const firstActiveSession =
+          activeSessions.find((session) => !session.archived) ?? activeSessions[0] ?? null;
         const nextSessionId = activeSessions.some((session) => session.id === get().activeSessionId)
           ? get().activeSessionId
-          : (activeSessions[0]?.id ?? null);
+          : (firstActiveSession?.id ?? null);
 
         set((state) => ({
           appInfo,
@@ -175,7 +293,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     },
 
     async selectProject(projectId) {
-      set({ activeProjectId: projectId, error: null });
+      set({ activeMainView: "chat", activeProjectId: projectId, error: null });
       try {
         const [, , activeSkills] = await Promise.all([
           loadSessionsForProject(projectId),
@@ -183,6 +301,9 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
           client.listActiveSkills(projectId).catch(() => []),
         ]);
         set({ activeSkills });
+        if (!get().activeSessionId) {
+          reconcileSelectedModel();
+        }
         recordNavEntry(projectId, get().activeSessionId);
       } catch (err) {
         set({ error: formatError(err) });
@@ -196,6 +317,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         const projects = await client.listProjects(get().includeArchived);
         set((state) => ({
           projects,
+          activeMainView: "chat",
           activeProjectId: created.id,
           sessionsByProject: {
             ...state.sessionsByProject,
@@ -221,6 +343,8 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         set({ projects, activeProjectId: nextActiveId });
         if (nextActiveId !== previousActiveId) {
           await loadSessionsForProject(nextActiveId);
+        } else if (id === nextActiveId && !get().activeSessionId) {
+          reconcileSelectedModel();
         }
         return updated;
       } catch (err) {
@@ -243,6 +367,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         for (const session of removedSessions) {
           foregroundActiveSessions.delete(session.id);
           cleanupSessionSideEffects(session.id);
+          clearSessionDraftInternal(session.id);
         }
 
         set((state) => {
@@ -293,6 +418,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     },
 
     async selectSession(sessionId, projectId) {
+      set({ activeMainView: "chat" });
       const targetProjectId = projectId ?? get().activeProjectId;
       await activateSession(targetProjectId, sessionId, "record");
     },
@@ -307,6 +433,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       if (!target) {
         return;
       }
+      set({ activeMainView: "chat" });
       await activateSession(target.projectId, target.sessionId, nextIndex);
     },
 
@@ -320,6 +447,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       if (!target) {
         return;
       }
+      set({ activeMainView: "chat" });
       await activateSession(target.projectId, target.sessionId, nextIndex);
     },
 
@@ -349,12 +477,14 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       const projectId = targetProjectId ?? get().activeProjectId;
       const switchingProject = projectId !== get().activeProjectId;
       set({
+        activeMainView: "chat",
         activeProjectId: projectId,
         activeSessionId: null,
         draftPermissionMode: null,
         checkpointsOpen: false,
         error: null,
       });
+      reconcileSelectedModel();
       recordNavEntry(projectId, null);
       if (switchingProject) {
         try {
@@ -388,6 +518,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         set((state) => {
           const existing = state.sessionsByProject[projectId] ?? [];
           return {
+            activeMainView: "chat",
             activeProjectId: projectId,
             sessionsByProject: {
               ...state.sessionsByProject,
@@ -420,6 +551,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         await client.deleteSession(id);
         foregroundActiveSessions.delete(id);
         cleanupSessionSideEffects(id);
+        clearSessionDraftInternal(id);
         let nextActiveId: string | null = null;
         set((state) => {
           const updatedByProject: Record<string, SessionSummary[]> = {};
@@ -477,8 +609,209 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       }
     },
 
+    async updateSessionMetadata(sessionId, input) {
+      set({ error: null });
+      try {
+        const updated = await client.updateSessionMetadata(sessionId, input);
+        const refreshed = await client.listSessions(updated.projectId);
+        let nextActiveId: string | null | undefined;
+        set((state) => {
+          const nextByProject = {
+            ...state.sessionsByProject,
+            [updated.projectId]: refreshed,
+          };
+          const archivingActive =
+            input.archived === true &&
+            (state.activeSessionId === sessionId ||
+              refreshed.some(
+                (s) => s.id === state.activeSessionId && s.parentSessionId === sessionId,
+              ));
+          let nextSplit = state.splitSessionId;
+          if (
+            input.archived === true &&
+            nextSplit &&
+            (nextSplit === sessionId ||
+              refreshed.some((s) => s.id === nextSplit && s.parentSessionId === sessionId))
+          ) {
+            nextSplit = null;
+          }
+          if (archivingActive) {
+            nextActiveId = refreshed.find((s) => !s.archived)?.id ?? null;
+          }
+          const existingTranscript = state.transcriptsBySession[sessionId];
+          return {
+            sessionsByProject: nextByProject,
+            ...(nextActiveId !== undefined ? { activeSessionId: nextActiveId } : {}),
+            splitSessionId: nextSplit,
+            ...(existingTranscript
+              ? {
+                  transcriptsBySession: {
+                    ...state.transcriptsBySession,
+                    [sessionId]: { ...existingTranscript, session: updated },
+                  },
+                }
+              : {}),
+          };
+        });
+        if (nextActiveId) {
+          await get().loadTranscript(nextActiveId);
+        }
+        return updated;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async markSessionRead(sessionId, includeChildren = true) {
+      set({ error: null });
+      try {
+        const outcome = await client.markSessionRead(sessionId, includeChildren);
+        const target = get().sessionsById[sessionId];
+        if (target) {
+          const refreshed = await client.listSessions(target.projectId);
+          set((state) => ({
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [target.projectId]: refreshed,
+            },
+          }));
+        }
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async markProjectRead(projectId) {
+      set({ error: null });
+      try {
+        const outcome = await client.markProjectRead(projectId);
+        const refreshed = await client.listSessions(projectId);
+        set((state) => ({
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [projectId]: refreshed,
+          },
+        }));
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async markAllSessionsRead() {
+      set({ error: null });
+      try {
+        const outcome = await client.markAllSessionsRead();
+        const projectIds = Object.keys(get().sessionsByProject);
+        const entries = await Promise.all(
+          projectIds.map(async (pid) => [pid, await client.listSessions(pid)] as const),
+        );
+        set((state) => {
+          const nextByProject = { ...state.sessionsByProject };
+          for (const [pid, list] of entries) {
+            nextByProject[pid] = list;
+          }
+          return { sessionsByProject: nextByProject };
+        });
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async reorderSessions(projectId, orderedSessionIds) {
+      set({ error: null });
+      set((state) => {
+        const existing = state.sessionsByProject[projectId];
+        if (!existing) return {};
+        const orderIndex = new Map(orderedSessionIds.map((id, idx) => [id, idx]));
+        return {
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [projectId]: existing.map((s) =>
+              orderIndex.has(s.id) ? { ...s, sortOrder: orderIndex.get(s.id) ?? null } : s,
+            ),
+          },
+        };
+      });
+      try {
+        const refreshed = await client.reorderSessions(projectId, orderedSessionIds);
+        set((state) => ({
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [projectId]: refreshed,
+          },
+        }));
+      } catch (err) {
+        set({ error: formatError(err) });
+      }
+    },
+
+    async forkSessionLatest(sessionId) {
+      set({ error: null });
+      try {
+        const forked = await client.forkSession(sessionId, 0xffffffff, null);
+        upsertSessionInList(forked);
+        await activateSession(forked.projectId, forked.id, "record");
+        return forked;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    getComposerDraft(scopeKey) {
+      hydrateDraftsIfNeeded();
+      return draftsByScope.get(scopeKey) ?? "";
+    },
+
+    setComposerDraft(scopeKey, text) {
+      setScopeDraftInternal(scopeKey, text);
+    },
+
     toggleSidebar() {
       set((state) => ({ sidebarOpen: !state.sidebarOpen }));
+    },
+
+    openIntegrations(options) {
+      set((state) => ({
+        activeMainView: "integrations",
+        settingsOpen: false,
+        integrationsTab: options?.tab ?? "catalog",
+        integrationsFocusConnectorId: options?.connectorId ?? null,
+        integrationsFocusAccountId: options?.accountId ?? null,
+        integrationsOpenAddMcpNonce: options?.openAddMcp
+          ? state.integrationsOpenAddMcpNonce + 1
+          : state.integrationsOpenAddMcpNonce,
+      }));
+    },
+
+    closeIntegrations() {
+      set({
+        activeMainView: "chat",
+        integrationsFocusConnectorId: null,
+        integrationsFocusAccountId: null,
+      });
+    },
+
+    setIntegrationsTab(tab) {
+      set({
+        integrationsTab: tab,
+        integrationsFocusConnectorId: null,
+        integrationsFocusAccountId: null,
+      });
+    },
+
+    clearIntegrationsFocus() {
+      set({
+        integrationsFocusConnectorId: null,
+        integrationsFocusAccountId: null,
+      });
     },
 
     openSettings(section, subTab) {
@@ -602,7 +935,12 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         set({ splitSessionId: null });
         return;
       }
-      set({ splitSessionId: sessionId, browserSplitOpen: false, activeCodeFilePath: null });
+      set({
+        activeMainView: "chat",
+        splitSessionId: sessionId,
+        browserSplitOpen: false,
+        activeCodeFilePath: null,
+      });
       void get().loadSessionMail(sessionId);
       if (!get().transcriptsBySession[sessionId]) {
         try {
@@ -1331,6 +1669,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       inFlightCheckpoints.clear();
       inFlightTranscripts.clear();
       inFlightMail.clear();
+      clearAllDraftsInternal();
       liveStreamStore.getState().reset();
       set(createInitialAppState(client.mode));
     },

@@ -297,7 +297,7 @@ function SubagentRoleRoutesCard() {
   return (
     <article
       data-testid="subagent-routes-settings"
-      className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
+      className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
     >
       <div className="flex items-center gap-2">
         <GitBranch className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />

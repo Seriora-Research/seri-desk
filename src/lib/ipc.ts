@@ -15,7 +15,11 @@ import {
   type ArenaDefaultsConfig_Serialize,
   type ArenaRunView_Serialize,
   type AttachedImageView,
+  type AttachIntegrationThreadInput_Deserialize,
   type AudioInputDeviceView,
+  type AutomationCapabilitiesCatalog_Serialize,
+  type AutomationDraft_Serialize,
+  type AutomationPreviewResult,
   type BackgroundProcessLogsView_Serialize,
   type BackgroundProcessSummary_Serialize,
   type BrowserConfig_Deserialize,
@@ -54,6 +58,8 @@ import {
   type GrokOAuthConfig,
   type HooksTrustStatusView_Serialize,
   type ImportConnectorLocalInput_Deserialize,
+  type InstantiateTreeBlueprintInput_Deserialize,
+  type InstantiateTreeBlueprintResult_Serialize,
   type InterruptResponse_Deserialize,
   type KeyValidationResult_Serialize,
   type LocalEndpointDiscovery_Serialize,
@@ -63,6 +69,7 @@ import {
   type LspConfig_Deserialize,
   type LspStatusOverview_Serialize,
   type MailboxMessageStatus,
+  type MarkReadOutcome,
   type McpRegistryServerEntry,
   type McpServerStatusView,
   type McpToolDescriptor,
@@ -102,6 +109,7 @@ import {
   type RunSwarmInput_Deserialize,
   type SaveReflexInput_Deserialize,
   type SaveSubagentRoleRoutesInput,
+  type SaveTreeBlueprintInput_Deserialize,
   type SaveUserMcpServerInput_Deserialize,
   type SaveVoiceConfigInput_Deserialize,
   type SaveWebSearchConfigInput_Deserialize,
@@ -128,15 +136,20 @@ import {
   type SwarmRunView_Serialize,
   type TrajectoryConfig,
   type TrajectoryStats_Serialize,
+  type TreeBlueprint_Serialize,
   type TurnEvent_Deserialize,
   type UndoToMessageOutcome_Serialize,
   type UpdateCheckResult_Serialize,
   type UpdateConnectorAccountCmdInput_Deserialize,
   type UpdateInstallResult_Serialize,
+  type UpdateIntegrationThreadCmdInput_Deserialize,
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
   type UpdateSessionAgentConfigRequest_Deserialize,
+  type UpdateSessionMetadataInput_Deserialize,
+  type UpdateSessionRouteInput_Deserialize,
+  type UpdateSessionRouteResult_Serialize,
   type UpsertConnectorBindingInput_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
   type VoiceConfigView_Serialize,
@@ -221,6 +234,20 @@ export interface DesktopClient {
     newTitle?: string | null,
   ): Promise<SessionSummary_Serialize>;
   updateSessionTitle(sessionId: string, title: string): Promise<SessionSummary_Serialize>;
+  updateSessionRoute(
+    input: UpdateSessionRouteInput_Deserialize,
+  ): Promise<UpdateSessionRouteResult_Serialize>;
+  updateSessionMetadata(
+    sessionId: string,
+    input: UpdateSessionMetadataInput_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
+  markSessionRead(sessionId: string, includeChildren?: boolean): Promise<MarkReadOutcome>;
+  markProjectRead(projectId: string): Promise<MarkReadOutcome>;
+  markAllSessionsRead(): Promise<MarkReadOutcome>;
+  reorderSessions(
+    projectId: string,
+    orderedSessionIds: string[],
+  ): Promise<SessionSummary_Serialize[]>;
   generateSessionTitle(
     input: GenerateSessionTitleInput_Deserialize,
   ): Promise<SessionSummary_Serialize>;
@@ -368,6 +395,16 @@ export interface DesktopClient {
   pauseSchedule(id: string, reason?: string | null): Promise<ScheduleRecord_Serialize>;
   resumeSchedule(id: string): Promise<ScheduleRecord_Serialize>;
   runScheduleNow(id: string): Promise<ScheduleRunRecord_Serialize>;
+  runSchedulePreview(id: string): Promise<AutomationPreviewResult>;
+  cancelScheduleRun(id: string): Promise<boolean>;
+  promoteAutomationSession(sessionId: string): Promise<SessionSummary>;
+  listAutomationCapabilities(
+    projectId: string | null,
+  ): Promise<AutomationCapabilitiesCatalog_Serialize>;
+  draftAutomationFromPrompt(
+    naturalLanguage: string,
+    activeProjectId: string | null,
+  ): Promise<AutomationDraft_Serialize>;
   listScheduleRuns(
     scheduleId: string,
     limit?: number | null,
@@ -534,6 +571,21 @@ export interface DesktopClient {
     senderId: string,
     projectId: string | null,
   ): Promise<ConnectorBindingRecord>;
+  attachIntegrationThread(
+    input: AttachIntegrationThreadInput_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
+  updateIntegrationThread(
+    input: UpdateIntegrationThreadCmdInput_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
+  markIntegrationThreadRead(sessionId: string): Promise<SessionSummary_Serialize>;
+  listTreeBlueprints(): Promise<TreeBlueprint_Serialize[]>;
+  saveTreeBlueprintFromSession(
+    input: SaveTreeBlueprintInput_Deserialize,
+  ): Promise<TreeBlueprint_Serialize>;
+  instantiateTreeBlueprint(
+    input: InstantiateTreeBlueprintInput_Deserialize,
+  ): Promise<InstantiateTreeBlueprintResult_Serialize>;
+  deleteTreeBlueprint(blueprintId: string): Promise<boolean>;
   subscribeConnectorStatusEvents(
     listener: (event: ConnectorStatusChangedEvent_Deserialize) => void,
   ): () => void;
@@ -625,6 +677,14 @@ export function createTauriClient(): DesktopClient {
     forkSession: (sessionId, upToSeq, newTitle = null) =>
       commands.forkSession(sessionId, upToSeq, newTitle ?? null),
     updateSessionTitle: (sessionId, title) => commands.updateSessionTitle(sessionId, title),
+    updateSessionRoute: (input) => commands.updateSessionRoute(input),
+    updateSessionMetadata: (sessionId, input) => commands.updateSessionMetadata(sessionId, input),
+    markSessionRead: (sessionId, includeChildren = true) =>
+      commands.markSessionRead(sessionId, includeChildren),
+    markProjectRead: (projectId) => commands.markProjectRead(projectId),
+    markAllSessionsRead: () => commands.markAllSessionsRead(),
+    reorderSessions: (projectId, orderedSessionIds) =>
+      commands.reorderSessions(projectId, orderedSessionIds),
     generateSessionTitle: (input) => commands.generateSessionTitle(input),
     attachSessionImage: (sessionId, bytesBase64) =>
       commands.attachSessionImage(sessionId, bytesBase64),
@@ -767,6 +827,12 @@ export function createTauriClient(): DesktopClient {
     pauseSchedule: (id, reason = null) => commands.pauseSchedule(id, reason ?? null),
     resumeSchedule: (id) => commands.resumeSchedule(id),
     runScheduleNow: (id) => commands.runScheduleNow(id),
+    runSchedulePreview: (id) => commands.runSchedulePreview(id),
+    cancelScheduleRun: (id) => commands.cancelScheduleRun(id),
+    promoteAutomationSession: (sessionId) => commands.promoteAutomationSession(sessionId),
+    listAutomationCapabilities: (projectId) => commands.listAutomationCapabilities(projectId),
+    draftAutomationFromPrompt: (naturalLanguage, activeProjectId) =>
+      commands.draftAutomationFromPrompt(naturalLanguage, activeProjectId),
     listScheduleRuns: (scheduleId, limit = 50) =>
       commands.listScheduleRuns(scheduleId, limit ?? null),
     listProjectHooks: (projectId) => commands.listProjectHooks(projectId),
@@ -901,6 +967,13 @@ export function createTauriClient(): DesktopClient {
     listPendingPairings: () => commands.listPendingPairings(),
     confirmConnectorPairing: (accountId, senderId, projectId) =>
       commands.confirmConnectorPairing(accountId, senderId, projectId),
+    attachIntegrationThread: (input) => commands.attachIntegrationThread(input),
+    updateIntegrationThread: (input) => commands.updateIntegrationThread(input),
+    markIntegrationThreadRead: (sessionId) => commands.markIntegrationThreadRead(sessionId),
+    listTreeBlueprints: () => commands.listTreeBlueprints(),
+    saveTreeBlueprintFromSession: (input) => commands.saveTreeBlueprintFromSession(input),
+    instantiateTreeBlueprint: (input) => commands.instantiateTreeBlueprint(input),
+    deleteTreeBlueprint: (blueprintId) => commands.deleteTreeBlueprint(blueprintId),
     subscribeConnectorStatusEvents: (listener) =>
       subscribeTauriEvent<ConnectorStatusChangedEvent_Deserialize>(
         "seri:connector-status-changed",

@@ -145,7 +145,20 @@ pub(crate) fn extract_primary_token(raw_secret: &str) -> String {
     trimmed.to_string()
 }
 
-fn infer_tool_read_only(name: &str, read_only_hint: Option<bool>, force_read_only: bool) -> bool {
+pub const CUSTOM_MCP_CONNECTOR_PREFIX: &str = "mcp:";
+
+pub fn custom_mcp_server_name(connector_id: &str) -> Option<&str> {
+    connector_id
+        .strip_prefix(CUSTOM_MCP_CONNECTOR_PREFIX)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+pub fn infer_tool_read_only(
+    name: &str,
+    read_only_hint: Option<bool>,
+    force_read_only: bool,
+) -> bool {
     if force_read_only {
         return true;
     }

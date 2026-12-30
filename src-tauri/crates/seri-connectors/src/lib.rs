@@ -40,14 +40,19 @@ pub use descriptor::{
     DEFAULT_CIMD_CLIENT_ID_URL, DEFAULT_OAUTH_CALLBACK_PATH, DEFAULT_OAUTH_LOOPBACK_PORT,
 };
 pub use error::ConnectorError;
-pub use mcp_adapter::{McpBackedConnector, McpConnectorAccountConfig};
+pub use mcp_adapter::{
+    custom_mcp_server_name, infer_tool_read_only, McpBackedConnector, McpConnectorAccountConfig,
+    CUSTOM_MCP_CONNECTOR_PREFIX,
+};
 pub use presets::builtin_mcp_connectors;
 pub use registry::ConnectorRegistry;
 pub use runtime::{
-    discover_project_connector_tools, parse_pairing_code_from_message, parse_text_approval_command,
-    sanitize_outbound_text, split_markdown_chunks, wrap_connector_tool_output, ApprovalBridge,
-    BridgeRoutingPolicy, BridgedTurnRequest, BridgedTurnResult, ChatBridgeSupervisor,
-    ConnectorDiscoveryEnv, DiscoveredConnectorTool, OutboundReplySink, PairingChallengeView,
+    deliver_proactive_message, discover_connector_tools_for_accounts,
+    discover_project_connector_tools, discover_session_connector_tools,
+    parse_pairing_code_from_message, parse_text_approval_command, sanitize_outbound_text,
+    split_markdown_chunks, wrap_connector_tool_output, ApprovalBridge, BridgeRoutingPolicy,
+    BridgedTurnRequest, BridgedTurnResult, ChatBridgeSupervisor, ConnectorDiscoveryEnv,
+    ConnectorToolScopeFilter, DiscoveredConnectorTool, OutboundReplySink, PairingChallengeView,
     PairingRegistry, PendingPairingCandidate, ProjectConnectorTools, TurnDispatchBridge,
 };
 pub use traits::{

@@ -769,6 +769,14 @@ pub fn is_external_untrusted_tool_name(name: &str) -> bool {
     matches!(normalized.as_str(), "web_fetch" | "web_search")
         || normalized.starts_with("browser_")
         || normalized.starts_with("mcp_")
+        || normalized.starts_with("conn_")
+}
+
+fn text_contains_external_untrusted_envelope(text: &str) -> bool {
+    text.contains("<external_message")
+        || text.contains("<connector_tool_output")
+        || text.contains("<mcp_tool_output")
+        || text.contains("<child_thread_excerpt")
 }
 
 fn slice_contains_external_untrusted_tools(transcript: &[ChatMessage], cursor: usize) -> bool {
@@ -785,10 +793,20 @@ fn slice_contains_external_untrusted_tools(transcript: &[ChatMessage], cursor: u
     for msg in &transcript[clamped..] {
         for part in &msg.parts {
             match part {
+                ContentPart::Text { text } if text_contains_external_untrusted_envelope(text) => {
+                    return true;
+                }
                 ContentPart::ToolCall { name, .. } if is_external_untrusted_tool_name(name) => {
                     return true;
                 }
-                ContentPart::ToolResult { tool_call_id, .. } => {
+                ContentPart::ToolResult {
+                    tool_call_id,
+                    content,
+                    ..
+                } => {
+                    if text_contains_external_untrusted_envelope(content) {
+                        return true;
+                    }
                     match call_names.get(tool_call_id.as_str()) {
                         Some(name) if is_external_untrusted_tool_name(name) => return true,
                         Some(_) => {}
@@ -1410,7 +1428,9 @@ fn render_pending_proposals_for_archivist(
                 None => true,
                 Some(pid) => active_project.is_some_and(|active| active == pid),
             },
-            ReviewProposalKind::Policy | ReviewProposalKind::ReflexPatch => false,
+            ReviewProposalKind::Policy
+            | ReviewProposalKind::ReflexPatch
+            | ReviewProposalKind::ConnectorAction => false,
         };
         if !relevant {
             continue;
@@ -2337,13 +2357,14 @@ mod tests {
             .content
             .contains("cargo test -p seri-extensions"));
 
-        // 2. Slices containing external untrusted tools (web_fetch, web_search, browser_*, mcp_*)
+        // 2. Slices containing external untrusted tools (web_fetch, web_search, browser_*, mcp_*, conn_*)
         //    must stage EVEN memory-project writes in SmartAuto.
         for external_tool in [
             "web_fetch",
             "web_search",
             "browser_snapshot",
             "mcp_docs_get",
+            "conn_linear_list_issues",
         ] {
             let ext_dir = tempdir().unwrap();
             let ext_db = Database::open_in_memory().unwrap();
@@ -2428,7 +2449,29 @@ mod tests {
                 .is_empty());
         }
 
-        // 3. SmartAuto scope helper reflects all restrictions accurately.
+        // 3. SmartAuto also treats external message envelopes as untrusted even without tool calls.
+        assert!(slice_contains_external_untrusted_tools(
+            &[ChatMessage {
+                role: MessageRole::User,
+                parts: vec![ContentPart::Text {
+                    text: "<external_message connector=\"telegram\" sender=\"owner\">hi</external_message>".to_string(),
+                }],
+            }],
+            0
+        ));
+        assert!(slice_contains_external_untrusted_tools(
+            &[ChatMessage {
+                role: MessageRole::Tool,
+                parts: vec![ContentPart::ToolResult {
+                    tool_call_id: "summary-1".to_string(),
+                    content: "<child_thread_excerpt session_id=\"s1\" untrusted=\"true\">hello</child_thread_excerpt>".to_string(),
+                    is_error: false,
+                }],
+            }],
+            0
+        ));
+
+        // 4. SmartAuto scope helper reflects all restrictions accurately.
         assert!(!cfg.effective_memory_approval_required_for_scope(
             ModelTier::Frontier,
             &MemoryScope::Project {

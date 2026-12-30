@@ -54,24 +54,58 @@ mod tests {
     fn builtin_registry_exposes_declarative_mcp_and_native_connectors_with_unique_ids() {
         let reg = ConnectorRegistry::with_builtins();
         let descs = reg.descriptors();
-        assert!(descs.len() >= 15);
-        for id in [
+        let expected_ids = [
+            // Chat Bridges (4)
             "telegram",
             "slack",
             "discord",
             "whatsapp",
+            // Productivity & Knowledge (12)
             "google-workspace",
             "linear",
             "notion",
+            "atlassian",
+            "asana",
+            "clickup",
+            "monday",
+            "airtable",
+            "todoist",
+            "granola",
+            "dropbox",
+            "box",
+            // Business & Support (5)
+            "stripe",
+            "hubspot",
+            "intercom",
+            "zapier",
+            "calendly",
+            // Design & Creative (4)
+            "figma",
+            "canva",
+            "miro",
+            "webflow",
+            // Developer & Cloud (12)
             "github",
             "sentry",
             "vercel",
             "cloudflare",
             "supabase",
             "posthog",
-            "figma",
-            "atlassian",
-        ] {
+            "neon",
+            "netlify",
+            "render",
+            "gitlab",
+            "datadog",
+            "honeycomb",
+            // Research & Docs (3)
+            "context7",
+            "firecrawl",
+            "exa",
+        ];
+        assert_eq!(descs.len(), expected_ids.len());
+        let unique: std::collections::HashSet<&str> = descs.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(unique.len(), descs.len(), "connector ids must be unique");
+        for id in expected_ids {
             assert!(reg.get(id).is_some(), "missing builtin connector '{id}'");
         }
         assert!(reg.get("telegram").unwrap().as_channel().is_some());

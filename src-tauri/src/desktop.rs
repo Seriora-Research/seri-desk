@@ -8,6 +8,7 @@ use specta_typescript::Number;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
@@ -19,6 +20,7 @@ use crate::state::{
 pub const DESKTOP_PREFERENCES_SETTING_KEY: &str = "desktop.preferences";
 pub const SERI_DISABLE_NOTIFICATIONS_ENV: &str = "SERI_DISABLE_NOTIFICATIONS";
 pub const SERI_DISABLE_GLOBAL_SHORTCUT_ENV: &str = "SERI_DISABLE_GLOBAL_SHORTCUT";
+pub const SERI_DISABLE_AUTOSTART_ENV: &str = "SERI_DISABLE_AUTOSTART";
 pub const SERI_SKIP_SPLASH_ENV: &str = "SERI_SKIP_SPLASH";
 pub const SPLASH_STATUS_EVENT: &str = "seri://splash-status";
 pub const STARTUP_SPLASH_FALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,6 +35,14 @@ const MAX_SHORTCUT_LEN: usize = 64;
 const UPDATE_PROGRESS_THROTTLE: Duration = Duration::from_millis(100);
 const UPDATE_PROGRESS_MIN_PERCENT_DELTA: u8 = 2;
 
+fn default_tray_enabled() -> bool {
+    true
+}
+
+fn default_autostart_enabled() -> bool {
+    true
+}
+
 fn default_auto_update_on_startup() -> bool {
     true
 }
@@ -45,7 +55,10 @@ fn default_auto_resume_interrupted_tasks() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopPreferences {
     pub notifications_enabled: bool,
+    #[serde(default = "default_tray_enabled")]
     pub tray_enabled: bool,
+    #[serde(default = "default_autostart_enabled")]
+    pub autostart_enabled: bool,
     pub quick_launcher_shortcut: Option<String>,
     #[serde(default = "default_auto_update_on_startup")]
     pub auto_update_on_startup: bool,
@@ -57,7 +70,8 @@ impl Default for DesktopPreferences {
     fn default() -> Self {
         Self {
             notifications_enabled: true,
-            tray_enabled: false,
+            tray_enabled: true,
+            autostart_enabled: true,
             quick_launcher_shortcut: None,
             auto_update_on_startup: true,
             auto_resume_interrupted_tasks: true,
@@ -248,6 +262,7 @@ pub fn normalize_desktop_preferences(
     Ok(DesktopPreferences {
         notifications_enabled: prefs.notifications_enabled,
         tray_enabled: prefs.tray_enabled,
+        autostart_enabled: prefs.autostart_enabled,
         quick_launcher_shortcut: normalize_shortcut(prefs.quick_launcher_shortcut)?,
         auto_update_on_startup: prefs.auto_update_on_startup,
         auto_resume_interrupted_tasks: prefs.auto_resume_interrupted_tasks,
@@ -307,11 +322,44 @@ fn global_shortcut_disabled_by_env() -> bool {
     env_flag_enabled(SERI_DISABLE_GLOBAL_SHORTCUT_ENV)
 }
 
+fn autostart_disabled_by_env() -> bool {
+    env_flag_enabled(SERI_DISABLE_AUTOSTART_ENV)
+}
+
+pub fn launched_minimized_arg() -> bool {
+    std::env::args().any(|arg| arg == "--minimized")
+}
+
+pub fn sync_autostart(app: &AppHandle, enabled: bool) {
+    if cfg!(debug_assertions) || autostart_disabled_by_env() {
+        return;
+    }
+    let manager = app.autolaunch();
+    let result = if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    };
+    if let Err(err) = result {
+        eprintln!("[seri-desktop] failed to sync OS autostart ({enabled}): {err}");
+    }
+}
+
 pub fn skip_splash_by_env() -> bool {
     env_flag_enabled(SERI_SKIP_SPLASH_ENV)
 }
 
 pub fn notify_if_unfocused(app: &AppHandle, state: &AppState, title: &str, body: &str) {
+    notify_automation_event(app, state, title, body, false);
+}
+
+pub fn notify_automation_event(
+    app: &AppHandle,
+    state: &AppState,
+    title: &str,
+    body: &str,
+    force_even_if_focused: bool,
+) {
     if notifications_disabled_by_env() {
         return;
     }
@@ -321,9 +369,11 @@ pub fn notify_if_unfocused(app: &AppHandle, state: &AppState, title: &str, body:
     if !prefs.notifications_enabled {
         return;
     }
-    if let Some(window) = app.get_webview_window("main") {
-        if window.is_focused().unwrap_or(false) {
-            return;
+    if !force_even_if_focused {
+        if let Some(window) = app.get_webview_window("main") {
+            if window.is_focused().unwrap_or(false) {
+                return;
+            }
         }
     }
     let _ = app.notification().builder().title(title).body(body).show();
@@ -337,8 +387,20 @@ pub fn reveal_main_window(app: &AppHandle) {
     }
 }
 
+fn should_start_hidden_in_tray(app: &AppHandle) -> bool {
+    if !launched_minimized_arg() {
+        return false;
+    }
+    app.try_state::<AppState>()
+        .and_then(|state| get_desktop_preferences_impl(&state).ok())
+        .map(|prefs| prefs.tray_enabled)
+        .unwrap_or(true)
+}
+
 fn reveal_main_and_close_splash(app: &AppHandle) {
-    reveal_main_window(app);
+    if !should_start_hidden_in_tray(app) {
+        reveal_main_window(app);
+    }
     if let Some(splash) = app.get_webview_window("splash") {
         let _ = splash.close();
     }
@@ -1133,7 +1195,8 @@ mod tests {
         let defaults = get_desktop_preferences_impl(&state).unwrap();
         assert_eq!(defaults, DesktopPreferences::default());
         assert!(defaults.notifications_enabled);
-        assert!(!defaults.tray_enabled);
+        assert!(defaults.tray_enabled);
+        assert!(defaults.autostart_enabled);
         assert!(defaults.quick_launcher_shortcut.is_none());
         assert!(defaults.auto_update_on_startup);
         assert!(defaults.auto_resume_interrupted_tasks);
@@ -1142,7 +1205,8 @@ mod tests {
             &state,
             DesktopPreferences {
                 notifications_enabled: false,
-                tray_enabled: true,
+                tray_enabled: false,
+                autostart_enabled: false,
                 quick_launcher_shortcut: Some("  CmdOrCtrl+Shift+Space  ".to_string()),
                 auto_update_on_startup: false,
                 auto_resume_interrupted_tasks: false,
@@ -1150,7 +1214,8 @@ mod tests {
         )
         .unwrap();
         assert!(!updated.notifications_enabled);
-        assert!(updated.tray_enabled);
+        assert!(!updated.tray_enabled);
+        assert!(!updated.autostart_enabled);
         assert!(!updated.auto_update_on_startup);
         assert!(!updated.auto_resume_interrupted_tasks);
         assert_eq!(
@@ -1166,6 +1231,7 @@ mod tests {
             DesktopPreferences {
                 notifications_enabled: true,
                 tray_enabled: false,
+                autostart_enabled: false,
                 quick_launcher_shortcut: Some("   ".to_string()),
                 auto_update_on_startup: true,
                 auto_resume_interrupted_tasks: true,
@@ -1181,6 +1247,7 @@ mod tests {
             DesktopPreferences {
                 notifications_enabled: true,
                 tray_enabled: false,
+                autostart_enabled: true,
                 quick_launcher_shortcut: Some("Ctrl+\nK".to_string()),
                 auto_update_on_startup: true,
                 auto_resume_interrupted_tasks: true,
@@ -1194,6 +1261,7 @@ mod tests {
             DesktopPreferences {
                 notifications_enabled: true,
                 tray_enabled: false,
+                autostart_enabled: true,
                 quick_launcher_shortcut: Some("NotARealKey+++".to_string()),
                 auto_update_on_startup: true,
                 auto_resume_interrupted_tasks: true,
@@ -1219,6 +1287,7 @@ mod tests {
         let loaded = get_desktop_preferences_impl(&state).unwrap();
         assert!(!loaded.notifications_enabled);
         assert!(loaded.tray_enabled);
+        assert!(loaded.autostart_enabled);
         assert_eq!(loaded.quick_launcher_shortcut.as_deref(), Some("Alt+Space"));
         assert!(loaded.auto_update_on_startup);
         assert!(loaded.auto_resume_interrupted_tasks);
@@ -1228,6 +1297,21 @@ mod tests {
     fn close_to_tray_hides_only_when_tray_enabled_and_not_quitting() {
         let (_dir, state) = test_state();
 
+        // Tray defaults to ON so background automations keep running when closing the window.
+        assert!(should_hide_on_close_request(&state));
+
+        update_desktop_preferences_impl(
+            &state,
+            DesktopPreferences {
+                notifications_enabled: true,
+                tray_enabled: false,
+                autostart_enabled: false,
+                quick_launcher_shortcut: Some("Alt+Space".to_string()),
+                auto_update_on_startup: true,
+                auto_resume_interrupted_tasks: true,
+            },
+        )
+        .unwrap();
         assert!(!should_hide_on_close_request(&state));
 
         update_desktop_preferences_impl(
@@ -1235,6 +1319,7 @@ mod tests {
             DesktopPreferences {
                 notifications_enabled: true,
                 tray_enabled: true,
+                autostart_enabled: true,
                 quick_launcher_shortcut: Some("Alt+Space".to_string()),
                 auto_update_on_startup: true,
                 auto_resume_interrupted_tasks: true,

@@ -192,7 +192,7 @@ export function PersistentModal() {
       testId="persistent-modal"
       className="flex max-h-[88vh] max-w-xl flex-col"
     >
-      <div className="flex items-center justify-between gap-3 border-b border-[var(--ds-border-color)] px-5 py-4">
+      <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-3">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
             <InfinityIcon className="h-4 w-4" strokeWidth={1.6} />
@@ -507,7 +507,7 @@ export function PersistentModal() {
                   <span
                     className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
                       enableSelfAudit
-                        ? "translate-x-4.5 bg-white"
+                        ? "translate-x-4.5 bg-[var(--ds-on-accent)]"
                         : "ds-border-small translate-x-1 bg-[var(--ds-bg-elevated)]"
                     }`}
                   />
@@ -518,7 +518,7 @@ export function PersistentModal() {
         </div>
       </div>
 
-      <div className="flex items-center justify-end gap-3 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-5 py-3.5">
+      <div className="flex items-center justify-end gap-3 bg-[var(--ds-bg-surface)] px-5 py-3.5">
         <div className="flex items-center gap-2">
           <button
             type="button"

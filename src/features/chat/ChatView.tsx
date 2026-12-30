@@ -224,7 +224,9 @@ export function ChatView() {
     if (!activeSession) {
       return EMPTY_ARRAY;
     }
-    const children = sessions.filter((item) => item.parentSessionId === activeSession.id);
+    const children = sessions.filter(
+      (item) => item.parentSessionId === activeSession.id && !item.integrationThread,
+    );
     return children.length === 0 ? EMPTY_ARRAY : children;
   }, [activeSession, sessions]);
   const sessionPlans = activeSession

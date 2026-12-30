@@ -47,7 +47,7 @@ export function HookReviewModal({ hook, busy = false, onApprove, onClose }: Hook
     >
       {hook && (
         <>
-          <div className="flex items-center justify-between gap-3 border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] px-5 py-3.5">
+          <div className="flex items-center justify-between gap-3 bg-[var(--ds-bg-surface)] px-5 py-3.5">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h3
@@ -87,9 +87,9 @@ export function HookReviewModal({ hook, busy = false, onApprove, onClose }: Hook
                   <div
                     key={file.relativePath}
                     data-testid={`hook-review-file-${file.relativePath}`}
-                    className="ds-border overflow-hidden rounded-[12px] bg-[var(--ds-bg-canvas)]"
+                    className="overflow-hidden rounded-[12px] bg-[var(--ds-bg-surface)]"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-recessed)] px-3 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--ds-bg-recessed)] px-3 py-2">
                       <div className="flex min-w-0 items-center gap-2">
                         <FileCode2
                           className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
@@ -131,7 +131,7 @@ export function HookReviewModal({ hook, busy = false, onApprove, onClose }: Hook
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] px-5 py-3">
+          <div className="flex items-center justify-end gap-2 bg-[var(--ds-bg-surface)] px-5 py-3">
             <Button variant="secondary" size="sm" disabled={busy} onClick={onClose}>
               <span>Cancel</span>
             </Button>

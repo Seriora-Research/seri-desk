@@ -4,8 +4,8 @@ import { App } from "../../App";
 import { createPreviewClient } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 
-describe("IntegrationsSettings descriptor-driven UI", () => {
-  it("lists catalog connectors, connects via 1-click OAuth & local import, toggles project bindings, and disconnects", async () => {
+describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
+  it("lists categorized shelves and Seri banner, connects via 1-click OAuth & local import, manages bindings, and disconnects without modals", async () => {
     const client = createPreviewClient();
     const store = createAppStore(client);
     render(<App store={store} />);
@@ -13,40 +13,66 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     // BridgesHeaderPill stays hidden when zero chat bridge accounts exist.
     expect(screen.queryByTestId("bridges-header-pill")).not.toBeInTheDocument();
 
-    fireEvent.click(await screen.findByTestId("settings-btn"));
-    const modal = await screen.findByTestId("settings-modal");
+    fireEvent.click(await screen.findByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
 
-    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
-    const panel = await within(modal).findByTestId("integrations-settings");
+    // Full-page view renders with no Settings modal open, exclusively Catalog | Installed tabs + Seri Banner.
+    expect(screen.queryByTestId("settings-modal")).not.toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-tab-catalog")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-tab-installed")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-featured-banner")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-shelf-bridges")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-shelf-dev")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-shelf-productivity")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-shelf-business")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-shelf-design")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-shelf-research")).toBeInTheDocument();
 
-    // Descriptor-driven catalog renders all built-in native & Remote MCP connectors automatically.
-    expect(await within(panel).findByTestId("connector-card-telegram")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-discord")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-google-workspace")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-linear")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-notion")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-github")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-sentry")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-vercel")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-cloudflare")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-supabase")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-posthog")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-figma")).toBeInTheDocument();
-    expect(within(panel).getByTestId("connector-card-atlassian")).toBeInTheDocument();
+    // Overview paginates each category shelf (max 4 initially) instead of dumping all 40 at once.
+    expect(await within(view).findByTestId("connector-card-telegram")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-discord")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-google-workspace")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-linear")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-notion")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-atlassian")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-github")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-sentry")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-vercel")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-cloudflare")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-stripe")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-figma")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-canva")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-context7")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-firecrawl")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-exa")).toBeInTheDocument();
 
-    // Connect Linear via 1-Click OAuth with Read-Only toggle enabled.
-    fireEvent.click(within(panel).getByTestId("connector-connect-btn-linear"));
-    const setup = await within(modal).findByTestId("connector-setup-linear");
+    // Items beyond the initial 4-card overview cap stay behind "+N more" until expanded.
+    expect(within(view).queryByTestId("connector-card-supabase")).not.toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-neon")).not.toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-calendly")).not.toBeInTheDocument();
+
+    // Clicking "+8 more" expands the Developer & Cloud shelf in place; "Show less" collapses it back.
+    fireEvent.click(within(view).getByTestId("shelf-more-btn-dev"));
+    expect(within(view).getByTestId("connector-card-supabase")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-posthog")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-neon")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-datadog")).toBeInTheDocument();
+    fireEvent.click(within(view).getByTestId("shelf-less-btn-dev"));
+    expect(within(view).queryByTestId("connector-card-neon")).not.toBeInTheDocument();
+
+    // Connect Linear via 1-Click OAuth with Read-Only toggle enabled inline inside IntegrationsView.
+    fireEvent.click(within(view).getByTestId("connector-connect-btn-linear"));
+    const setup = await within(view).findByTestId("connector-setup-linear");
     fireEvent.click(within(setup).getByTestId("connector-oauth-readonly-toggle"));
     fireEvent.click(within(setup).getByTestId("connector-oauth-launch-btn"));
 
-    // Transitions directly to the 1-screen Configure view after connecting.
+    // Transitions directly to the inline Configure view after connecting.
     await waitFor(() => {
       expect(store.getState().connectorAccounts).toHaveLength(1);
     });
     const linearAccount = store.getState().connectorAccounts[0];
     expect(linearAccount).toBeDefined();
-    const configView = await within(modal).findByTestId(
+    const configView = await within(view).findByTestId(
       `connector-config-${linearAccount?.id ?? ""}`,
     );
 
@@ -56,36 +82,44 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     expect(feedback).toHaveTextContent(/connected/i);
     expect(within(configView).getByText("list_items")).toBeInTheDocument();
 
-    // Back to overview shows Connected (1), then connect GitHub via 1-click gh CLI import.
+    // Back to Catalog, switch to Installed to verify Connected Integrations count, then connect GitHub via gh CLI import.
     fireEvent.click(within(configView).getByTestId("connector-config-back"));
-    expect(await within(modal).findByTestId("connected-connectors-section")).toBeInTheDocument();
+    fireEvent.click(within(view).getByTestId("integrations-tab-installed"));
+    expect(await within(view).findByTestId("connected-connectors-section")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-installed-count")).toHaveTextContent("1");
 
-    fireEvent.click(within(modal).getByTestId("connector-connect-btn-github"));
-    const ghSetup = await within(modal).findByTestId("connector-setup-github");
+    fireEvent.click(within(view).getByTestId("integrations-tab-catalog"));
+    fireEvent.click(await within(view).findByTestId("connector-connect-btn-github"));
+    const ghSetup = await within(view).findByTestId("connector-setup-github");
     fireEvent.click(within(ghSetup).getByTestId("connector-local-import-btn"));
     await waitFor(() => {
       expect(store.getState().connectorAccounts).toHaveLength(2);
     });
 
     // Disconnect GitHub via InlineConfirm.
-    fireEvent.click(await within(modal).findByTestId("connector-disconnect-btn"));
-    fireEvent.click(await within(modal).findByTestId("connector-disconnect-confirm"));
+    fireEvent.click(await within(view).findByTestId("connector-disconnect-btn"));
+    fireEvent.click(await within(view).findByTestId("connector-disconnect-confirm"));
     await waitFor(() => {
       expect(store.getState().connectorAccounts).toHaveLength(1);
     });
+
+    // Back to chat header breadcrumb returns cleanly to ChatView.
+    fireEvent.click(screen.getByTestId("integrations-back-to-chat-btn"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("integrations-view")).not.toBeInTheDocument();
+    });
   });
 
-  it("connects Telegram bot, pairs owner in-app, and surfaces BridgesHeaderPill", async () => {
+  it("connects Telegram bot, pairs owner in-app, and surfaces BridgesHeaderPill that opens Installed", async () => {
     const client = createPreviewClient();
     const store = createAppStore(client);
     render(<App store={store} />);
 
-    fireEvent.click(await screen.findByTestId("settings-btn"));
-    const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+    fireEvent.click(await screen.findByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
 
-    fireEvent.click(await within(modal).findByTestId("connector-connect-btn-telegram"));
-    const setup = await within(modal).findByTestId("connector-setup-telegram");
+    fireEvent.click(await within(view).findByTestId("connector-connect-btn-telegram"));
+    const setup = await within(view).findByTestId("connector-setup-telegram");
 
     const tokenInput = await within(setup).findByTestId("connector-field-bot_token");
     fireEvent.change(tokenInput, {
@@ -98,11 +132,12 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     });
 
     // Chat Bridge section appears generically via descriptor.capabilities.chatChannel.
-    const bridgeSection = await within(modal).findByTestId("connector-chat-bridge-section");
+    const bridgeSection = await within(view).findByTestId("connector-chat-bridge-section");
     expect(bridgeSection).toBeInTheDocument();
 
     // Header pill becomes visible once a chat bridge account exists.
-    expect(await screen.findByTestId("bridges-header-pill")).toHaveTextContent("1 bridge");
+    const pill = await screen.findByTestId("bridges-header-pill");
+    expect(pill).toHaveTextContent("1 bridge");
 
     // Start pairing -> deep link + pending candidate -> Confirm Owner.
     fireEvent.click(within(bridgeSection).getByTestId("connector-start-pairing-btn"));
@@ -116,6 +151,11 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     fireEvent.click(confirmBtn);
 
     expect(await within(bridgeSection).findByTestId("paired-owner-1948271")).toBeInTheDocument();
+
+    // Returning to chat and clicking BridgesHeaderPill opens Integrations directly on Installed tab.
+    fireEvent.click(screen.getByTestId("integrations-back-to-chat-btn"));
+    fireEvent.click(screen.getByTestId("bridges-header-pill"));
+    expect(await screen.findByTestId("integrations-installed-tab")).toBeInTheDocument();
   });
 
   it("connects Linear via Personal API Key fallback using secret-paste flow", async () => {
@@ -123,12 +163,11 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     const store = createAppStore(client);
     render(<App store={store} />);
 
-    fireEvent.click(await screen.findByTestId("settings-btn"));
-    const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+    fireEvent.click(await screen.findByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
 
-    fireEvent.click(await within(modal).findByTestId("connector-connect-btn-linear"));
-    const setup = await within(modal).findByTestId("connector-setup-linear");
+    fireEvent.click(await within(view).findByTestId("connector-connect-btn-linear"));
+    const setup = await within(view).findByTestId("connector-setup-linear");
     fireEvent.click(within(setup).getByTestId("connector-auth-mode-api-key"));
 
     const tokenInput = await within(setup).findByTestId("connector-field-token");
@@ -146,19 +185,17 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     const store = createAppStore(client);
     render(<App store={store} />);
 
-    fireEvent.click(await screen.findByTestId("settings-btn"));
-    const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+    fireEvent.click(await screen.findByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
 
-    fireEvent.click(await within(modal).findByTestId("connector-connect-btn-slack"));
-    const setup = await within(modal).findByTestId("connector-setup-slack");
+    fireEvent.click(await within(view).findByTestId("connector-connect-btn-slack"));
+    const setup = await within(view).findByTestId("connector-setup-slack");
     expect(within(setup).getByTestId("connector-auth-mode-socket-mode")).toBeInTheDocument();
     expect(within(setup).getByTestId("connector-auth-mode-mcp-oauth")).toBeInTheDocument();
 
     const botInput = within(setup).getByTestId("connector-field-bot_token") as HTMLInputElement;
     const appInput = within(setup).getByTestId("connector-field-app_token") as HTMLInputElement;
 
-    // Paste app token into bot_token field -> smart prefix routing moves it into app_token!
     const fakeAppToken = ["xapp", "1", "A000000", "000000", "previewtesttoken"].join("-");
     const fakeBotToken = ["xoxb", "000000", "000000", "previewtestbot"].join("-");
     fireEvent.change(botInput, { target: { value: fakeAppToken } });
@@ -179,13 +216,12 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     const store = createAppStore(client);
     render(<App store={store} />);
 
-    fireEvent.click(await screen.findByTestId("settings-btn"));
-    const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+    fireEvent.click(await screen.findByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
 
-    expect(await within(modal).findByTestId("connector-card-whatsapp")).toBeInTheDocument();
-    fireEvent.click(within(modal).getByTestId("connector-connect-btn-whatsapp"));
-    const setup = await within(modal).findByTestId("connector-setup-whatsapp");
+    expect(await within(view).findByTestId("connector-card-whatsapp")).toBeInTheDocument();
+    fireEvent.click(within(view).getByTestId("connector-connect-btn-whatsapp"));
+    const setup = await within(view).findByTestId("connector-setup-whatsapp");
 
     const apiKeyInput = await within(setup).findByTestId("connector-field-api_key");
     fireEvent.change(apiKeyInput, { target: { value: "wa_agent_preview_test_key_123456" } });
@@ -198,7 +234,7 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     expect(await screen.findByTestId("bridges-header-pill")).toHaveTextContent("1 bridge");
   });
 
-  it("eliminates Integrations vs Custom MCP ambiguity across all managed connectors", async () => {
+  it("eliminates Integrations vs Custom MCP ambiguity across managed connectors, banner CTA, and Community Registry", async () => {
     const client = createPreviewClient({
       mcpServersByProject: {
         general: [
@@ -234,57 +270,118 @@ describe("IntegrationsSettings descriptor-driven UI", () => {
     const store = createAppStore(client);
     render(<App store={store} />);
 
-    fireEvent.click(await screen.findByTestId("settings-btn"));
-    const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-integrations"));
+    fireEvent.click(await screen.findByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
 
-    // Connect Linear in Integrations first.
-    fireEvent.click(await within(modal).findByTestId("connector-connect-btn-linear"));
-    const setup = await within(modal).findByTestId("connector-setup-linear");
+    // Connect Linear in Catalog first.
+    fireEvent.click(await within(view).findByTestId("connector-connect-btn-linear"));
+    const setup = await within(view).findByTestId("connector-setup-linear");
     fireEvent.click(within(setup).getByTestId("connector-oauth-launch-btn"));
     await waitFor(() => {
       expect(store.getState().connectorAccounts).toHaveLength(1);
     });
-    fireEvent.click(await within(modal).findByTestId("connector-config-back"));
+    fireEvent.click(await within(view).findByTestId("connector-config-back"));
 
-    // Minimal footer row navigates straight to Extensions -> Plugins & Custom MCP.
-    fireEvent.click(await within(modal).findByTestId("integrations-open-custom-mcp-btn"));
-    const pluginsPanel = await within(modal).findByTestId("plugins-settings");
-    expect(within(modal).getByTestId("extensions-subtab-plugins")).toHaveTextContent(
-      "Plugins & Custom MCP",
-    );
+    // Banner CTA "+ Add Custom MCP" opens Installed with CustomMcpForm ready immediately.
+    fireEvent.click(await within(view).findByTestId("integrations-banner-add-mcp-btn"));
+    const installedTab = await within(view).findByTestId("integrations-installed-tab");
 
     // Existing manual HTTP MCP server duplicating a connected Integration gets a subtle badge.
     expect(
-      await within(pluginsPanel).findByTestId("mcp-duplicate-badge-linear-manual"),
+      await within(installedTab).findByTestId("mcp-duplicate-badge-linear-manual"),
     ).toHaveTextContent("Also in Integrations");
 
     // Typing any built-in connector URL in Add MCP surfaces a 1-line inline Integrations hint.
-    fireEvent.click(within(pluginsPanel).getByTestId("mcp-add-toggle"));
-    const urlInput = within(pluginsPanel).getByTestId("mcp-url-input");
+    const urlInput = await within(installedTab).findByTestId("mcp-url-input");
     fireEvent.change(urlInput, { target: { value: "https://mcp.notion.com/mcp" } });
-    expect(within(pluginsPanel).getByTestId("mcp-overlap-notice")).toHaveTextContent(
+    expect(within(installedTab).getByTestId("mcp-overlap-notice")).toHaveTextContent(
       "Notion supports 1-click setup in Integrations.",
     );
 
     // Typing an already-connected connector URL warns against duplicating tools.
     fireEvent.change(urlInput, { target: { value: "https://mcp.linear.app/mcp/readonly" } });
-    expect(within(pluginsPanel).getByTestId("mcp-overlap-notice")).toHaveTextContent(
+    expect(within(installedTab).getByTestId("mcp-overlap-notice")).toHaveTextContent(
       "Linear is already connected in Integrations.",
     );
 
     // Typing any official Google Workspace remote MCP URL also routes to Google Workspace in Integrations.
     fireEvent.change(urlInput, { target: { value: "https://gmailmcp.googleapis.com/mcp/v1" } });
-    expect(within(pluginsPanel).getByTestId("mcp-overlap-notice")).toHaveTextContent(
+    expect(within(installedTab).getByTestId("mcp-overlap-notice")).toHaveTextContent(
       "Google Workspace supports 1-click setup in Integrations.",
     );
 
-    // Registry results matching a managed connector offer a direct Integrations handoff.
-    fireEvent.click(within(pluginsPanel).getByTestId("plugins-tab-registry"));
-    const integrationsBtn = await within(pluginsPanel).findByTestId(
-      "mcp-registry-integrations-notion-remote",
+    // Community MCP Registry shelf in Catalog offers direct built-in setup handoff for managed connectors.
+    fireEvent.click(within(view).getByTestId("integrations-tab-catalog"));
+    const builtInBtn = await within(view).findByTestId("mcp-registry-integrations-notion-remote");
+    fireEvent.click(builtInBtn);
+    expect(await within(view).findByTestId("connector-setup-notion")).toBeInTheDocument();
+  });
+
+  it("filters Catalog shelves via filter menu and preserves composer draft when toggling Integrations", async () => {
+    const client = createPreviewClient();
+    const project = await client.createProject({ name: "Core", roots: ["/workspace/core"] });
+    const session = await client.createSession({ projectId: project.id, title: "Release prep" });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId(`session-item-${session.id}`));
+    const composer = (await screen.findByTestId("chat-input")) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "Draft waiting while checking integrations" } });
+
+    // Open Integrations from Sidebar -> Catalog renders, filter to Chat Bridges hides Dev shelf & Banner.
+    fireEvent.click(screen.getByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
+    fireEvent.click(within(view).getByTestId("integrations-filter-btn"));
+    fireEvent.click(within(view).getByTestId("integrations-filter-option-bridges"));
+
+    expect(within(view).getByTestId("integrations-shelf-bridges")).toBeInTheDocument();
+    expect(within(view).queryByTestId("integrations-shelf-dev")).not.toBeInTheDocument();
+    expect(within(view).queryByTestId("integrations-featured-banner")).not.toBeInTheDocument();
+
+    // Clicking the same session in Sidebar switches back to chat with the draft intact.
+    fireEvent.click(screen.getByTestId(`session-item-${session.id}`));
+    const restoredComposer = (await screen.findByTestId("chat-input")) as HTMLTextAreaElement;
+    expect(restoredComposer.value).toBe("Draft waiting while checking integrations");
+  });
+
+  it("paginates single-category views with +more and filters all 40 integrations via top search input", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
+
+    // Open Productivity & Knowledge (12 items) via shelf Open button -> shows 8 initially + "+ 4 more".
+    fireEvent.click(await within(view).findByTestId("shelf-open-productivity"));
+    expect(within(view).getByTestId("integrations-shelf-productivity")).toBeInTheDocument();
+    expect(within(view).queryByTestId("integrations-shelf-dev")).not.toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-asana")).toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-box")).not.toBeInTheDocument();
+    expect(within(view).getByTestId("shelf-more-btn-productivity")).toHaveTextContent("+ 4 more");
+
+    // Clicking "+ 4 more" reveals remaining items inside the opened category.
+    fireEvent.click(within(view).getByTestId("shelf-more-btn-productivity"));
+    expect(within(view).getByTestId("connector-card-granola")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-dropbox")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-box")).toBeInTheDocument();
+
+    // Clear category filter and search across all 40 integrations by keyword/alias via top input.
+    fireEvent.click(within(view).getByTestId("integrations-clear-filter-btn"));
+    const searchInput = within(view).getByTestId("connector-catalog-search");
+    fireEvent.change(searchInput, { target: { value: "postgres" } });
+
+    expect(within(view).getByTestId("integrations-search-summary")).toHaveTextContent(
+      /2 built-in integrations matching "postgres"/i,
     );
-    fireEvent.click(integrationsBtn);
-    expect(await within(modal).findByTestId("integrations-settings")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-supabase")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-neon")).toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-github")).not.toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-stripe")).not.toBeInTheDocument();
+
+    // Search by business keyword ("payments") finds Stripe immediately.
+    fireEvent.change(searchInput, { target: { value: "payments" } });
+    expect(within(view).getByTestId("connector-card-stripe")).toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-neon")).not.toBeInTheDocument();
   });
 });

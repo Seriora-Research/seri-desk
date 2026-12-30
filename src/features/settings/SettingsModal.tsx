@@ -5,13 +5,12 @@ import {
   FolderKanban,
   GitPullRequest,
   Layers,
-  Link2,
   type LucideIcon,
   Menu,
-  Plug,
   Search,
   Shield,
   SlidersHorizontal,
+  Wrench,
   X,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
@@ -29,9 +28,6 @@ const ExtensionsSettings = lazy(() =>
 );
 const GeneralSettings = lazy(() =>
   import("./GeneralSettings").then((m) => ({ default: m.GeneralSettings })),
-);
-const IntegrationsSettings = lazy(() =>
-  import("../connectors/IntegrationsSettings").then((m) => ({ default: m.IntegrationsSettings })),
 );
 const ModelsAndAccountsSettings = lazy(() =>
   import("./ModelsAndAccountsSettings").then((m) => ({ default: m.ModelsAndAccountsSettings })),
@@ -184,8 +180,8 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
     sections: [
       {
         id: "automations",
-        label: "Automations & Reflexes",
-        subtitle: "Scheduled background tasks & 0-token compiled Reflexes.",
+        label: "Automations",
+        subtitle: "Background runner preferences & 0-token compiled Reflexes.",
         icon: Clock,
         keywords: [
           "cron",
@@ -193,6 +189,8 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
           "timer",
           "background",
           "recurring",
+          "tray",
+          "autostart",
           "reflex",
           "reflexes",
           "0-token",
@@ -200,53 +198,13 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
         ],
       },
       {
-        id: "integrations",
-        label: "Integrations",
-        subtitle: "Connect Linear, GitHub, Vercel, Supabase, Slack, Telegram, WhatsApp & more.",
-        icon: Link2,
-        keywords: [
-          "integrations",
-          "connectors",
-          "linear",
-          "notion",
-          "github",
-          "sentry",
-          "vercel",
-          "cloudflare",
-          "supabase",
-          "posthog",
-          "figma",
-          "atlassian",
-          "jira",
-          "confluence",
-          "slack",
-          "telegram",
-          "whatsapp",
-          "discord",
-          "google",
-          "gmail",
-          "calendar",
-          "drive",
-          "oauth",
-          "bridge",
-          "remote",
-          "chat",
-        ],
-      },
-      {
         id: "extensions",
-        label: "Extensions & Tools",
-        subtitle: "Plugins, Custom MCP, Code Intelligence (LSP), Browser, Voice & search routing.",
-        icon: Plug,
+        label: "Tools",
+        subtitle: "Code Intelligence (LSP), Browser, Search & Routing, Voice & Hooks Trust.",
+        icon: Wrench,
         keywords: [
-          "plugins",
-          "mcp",
-          "custom mcp",
+          "tools",
           "hooks",
-          "extensions",
-          "stdio",
-          "registry",
-          "github",
           "trust",
           "lsp",
           "code intelligence",
@@ -322,8 +280,6 @@ function renderSettingsSection(activeSection: SettingsSection) {
       return <ReviewInboxSettings />;
     case "automations":
       return <AutomationsSettings />;
-    case "integrations":
-      return <IntegrationsSettings />;
     case "extensions":
       return <ExtensionsSettings />;
     case "diagnostics":
@@ -355,11 +311,6 @@ export function SettingsModal() {
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
   const activeSection = useAppSelector((s) => s.activeSettingsSection);
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
-  const connectorAttentionCount = useAppSelector(
-    (s) =>
-      s.connectorAccounts.filter((a) => a.status === "error" || a.status === "reauth-required")
-        .length,
-  );
   const updateCheckResult = useAppSelector((s) => s.updateCheckResult);
   const updateInstalledVersion = useAppSelector((s) => s.updateInstalledVersion);
   const hasUpdateAvailable =
@@ -506,9 +457,9 @@ export function SettingsModal() {
                         data-testid={`settings-nav-${item.id}`}
                         aria-current={isActive ? "page" : undefined}
                         onClick={() => handleSelectSection(item.id)}
-                        className={`ds-focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-150 ${
+                        className={`ds-focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-150 ${
                           isActive
-                            ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
+                            ? "bg-[var(--ds-bg-selected)] font-medium text-[var(--ds-text-primary)]"
                             : "font-normal text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                         }`}
                       >
@@ -525,12 +476,6 @@ export function SettingsModal() {
                           <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ds-accent)]">
                             {pendingReviewCount}
                           </span>
-                        )}
-                        {item.id === "integrations" && connectorAttentionCount > 0 && (
-                          <span
-                            data-testid="settings-nav-integrations-attention"
-                            className="h-2 w-2 rounded-full bg-[var(--ds-status-orange)]"
-                          />
                         )}
                         {item.id === "general" && hasUpdateAvailable && (
                           <span
@@ -577,7 +522,7 @@ export function SettingsModal() {
         {!isCompact && (
           <nav
             aria-label="Settings navigation"
-            className="flex w-52 shrink-0 flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] p-3 lg:w-60"
+            className="flex w-52 shrink-0 flex-col bg-[var(--ds-bg-surface)] p-3 lg:w-60"
           >
             {renderNavContents()}
           </nav>
@@ -596,7 +541,7 @@ export function SettingsModal() {
             <nav
               aria-label="Settings navigation"
               data-testid="settings-nav-drawer"
-              className="absolute inset-y-0 left-0 z-30 flex w-64 max-w-[85vw] flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] p-3 shadow-2xl"
+              className="ds-modal absolute inset-y-0 left-0 z-30 flex w-64 max-w-[85vw] flex-col bg-[var(--ds-bg-surface)] p-3"
             >
               {renderNavContents()}
             </nav>
@@ -605,7 +550,7 @@ export function SettingsModal() {
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--ds-bg-elevated)]">
           {isCompact ? (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ds-border-color)] px-3.5 py-2.5">
+            <div className="flex shrink-0 items-center justify-between gap-2 px-3.5 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
                 <button
                   type="button"
@@ -635,13 +580,13 @@ export function SettingsModal() {
                 type="button"
                 aria-label="Close settings"
                 onClick={closeSettings}
-                className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ds-border-color)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={1.65} />
               </button>
             </div>
           ) : (
-            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--ds-border-color)] px-6 py-4">
+            <div className="flex shrink-0 items-center justify-between gap-4 px-6 pt-5 pb-3">
               <div className="min-w-0">
                 <div className="text-[10.5px] font-medium tracking-[0.04em] text-[var(--ds-text-muted)]">
                   {currentSpec?.categoryLabel ?? "Settings"}
@@ -655,7 +600,7 @@ export function SettingsModal() {
                 type="button"
                 aria-label="Close settings"
                 onClick={closeSettings}
-                className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ds-border-color)] text-[var(--ds-text-muted)] transition-colors duration-150 hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] transition-colors duration-150 hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={1.65} />
               </button>

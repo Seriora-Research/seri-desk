@@ -2,8 +2,10 @@ import {
   AlertCircle,
   AlertTriangle,
   Check,
+  Clock,
   Edit3,
   History,
+  Plug,
   RefreshCw,
   RotateCcw,
   Save,
@@ -25,6 +27,7 @@ import { catalogModelKey } from "../arena/arenaModels";
 import { SearchableModelPicker } from "../arena/SearchableModelPicker";
 import { DiffViewer } from "../artifacts/DiffViewer";
 import { getAvailableCatalogModels, getVisibleCatalogModels } from "../chat/chatModels";
+import { ConnectorIcon } from "../connectors/ConnectorIcon";
 
 type ReviewTab = "pending" | "policy" | "active";
 type PendingFilter = "all" | ReviewProposalKind;
@@ -45,10 +48,15 @@ function kindBadgeMeta(kind: ReviewProposalKind): { label: string; dotColor: str
       return { label: "Skill", dotColor: "var(--ds-status-orange)" };
     case "reflex-patch":
       return { label: "Reflex Patch", dotColor: "var(--ds-status-purple)" };
+    case "connector-action":
+      return { label: "Automation Action", dotColor: "var(--ds-accent)" };
   }
 }
 
 function formatScopeLabel(kind: ReviewProposalKind, scope: string): string {
+  if (kind === "connector-action") {
+    return "Staged automation write · 1-click approval";
+  }
   if (kind === "reflex-patch") {
     return "Self-healed Reflex step";
   }
@@ -115,6 +123,22 @@ function ProposalCard({
 
   const badge = kindBadgeMeta(proposal.kind);
   const scopeLabel = formatScopeLabel(proposal.kind, proposal.scope);
+  const parsedConnectorAction = useMemo(() => {
+    if (proposal.kind !== "connector-action") return null;
+    try {
+      return JSON.parse(proposal.proposedContent) as {
+        kind?: string;
+        scheduleName?: string;
+        connectorId?: string | null;
+        serverName?: string | null;
+        toolName?: string;
+        arguments?: unknown;
+        expiresAtMs?: number;
+      };
+    } catch {
+      return null;
+    }
+  }, [proposal.kind, proposal.proposedContent]);
 
   const handleApprove = async () => {
     if (busy) return;
@@ -160,7 +184,7 @@ function ProposalCard({
             {view.staleOnDisk && (
               <Badge data-testid={`review-stale-${proposal.id}`} dotColor="var(--ds-status-orange)">
                 <AlertTriangle className="h-2.5 w-2.5" strokeWidth={1.75} />
-                <span>Changed on disk</span>
+                <span>{proposal.kind === "connector-action" ? "Expired" : "Changed on disk"}</span>
               </Badge>
             )}
           </div>
@@ -174,13 +198,53 @@ function ProposalCard({
         <div className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-warning-bg)] px-3 py-2 text-[11px] text-[var(--ds-warning-text)]">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
           <span>
-            Target file changed on disk after this proposal was staged. Approving with stale state
-            will be rejected to prevent overwriting edits.
+            {proposal.kind === "connector-action"
+              ? "This staged action expired (>24h old). Reject it and let the automation run again."
+              : "Target file changed on disk after this proposal was staged. Approving with stale state will be rejected to prevent overwriting edits."}
           </span>
         </div>
       )}
 
-      <DiffViewer diff={view.diff} />
+      {proposal.kind === "connector-action" && parsedConnectorAction ? (
+        <div
+          data-testid={`review-connector-action-${proposal.id}`}
+          className="flex flex-col gap-2 rounded-[10px] bg-[var(--ds-bg-recessed)] p-3 text-[12px]"
+        >
+          <div className="flex flex-wrap items-center gap-2 text-[var(--ds-text-secondary)]">
+            {parsedConnectorAction.connectorId ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-0.5 font-medium text-[var(--ds-text-primary)]">
+                <ConnectorIcon
+                  iconKey={parsedConnectorAction.connectorId}
+                  variant="brand"
+                  className="h-3 w-3"
+                />
+                <span>{parsedConnectorAction.connectorId}</span>
+              </span>
+            ) : parsedConnectorAction.serverName ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-0.5 font-medium text-[var(--ds-text-primary)]">
+                <Plug className="h-3 w-3" strokeWidth={1.6} />
+                <span>MCP: {parsedConnectorAction.serverName}</span>
+              </span>
+            ) : null}
+            <span className="font-mono text-[11.5px] text-[var(--ds-text-primary)]">
+              {parsedConnectorAction.toolName ?? "action"}
+            </span>
+            {parsedConnectorAction.scheduleName && (
+              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ds-text-muted)]">
+                <Clock className="h-3 w-3" strokeWidth={1.6} />
+                <span>from {parsedConnectorAction.scheduleName}</span>
+              </span>
+            )}
+          </div>
+          {parsedConnectorAction.arguments !== undefined && (
+            <pre className="max-h-40 overflow-auto rounded-[8px] bg-[var(--ds-bg-surface)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--ds-text-secondary)]">
+              {JSON.stringify(parsedConnectorAction.arguments, null, 2)}
+            </pre>
+          )}
+        </div>
+      ) : (
+        <DiffViewer diff={view.diff} />
+      )}
 
       {editing && (
         <div className="flex flex-col gap-1.5">
@@ -217,11 +281,17 @@ function ProposalCard({
           variant="primary"
           size="sm"
           data-testid={`review-approve-${proposal.id}`}
-          disabled={busy}
+          disabled={busy || (proposal.kind === "connector-action" && view.staleOnDisk)}
           onClick={() => void handleApprove()}
         >
           <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
-          <span>{editing ? "Save & Approve" : "Approve"}</span>
+          <span>
+            {editing
+              ? "Save & Approve"
+              : proposal.kind === "connector-action"
+                ? "Approve & Execute"
+                : "Approve"}
+          </span>
         </Button>
 
         <Button
@@ -354,11 +424,13 @@ export function ReviewInboxSettings() {
     let memory = 0;
     let skill = 0;
     let reflexPatch = 0;
+    let connectorAction = 0;
     for (const item of pendingReviews) {
       if (item.proposal.kind === "policy") policy += 1;
       else if (item.proposal.kind === "memory") memory += 1;
       else if (item.proposal.kind === "skill") skill += 1;
       else if (item.proposal.kind === "reflex-patch") reflexPatch += 1;
+      else if (item.proposal.kind === "connector-action") connectorAction += 1;
     }
     return {
       all: pendingReviews.length,
@@ -366,6 +438,7 @@ export function ReviewInboxSettings() {
       memory,
       skill,
       "reflex-patch": reflexPatch,
+      "connector-action": connectorAction,
     };
   }, [pendingReviews]);
 
@@ -501,8 +574,8 @@ export function ReviewInboxSettings() {
 
   return (
     <section data-testid="review-inbox-settings" className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-border-color)] pb-3">
-        <div className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1 rounded-[8px] bg-[var(--ds-bg-recessed)] p-0.5">
           <button
             type="button"
             data-testid="review-tab-pending"
@@ -599,6 +672,11 @@ export function ReviewInboxSettings() {
                   { id: "memory", label: "Memory", count: counts.memory },
                   { id: "skill", label: "Skills", count: counts.skill },
                   { id: "reflex-patch", label: "Reflex", count: counts["reflex-patch"] },
+                  {
+                    id: "connector-action",
+                    label: "Automations",
+                    count: counts["connector-action"],
+                  },
                 ] as const
               )
                 .filter((pill) => pill.id === "all" || pill.count > 0)
@@ -613,8 +691,8 @@ export function ReviewInboxSettings() {
                       onClick={() => setFilter(pill.id)}
                       className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                         active
-                          ? "ds-border-small bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
-                          : "bg-[var(--ds-bg-subtle)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                          ? "bg-[var(--ds-bg-selected)] text-[var(--ds-text-primary)]"
+                          : "bg-[var(--ds-bg-surface)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                       }`}
                     >
                       <span>{pill.label}</span>
@@ -702,7 +780,7 @@ export function ReviewInboxSettings() {
                 {activeMetrics && activeMetrics.turnCount > 0 ? (
                   <div
                     data-testid="policy-health-metrics"
-                    className="ds-border grid grid-cols-2 gap-3 rounded-[10px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5 sm:grid-cols-4"
+                    className="grid grid-cols-2 gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] px-3.5 py-2.5 sm:grid-cols-4"
                   >
                     <div className="flex flex-col gap-0.5">
                       <span className="text-[10.5px] text-[var(--ds-text-muted)]">Turns</span>
@@ -862,7 +940,7 @@ export function ReviewInboxSettings() {
 
       {tab === "active" && (
         <div className="flex flex-col gap-6">
-          <div className="ds-border flex flex-col gap-4 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3.5">
+          <div className="flex flex-col gap-4 rounded-[12px] bg-[var(--ds-bg-surface)] px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
@@ -1005,7 +1083,7 @@ export function ReviewInboxSettings() {
           {memoryAutoWrites.length > 0 && (
             <div
               data-testid="memory-auto-writes-section"
-              className="ds-border flex flex-col gap-2 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3"
+              className="flex flex-col gap-2 rounded-[12px] bg-[var(--ds-bg-surface)] px-4 py-3"
             >
               <div className="flex items-center gap-1.5">
                 <History className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />

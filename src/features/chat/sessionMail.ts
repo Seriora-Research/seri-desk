@@ -15,9 +15,41 @@ export interface ParsedSessionMailReply {
   body: string;
 }
 
+export interface ParsedExternalMessage {
+  connector: string;
+  sender: string;
+  chat: string | null;
+  body: string;
+}
+
 const SESSION_MAIL_REGEX = /<session_mail\s+([^>]+)>([\s\S]*?)<\/session_mail>/g;
 const SESSION_MAIL_REPLY_REGEX =
   /^\s*<session_mail_reply\s+([^>]+)>([\s\S]*?)<\/session_mail_reply>\s*$/;
+const EXTERNAL_MESSAGE_REGEX = /<external_message\s+([^>]+)>([\s\S]*?)<\/external_message>/;
+
+export function parseExternalMessage(text: string): ParsedExternalMessage | null {
+  if (!text.includes("<external_message")) {
+    return null;
+  }
+  const match = EXTERNAL_MESSAGE_REGEX.exec(text);
+  if (!match) {
+    return null;
+  }
+  const attrs = match[1] ?? "";
+  const inner = (match[2] ?? "").replace(/<\\\/external_message>/g, "</external_message>").trim();
+  const connector = extractAttr(attrs, "connector")?.trim();
+  if (!connector) {
+    return null;
+  }
+  const sender = extractAttr(attrs, "sender")?.trim() || "External sender";
+  const chat = extractAttr(attrs, "chat")?.trim() || null;
+  return {
+    connector,
+    sender,
+    chat,
+    body: inner,
+  };
+}
 
 function extractAttr(attrs: string, name: string): string | null {
   const match = new RegExp(`\\b${name}="([^"]*)"`).exec(attrs);

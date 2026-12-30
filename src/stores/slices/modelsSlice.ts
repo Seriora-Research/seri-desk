@@ -1,4 +1,8 @@
-import type { CatalogModel_Serialize } from "../../bindings/tauri";
+import type {
+  CatalogModel_Serialize,
+  ReasoningEffort,
+  UpdateSessionRouteResult_Serialize,
+} from "../../bindings/tauri";
 import {
   clampContextWindow,
   clampReasoningEffort,
@@ -6,6 +10,7 @@ import {
   type ModelExecutionPrefs,
   modelKey,
   resolveModelExecutionState,
+  type SelectedModel,
 } from "../../features/chat/chatModels";
 import { formatError } from "../../lib/ipc";
 import type { ModelsSlice, SliceCreator } from "./types";
@@ -16,9 +21,62 @@ export const createModelsSlice: SliceCreator<ModelsSlice> = (ctx) => {
     set,
     get,
     reconcileSelectedModel,
+    reconcileCachedSessionModel,
+    upsertSessionInList,
     syncCatalogAndSelection,
     syncSubscriptionsAndProviders,
   } = ctx;
+
+  const applySessionRouteResult = (result: UpdateSessionRouteResult_Serialize) => {
+    const allUpdated = [result.session, ...result.cascadedChildren];
+    for (const updated of allUpdated) {
+      upsertSessionInList(updated);
+    }
+    set((state) => {
+      let nextTranscripts = state.transcriptsBySession;
+      let changed = false;
+      for (const updated of allUpdated) {
+        const cached = nextTranscripts[updated.id];
+        if (cached) {
+          if (!changed) {
+            nextTranscripts = { ...nextTranscripts };
+            changed = true;
+          }
+          nextTranscripts[updated.id] = { ...cached, session: updated };
+        }
+      }
+      return changed ? { transcriptsBySession: nextTranscripts } : {};
+    });
+  };
+
+  const persistActiveSessionRoute = (
+    model: SelectedModel | null,
+    effort: ReasoningEffort | null,
+  ) => {
+    const sessionId = get().activeSessionId;
+    if (!sessionId || !model) {
+      return;
+    }
+    if (!get().sessionsById[sessionId]) {
+      return;
+    }
+    void client
+      .updateSessionRoute({
+        sessionId,
+        providerId: model.providerId,
+        modelId: model.modelId,
+        credentialKind: model.credentialKind,
+        credentialId: model.credentialId ?? null,
+        reasoningEffort: effort ?? null,
+        inheritFromParent: false,
+      })
+      .then((result) => {
+        applySessionRouteResult(result);
+      })
+      .catch(() => {
+        // Ignore stale session updates if the session was deleted concurrently.
+      });
+  };
 
   return {
     async refreshProviderStatuses() {
@@ -287,13 +345,24 @@ export const createModelsSlice: SliceCreator<ModelsSlice> = (ctx) => {
     },
 
     setSelectedModel(model) {
-      set((state) => ({
-        selectedModel: model,
-        ...resolveModelExecutionState(model, state.modelPrefsByKey, state.selectedEffort),
-      }));
+      let nextEffort: ReasoningEffort | null = null;
+      set((state) => {
+        const execution = resolveModelExecutionState(
+          model,
+          state.modelPrefsByKey,
+          state.selectedEffort,
+        );
+        nextEffort = execution.selectedEffort;
+        return {
+          selectedModel: model,
+          ...execution,
+        };
+      });
+      persistActiveSessionRoute(model, nextEffort);
     },
 
     selectModelWithPrefs(model, patch) {
+      let nextEffort: ReasoningEffort | null = null;
       set((state) => {
         const key = modelKey(model);
         const nextPrefs: ModelExecutionPrefs = { ...state.modelPrefsByKey[key] };
@@ -310,18 +379,42 @@ export const createModelsSlice: SliceCreator<ModelsSlice> = (ctx) => {
           ...state.modelPrefsByKey,
           [key]: nextPrefs,
         };
+        const execution = resolveModelExecutionState(model, nextPrefsByKey, state.selectedEffort);
+        nextEffort = execution.selectedEffort;
         return {
           selectedModel: model,
           modelPrefsByKey: nextPrefsByKey,
-          ...resolveModelExecutionState(model, nextPrefsByKey, state.selectedEffort),
+          ...execution,
         };
       });
+      persistActiveSessionRoute(model, nextEffort);
+    },
+
+    async inheritParentSessionRoute(sessionId) {
+      try {
+        const result = await client.updateSessionRoute({
+          sessionId,
+          inheritFromParent: true,
+        });
+        applySessionRouteResult(result);
+        if (get().activeSessionId === sessionId) {
+          reconcileCachedSessionModel(result.session);
+        }
+        return result.session;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
     },
 
     setSelectedEffort(effort) {
+      let nextModel: SelectedModel | null = null;
+      let nextEffort: ReasoningEffort = effort;
       set((state) => {
         const model = state.selectedModel;
+        nextModel = model;
         const clamped = model ? clampReasoningEffort(model.reasoning, effort) : effort;
+        nextEffort = clamped;
         if (!model) {
           return { selectedEffort: clamped };
         }
@@ -337,6 +430,7 @@ export const createModelsSlice: SliceCreator<ModelsSlice> = (ctx) => {
           },
         };
       });
+      persistActiveSessionRoute(nextModel, nextEffort);
     },
 
     setSelectedContextWindow(tokens) {

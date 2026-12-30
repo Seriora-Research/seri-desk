@@ -1,11 +1,14 @@
 import {
+  ArrowLeft,
   ArrowUp,
   Bot,
+  Clock,
   Eye,
   FoldVertical,
   ImagePlus,
   Infinity as InfinityIcon,
   ListChecks,
+  Lock,
   type LucideIcon,
   MessageSquare,
   Mic,
@@ -13,6 +16,7 @@ import {
   Plus,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
   Swords,
@@ -41,6 +45,8 @@ import {
   type ComposerDraftRequest,
   useAppSelector,
 } from "../../stores/appStore";
+import { draftScopeKey } from "../../stores/slices/workspaceSlice";
+import { ConnectorIcon, formatIntegrationDisplayName } from "../connectors/ConnectorIcon";
 import { ComposerVoiceBar, ComposerVoiceErrorBar } from "./ComposerVoiceBar";
 import { MAX_IMAGE_BYTES, type SelectedModel } from "./chatModels";
 import { ModelSwitcher } from "./ModelSwitcher";
@@ -68,6 +74,7 @@ const SLASH_COMMAND_ICONS: Record<SlashCommandIcon, LucideIcon> = {
   agent: Bot,
   evolve: Sparkles,
   reflex: Zap,
+  schedule: Clock,
   arena: Swords,
   persistent: InfinityIcon,
   swarm: Network,
@@ -86,6 +93,7 @@ interface SelectedMentionTarget {
   id: string;
   label: string;
   agentName: string | null;
+  isBridge?: boolean;
 }
 
 interface PendingDraftImage {
@@ -259,6 +267,211 @@ const ComposerLeftToolbar = memo(function ComposerLeftToolbar({
   );
 });
 
+interface ComposerIntegrationRailProps {
+  activeSession: SessionSummary;
+  integrationParent: SessionSummary | null;
+  attachedChildren: readonly SessionSummary[];
+  connectorDisplayName: string;
+  onSelectSession: (sessionId: string, projectId: string) => Promise<void>;
+  onAttachIntegration: (parentSessionId: string) => void;
+  onToggleScopedTools: () => void;
+  onChangeWatchInterval: (mins: number | null) => void;
+  onInheritParentRoute: () => void;
+}
+
+const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
+  activeSession,
+  integrationParent,
+  attachedChildren,
+  connectorDisplayName,
+  onSelectSession,
+  onAttachIntegration,
+  onToggleScopedTools,
+  onChangeWatchInterval,
+  onInheritParentRoute,
+}: ComposerIntegrationRailProps) {
+  const meta = activeSession.integrationThread ?? null;
+
+  if (!meta && attachedChildren.length === 0) {
+    return null;
+  }
+
+  return (
+    <div
+      data-testid="composer-integration-rail"
+      className="flex min-h-[31px] items-center justify-between gap-2 rounded-t-[12px] bg-[var(--ds-bg-subtle)] px-2.5 py-1 text-[11px]"
+    >
+      {meta ? (
+        <>
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+            {meta.kind === "bridge" ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    meta.linkedExternalChatId
+                      ? "bg-[var(--ds-status-green-mid)]"
+                      : "bg-[var(--ds-status-orange)]"
+                  }`}
+                />
+                <ConnectorIcon
+                  iconKey={meta.connectorId}
+                  variant="brand"
+                  className="h-3 w-3 shrink-0"
+                />
+                <span
+                  data-testid="composer-bridge-status"
+                  title={
+                    meta.linkedExternalChatId
+                      ? `Live 2-way bridge bound to ${meta.linkedExternalChatId} — replies here also send to ${connectorDisplayName}`
+                      : `No paired channel link yet — pair ${connectorDisplayName} in Integrations or send /switch from mobile`
+                  }
+                  className="truncate font-medium text-[var(--ds-text-secondary)]"
+                >
+                  {meta.linkedExternalChatId
+                    ? `Synced 2-way with ${connectorDisplayName}`
+                    : `${connectorDisplayName} · Awaiting channel link`}
+                </span>
+                {meta.linkedExternalChatId && (
+                  <span className="hidden shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--ds-text-muted)] md:inline">
+                    {meta.linkedExternalChatId}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <ConnectorIcon
+                  iconKey={meta.connectorId}
+                  variant="brand"
+                  className="h-3 w-3 shrink-0"
+                />
+                <button
+                  type="button"
+                  data-testid="composer-scope-toggle"
+                  title="Toggle between connector-only tools and all project tools"
+                  onClick={onToggleScopedTools}
+                  className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+                >
+                  <ShieldCheck className="h-3 w-3 text-[var(--ds-accent)]" strokeWidth={1.75} />
+                  <span>
+                    {meta.scopedToolsOnly
+                      ? `Scoped · ${connectorDisplayName}`
+                      : "All project tools"}
+                  </span>
+                </button>
+                {meta.readOnly && (
+                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9.5px] text-[var(--ds-text-muted)]">
+                    <Lock className="h-2.5 w-2.5" strokeWidth={1.8} />
+                    RO
+                  </span>
+                )}
+                <select
+                  aria-label={`Background watch cadence for ${activeSession.title}`}
+                  data-testid="composer-watch-select"
+                  title="Schedule periodic read-only checks on this integration using this sub-chat's pinned subscription"
+                  value={meta.watchIntervalMins ?? ""}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    onChangeWatchInterval(raw ? Number(raw) : null);
+                  }}
+                  className="ds-focus-ring h-5 shrink-0 cursor-pointer rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <option value="">Watch: Off</option>
+                  <option value="15">Watch: 15m</option>
+                  <option value="30">Watch: 30m</option>
+                  <option value="60">Watch: 1h</option>
+                  <option value="240">Watch: 4h</option>
+                </select>
+              </>
+            )}
+            {integrationParent && (
+              <span className="hidden truncate text-[var(--ds-text-muted)] sm:inline">
+                · Visible in {integrationParent.title}
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {meta.routeInherited === false && integrationParent && (
+              <button
+                type="button"
+                data-testid="composer-route-inherit-btn"
+                title={`This sub-chat uses a pinned account/model. Click to inherit from ${integrationParent.title}.`}
+                onClick={onInheritParentRoute}
+                className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <span>Pinned · Inherit</span>
+              </button>
+            )}
+            {integrationParent && (
+              <button
+                type="button"
+                data-testid="composer-back-to-parent-btn"
+                onClick={() =>
+                  void onSelectSession(integrationParent.id, integrationParent.projectId)
+                }
+                className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <ArrowLeft className="h-3 w-3" strokeWidth={1.75} />
+                <span className="max-w-[140px] truncate">{integrationParent.title}</span>
+              </button>
+            )}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            <span
+              aria-hidden="true"
+              className="mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+            />
+            {attachedChildren.map((child) => {
+              const childMeta = child.integrationThread;
+              if (!childMeta) return null;
+              return (
+                <button
+                  key={child.id}
+                  type="button"
+                  data-testid={`composer-child-chip-${child.id}`}
+                  onClick={() => void onSelectSession(child.id, child.projectId)}
+                  className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <ConnectorIcon
+                    iconKey={childMeta.connectorId}
+                    variant="brand"
+                    className="h-3 w-3 shrink-0"
+                  />
+                  <span className="max-w-[120px] truncate">{child.title}</span>
+                  {child.agentState === "working" && (
+                    <span
+                      aria-hidden="true"
+                      title={`${child.title} working`}
+                      className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--ds-status-blue)]"
+                    />
+                  )}
+                  {childMeta.unreadCount > 0 && (
+                    <span className="inline-flex min-w-[14px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1 font-mono text-[9px] leading-3.5 font-semibold text-[var(--ds-accent)]">
+                      {childMeta.unreadCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            data-testid="composer-rail-attach-btn"
+            onClick={() => onAttachIntegration(activeSession.id)}
+            className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+          >
+            <Plus className="h-3 w-3" strokeWidth={1.8} />
+            <span>Attach</span>
+          </button>
+        </>
+      )}
+    </div>
+  );
+});
+
 interface ComposerDraftSectionProps {
   activeProjectId: string;
   activeSessionId: string | null;
@@ -292,6 +505,7 @@ interface ComposerDraftSectionProps {
   undoLastCheckpoint: AppActions["undoLastCheckpoint"];
   openEvolveModal: AppActions["openEvolveModal"];
   openReflexes: AppActions["openReflexes"];
+  openAutomationsHub: AppActions["openAutomationsHub"];
   openArena: AppActions["openArena"];
   launchQuickArena: AppActions["launchQuickArena"];
   openPersistent: AppActions["openPersistent"];
@@ -301,6 +515,8 @@ interface ComposerDraftSectionProps {
   sendMessage: AppActions["sendMessage"];
   enqueueMessage: AppActions["enqueueMessage"];
   sendSessionMail: AppActions["sendSessionMail"];
+  getComposerDraft: AppActions["getComposerDraft"];
+  setComposerDraft: AppActions["setComposerDraft"];
 }
 
 const ComposerDraftSection = memo(function ComposerDraftSection({
@@ -336,6 +552,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   undoLastCheckpoint,
   openEvolveModal,
   openReflexes,
+  openAutomationsHub,
   openArena,
   launchQuickArena,
   openPersistent,
@@ -345,8 +562,15 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   sendMessage,
   enqueueMessage,
   sendSessionMail,
+  getComposerDraft,
+  setComposerDraft,
 }: ComposerDraftSectionProps) {
-  const [draft, setDraft] = useState("");
+  const currentScopeKey = `${activeProjectId}:${activeSessionId ?? "new"}`;
+  const draftKey = draftScopeKey(activeProjectId, activeSessionId);
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
+
+  const [draft, setDraft] = useState(() => getComposerDraft(draftKey));
   const [selectedMentionTarget, setSelectedMentionTarget] = useState<SelectedMentionTarget | null>(
     null,
   );
@@ -360,14 +584,37 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   const lastLineCountRef = useRef(1);
   const resizeRafRef = useRef<number | null>(null);
 
-  const currentScopeKey = `${activeProjectId}:${activeSessionId ?? "new"}`;
+  const updateDraft = useCallback(
+    (nextValue: string) => {
+      setDraft(nextValue);
+      setComposerDraft(draftKeyRef.current, nextValue);
+    },
+    [setComposerDraft],
+  );
+
   const lastScopeKeyRef = useRef(currentScopeKey);
+  const lastDraftKeyRef = useRef(draftKey);
   useEffect(() => {
     if (lastScopeKeyRef.current !== currentScopeKey) {
+      if (lastDraftKeyRef.current !== draftKey) {
+        setComposerDraft(lastDraftKeyRef.current, draftRef.current);
+        lastDraftKeyRef.current = draftKey;
+        const restored = getComposerDraft(draftKey);
+        setDraft(restored);
+        setMenuDismissed(false);
+        setSelectedMenuIdx(0);
+        lastLineCountRef.current = Math.max(1, restored.split("\n").length);
+        if (textareaRef.current && !SUPPORTS_FIELD_SIZING) {
+          textareaRef.current.style.height = "";
+          if (restored.length > 0) {
+            textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 200)}px`;
+          }
+        }
+      }
       lastScopeKeyRef.current = currentScopeKey;
       setSelectedMentionTarget(null);
     }
-  }, [currentScopeKey]);
+  }, [currentScopeKey, draftKey, getComposerDraft, setComposerDraft]);
 
   useEffect(() => {
     return () => {
@@ -463,7 +710,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   );
 
   const resetDraft = useCallback(() => {
-    setDraft("");
+    updateDraft("");
     setSelectedMentionTarget(null);
     setMenuDismissed(false);
     setSelectedMenuIdx(0);
@@ -481,14 +728,14 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
     if (mirrorRef.current) {
       mirrorRef.current.scrollTop = 0;
     }
-  }, []);
+  }, [updateDraft]);
 
   useEffect(() => {
     if (!composerDraftRequest || composerDraftRequest.sessionId !== activeSessionId) {
       return;
     }
     const nextText = composerDraftRequest.text;
-    setDraft(nextText);
+    updateDraft(nextText);
     setMenuDismissed(false);
     clearComposerDraftRequest();
     window.requestAnimationFrame(() => {
@@ -503,7 +750,13 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       }
       syncMirrorScroll(el);
     });
-  }, [activeSessionId, clearComposerDraftRequest, composerDraftRequest, syncMirrorScroll]);
+  }, [
+    activeSessionId,
+    clearComposerDraftRequest,
+    composerDraftRequest,
+    syncMirrorScroll,
+    updateDraft,
+  ]);
 
   const executeBuiltinSlash = async (
     cmd: SlashCommandDef,
@@ -579,6 +832,25 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       return true;
     }
 
+    if (cmd.name === "schedule" || cmd.name === "automate") {
+      const trimmed = args.trim();
+      if (trimmed.length === 0) {
+        resetDraft();
+        openAutomationsHub();
+        return true;
+      }
+      if (!selectedModel) return true;
+      resetDraft();
+      clearAttachments();
+      await sendMessage(
+        `Help me set up a recurring automation: ${trimmed}\n\nCheck my available integrations and Custom MCPs with list_automation_capabilities, then propose the automation with create_automation so I can confirm it.`,
+        shas,
+        currentAttachments,
+        currentPendingFiles,
+      );
+      return true;
+    }
+
     if (cmd.name === "arena") {
       resetDraft();
       if (args.trim().length > 0) {
@@ -619,7 +891,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       return;
     }
     const nextValue = `${cmd.command} `;
-    setDraft(nextValue);
+    updateDraft(nextValue);
     setMenuDismissed(false);
     setSelectedMenuIdx(0);
     window.requestAnimationFrame(() => {
@@ -637,7 +909,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       if (peer.agentName) {
         const nextValue = `@${peer.agentName} `;
         setSelectedMentionTarget(null);
-        setDraft(nextValue);
+        updateDraft(nextValue);
         setSelectedMenuIdx(0);
         window.requestAnimationFrame(() => {
           const el = textareaRef.current;
@@ -654,8 +926,9 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         id: peer.id,
         label: peer.title,
         agentName: null,
+        isBridge: peer.integrationThread?.kind === "bridge",
       });
-      setDraft("");
+      updateDraft("");
       setMenuDismissed(false);
       setSelectedMenuIdx(0);
       window.requestAnimationFrame(() => {
@@ -666,7 +939,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         }
       });
     },
-    [scheduleFallbackResize],
+    [scheduleFallbackResize, updateDraft],
   );
 
   const handleSubmit = async (overrideDraft?: string): Promise<boolean> => {
@@ -711,7 +984,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         body: trimmed,
         kind: "task",
         contextRefs: [],
-        wake: true,
+        wake: !selectedMentionTarget.isBridge,
         recordInSenderTranscript: true,
         ...buildFallbackMailRoute(selectedModel, selectedEffort),
       });
@@ -782,7 +1055,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
 
   const handleVoiceInsertText = useCallback(
     (nextText: string, caretPos: number) => {
-      setDraft(nextText);
+      updateDraft(nextText);
       setMenuDismissed(false);
       setSelectedMenuIdx(0);
       window.requestAnimationFrame(() => {
@@ -793,7 +1066,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         scheduleFallbackResize(el, nextText);
       });
     },
-    [scheduleFallbackResize],
+    [scheduleFallbackResize, updateDraft],
   );
 
   const handleVoiceAutoSend = async (nextText: string) => handleSubmit(nextText);
@@ -983,6 +1256,20 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
                       {peer.title}
                     </span>
                   </>
+                ) : peer.integrationThread ? (
+                  <>
+                    <span className="flex min-w-0 items-center gap-1.5 truncate font-medium text-[var(--ds-text-primary)]">
+                      <ConnectorIcon
+                        iconKey={peer.integrationThread.connectorId}
+                        variant="brand"
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                      <span className="truncate">{peer.title}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+                      {peer.integrationThread.kind === "bridge" ? "bridge" : "mcp"}
+                    </span>
+                  </>
                 ) : (
                   <>
                     <span className="flex min-w-0 items-center gap-1.5 truncate font-medium text-[var(--ds-text-primary)]">
@@ -1082,6 +1369,21 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
             </span>
           </div>
         )}
+        {parsedSlash.command &&
+          (parsedSlash.command.name === "schedule" || parsedSlash.command.name === "automate") && (
+            <div className="mb-1.5 flex items-center gap-1.5">
+              <span
+                data-testid="composer-schedule-chip"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-accent-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--ds-accent)]"
+              >
+                <Clock className="h-3 w-3" strokeWidth={1.8} />
+                <span>schedule</span>
+                <span className="text-[10.5px] font-normal opacity-80">
+                  Describe what to automate — press Enter to create in chat
+                </span>
+              </span>
+            </div>
+          )}
         <div className="relative w-full">
           {hasHighlightedSlash && parsedSlash.command && (
             <div
@@ -1125,7 +1427,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
             }
             onChange={(event) => {
               const nextValue = event.target.value;
-              setDraft(nextValue);
+              updateDraft(nextValue);
               setMenuDismissed(false);
               setSelectedMenuIdx(0);
               scheduleFallbackResize(event.target, nextValue);
@@ -1247,6 +1549,7 @@ export const ChatComposer = memo(function ChatComposer() {
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const openEvolveModal = useAppSelector((s) => s.openEvolveModal);
   const openReflexes = useAppSelector((s) => s.openReflexes);
+  const openAutomationsHub = useAppSelector((s) => s.openAutomationsHub);
   const openArena = useAppSelector((s) => s.openArena);
   const launchQuickArena = useAppSelector((s) => s.launchQuickArena);
   const openPersistent = useAppSelector((s) => s.openPersistent);
@@ -1282,8 +1585,41 @@ export const ChatComposer = memo(function ChatComposer() {
   const sendMessage = useAppSelector((s) => s.sendMessage);
   const enqueueMessage = useAppSelector((s) => s.enqueueMessage);
   const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
+  const getComposerDraft = useAppSelector((s) => s.getComposerDraft);
+  const setComposerDraft = useAppSelector((s) => s.setComposerDraft);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
   const attachImage = useAppSelector((s) => s.attachImage);
+  const selectSession = useAppSelector((s) => s.selectSession);
+  const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
+  const updateIntegrationThread = useAppSelector((s) => s.updateIntegrationThread);
+  const inheritParentSessionRoute = useAppSelector((s) => s.inheritParentSessionRoute);
+  const connectorDescriptors = useAppSelector((s) => s.connectorDescriptors);
+
+  const activeSession = useMemo(
+    () =>
+      activeSessionId ? (projectSessions.find((s) => s.id === activeSessionId) ?? null) : null,
+    [activeSessionId, projectSessions],
+  );
+  const activeIntegrationMeta = activeSession?.integrationThread ?? null;
+  const integrationParent = useMemo(() => {
+    if (!activeIntegrationMeta || !activeSession?.parentSessionId) {
+      return null;
+    }
+    return projectSessions.find((s) => s.id === activeSession.parentSessionId) ?? null;
+  }, [activeIntegrationMeta, activeSession?.parentSessionId, projectSessions]);
+  const attachedChildren = useMemo(() => {
+    if (!activeSession || activeIntegrationMeta) {
+      return EMPTY_SESSIONS;
+    }
+    const kids = projectSessions.filter(
+      (s) => s.integrationThread != null && s.parentSessionId === activeSession.id,
+    );
+    return kids.length === 0 ? EMPTY_SESSIONS : kids;
+  }, [activeIntegrationMeta, activeSession, projectSessions]);
+  const activeConnectorDisplayName = useMemo(() => {
+    if (!activeIntegrationMeta) return "";
+    return formatIntegrationDisplayName(activeIntegrationMeta.connectorId, connectorDescriptors);
+  }, [activeIntegrationMeta, connectorDescriptors]);
 
   const [attachments, setAttachments] = useState<AttachedImageView[]>([]);
   const [pendingDraftImages, setPendingDraftImages] = useState<PendingDraftImage[]>([]);
@@ -1325,6 +1661,9 @@ export const ChatComposer = memo(function ChatComposer() {
     if (projectSessions.length === 0) {
       return EMPTY_SESSIONS;
     }
+    if (activeIntegrationMeta) {
+      return integrationParent ? [integrationParent] : EMPTY_SESSIONS;
+    }
     const swarmWorkerIds = new Set<string>();
     const swarmParentIds = new Set<string>();
     if (swarmExcludedKey.length > 0) {
@@ -1346,6 +1685,7 @@ export const ChatComposer = memo(function ChatComposer() {
       if (s.id === activeSessionId) return false;
       if (swarmWorkerIds.has(s.id)) return false;
       if (s.parentSessionId && swarmParentIds.has(s.parentSessionId)) return false;
+      if (s.integrationThread && s.parentSessionId !== activeSessionId) return false;
       return true;
     });
     if (filtered.length === 0) {
@@ -1355,9 +1695,18 @@ export const ChatComposer = memo(function ChatComposer() {
       const aNamed = Boolean(a.agentName);
       const bNamed = Boolean(b.agentName);
       if (aNamed !== bNamed) return aNamed ? -1 : 1;
+      const aChild = Boolean(a.integrationThread);
+      const bChild = Boolean(b.integrationThread);
+      if (aChild !== bChild) return aChild ? -1 : 1;
       return b.updatedAtMs - a.updatedAtMs;
     });
-  }, [activeSessionId, projectSessions, swarmExcludedKey]);
+  }, [
+    activeIntegrationMeta,
+    activeSessionId,
+    integrationParent,
+    projectSessions,
+    swarmExcludedKey,
+  ]);
 
   const showMailSentNotice = useCallback((message: string, durationMs: number) => {
     setMailSentNotice(message);
@@ -1487,6 +1836,30 @@ export const ChatComposer = memo(function ChatComposer() {
     [handleImageFiles],
   );
 
+  const handleToggleScopedTools = useCallback(() => {
+    if (!activeSession || !activeIntegrationMeta) return;
+    void updateIntegrationThread({
+      sessionId: activeSession.id,
+      scopedToolsOnly: !activeIntegrationMeta.scopedToolsOnly,
+    });
+  }, [activeIntegrationMeta, activeSession, updateIntegrationThread]);
+
+  const handleChangeWatchInterval = useCallback(
+    (mins: number | null) => {
+      if (!activeSession || !activeIntegrationMeta) return;
+      void updateIntegrationThread({
+        sessionId: activeSession.id,
+        watchIntervalMins: mins,
+      });
+    },
+    [activeIntegrationMeta, activeSession, updateIntegrationThread],
+  );
+
+  const handleInheritParentRoute = useCallback(() => {
+    if (!activeSession || !activeIntegrationMeta) return;
+    void inheritParentSessionRoute(activeSession.id);
+  }, [activeIntegrationMeta, activeSession, inheritParentSessionRoute]);
+
   const leftToolbar = useMemo(
     () => (
       <ComposerLeftToolbar
@@ -1514,10 +1887,24 @@ export const ChatComposer = memo(function ChatComposer() {
       onDrop={handleDrop}
       className={`relative rounded-[12px] transition-shadow ${
         dragging
-          ? "ds-border-medium bg-[var(--ds-bg-recessed)]"
-          : "ds-border bg-[var(--ds-bg-elevated)] focus-within:shadow-[var(--ds-shadow-border-hover)]"
+          ? "bg-[var(--ds-bg-recessed)] shadow-[var(--ds-shadow-border-medium)]"
+          : "bg-[var(--ds-bg-elevated)] focus-within:shadow-[var(--ds-shadow-border-hover)]"
       }`}
     >
+      {activeSession && (
+        <ComposerIntegrationRail
+          activeSession={activeSession}
+          integrationParent={integrationParent}
+          attachedChildren={attachedChildren}
+          connectorDisplayName={activeConnectorDisplayName}
+          onSelectSession={selectSession}
+          onAttachIntegration={openAttachIntegrationModal}
+          onToggleScopedTools={handleToggleScopedTools}
+          onChangeWatchInterval={handleChangeWatchInterval}
+          onInheritParentRoute={handleInheritParentRoute}
+        />
+      )}
+
       {mailSentNotice && (
         <div
           data-testid="composer-mail-sent-notice"
@@ -1568,6 +1955,7 @@ export const ChatComposer = memo(function ChatComposer() {
         undoLastCheckpoint={undoLastCheckpoint}
         openEvolveModal={openEvolveModal}
         openReflexes={openReflexes}
+        openAutomationsHub={openAutomationsHub}
         openArena={openArena}
         launchQuickArena={launchQuickArena}
         openPersistent={openPersistent}
@@ -1577,6 +1965,8 @@ export const ChatComposer = memo(function ChatComposer() {
         sendMessage={sendMessage}
         enqueueMessage={enqueueMessage}
         sendSessionMail={sendSessionMail}
+        getComposerDraft={getComposerDraft}
+        setComposerDraft={setComposerDraft}
       />
     </form>
   );

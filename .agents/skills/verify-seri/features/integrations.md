@@ -8,12 +8,14 @@ External Integrations connect Seri Desktop to SaaS MCP servers (Linear, Notion, 
 - `integrations-setup-flows`: Launches descriptor-driven setup screens for OAuth 2.1 (CIMD/DCR), `gh auth token` local import, Slack Hybrid (`socket-mode` + `mcp-oauth` mode switch and smart `xoxb-`/`xapp-` prefix routing), Telegram `@BotFather` paste, and WhatsApp Agent API key paste.
 - `integrations-chat-bridge`: Surfaces `BridgesHeaderPill` in `ChatHeader` only when at least one chat-bridge account exists, and renders capability-gated Chat Bridge & Owner Pairing controls inside `ConnectorConfigureView`.
 - `integrations-permissions`: Exposes `Connector Read` and `Connector Write` permission categories under `Settings -> Permissions`.
+- `integrations-sub-threads`: Attaches Bridge, built-in Integration, or Custom MCP (`mcp:<server_name>`) sub-threads to any conversation via `AttachIntegrationModal`, renders Rail × Spine nesting in `Sidebar` (brand glyphs for built-ins, teal `McpServerGlyph` for Custom MCPs), surfaces breadcrumb + `ConnectedThreadsPopover` in `ChatHeader`, renders the slim docked integration rail + persisted `Scoped` toggle in `ChatComposer`, and reloads hierarchy + toggle state from SQLite after `restart-app`.
 
 ## How to get to it (user POV)
 
 - Click the Settings button (`settings-btn`) in the top bar and select `Integrations` (`settings-nav-integrations`) in the Settings modal sidebar.
 - Press `Ctrl+,` to open Settings, or search `"Integrations"` in the Settings search bar.
 - Once at least one chat bridge is connected, click `bridges-header-pill` in the top bar to jump straight to `Settings -> Integrations`.
+- From any conversation, click `+ Integrations` (`connected-threads-attach-pill`), `+ Attach integration` in the empty state (`empty-attach-integration-btn`) or composer (`composer-quiet-attach-btn`), or the hover `+` button on a Sidebar row (`session-attach-integration-<id>`) to open `AttachIntegrationModal`.
 
 ## Driving it with drive-seri
 
@@ -27,7 +29,9 @@ Preconditions: `doctor --run <id>` reports `"ok": true`, `hasTauriInternals: tru
 6. Open WhatsApp setup (`click --testid connector-connect-btn-whatsapp`), verify `connector-setup-whatsapp` renders `connector-field-api_key`, and return (`click --testid connector-setup-back`).
 7. Open Linear setup (`click --testid connector-connect-btn-linear`), verify `connector-oauth-readonly-toggle` and `connector-oauth-launch-btn` render, then return.
 8. Navigate to Permissions (`click --testid settings-nav-permissions`) and verify `Connector Read` and `Connector Write` rows appear cleanly.
-9. Capture `snapshot` and `screenshot` evidence into `.seri-verify-tmp/evidence/<run-id>/`.
+9. Create or open a conversation, open `AttachIntegrationModal` (`click --testid empty-attach-integration-btn` or `click --testid connected-threads-attach-pill`), pick `attach-connector-option-linear`, fill `attach-integration-scope-input` with `"Sprint 14"`, click `attach-integration-confirm-btn`, and verify `breadcrumb-parent-session`, `header-integration-badge`, and `composer-scope-toggle` (`Scoped · Linear`).
+10. Click `composer-scope-toggle` to switch to `All project tools`, attach a second sub-thread (`telegram` / `"Mark"`) via `connected-threads-pill` -> `connected-threads-popover-attach`, run `restart-app`, and confirm Rail × Spine nesting and persisted `All project tools` state survive restart.
+11. Capture `snapshot` and `screenshot` evidence into `.seri-verify-tmp/evidence/<run-id>/`.
 
 ## Gotchas
 
