@@ -43,7 +43,7 @@ use crate::automation::{
     run_schedule_now_impl, run_schedule_preview_impl, update_schedule_impl,
 };
 use crate::automation_catalog::{
-    draft_automation_from_prompt_impl, list_automation_capabilities_impl,
+    draft_automation_from_prompt_async, list_automation_capabilities_impl,
     AutomationCapabilitiesCatalog, AutomationDraft, AutomationPreviewResult,
 };
 use crate::chat::{
@@ -2071,10 +2071,8 @@ pub async fn draft_automation_from_prompt(
     natural_language: String,
     active_project_id: Option<String>,
 ) -> Result<AutomationDraft, String> {
-    run_blocking(&state, move |state| {
-        draft_automation_from_prompt_impl(&state, &natural_language, active_project_id.as_deref())
-    })
-    .await
+    draft_automation_from_prompt_async(&state, &natural_language, active_project_id.as_deref())
+        .await
 }
 
 #[tauri::command]

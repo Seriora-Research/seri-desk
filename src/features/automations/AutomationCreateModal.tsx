@@ -11,6 +11,7 @@ import {
   Folder,
   Globe,
   Loader2,
+  Pencil,
   Plug,
   Search,
   Shield,
@@ -401,9 +402,10 @@ export function AutomationCreateModal() {
     setSaving(true);
     setError(null);
     try {
+      const resolvedName = draft.name.trim() || "Untitled Automation";
       const created = await createSchedule({
         projectId: draft.projectId || projectId,
-        name: draft.name,
+        name: resolvedName,
         prompt: draft.prompt,
         targetKind: "prompt",
         cadenceKind: draft.cadenceKind,
@@ -601,7 +603,7 @@ export function AutomationCreateModal() {
                 htmlFor="automation-magic-textarea"
                 className="text-[12.5px] font-medium text-[var(--ds-text-primary)]"
               >
-                Tell Seri what you want automated — in English or Spanish
+                Tell Seri what you want automated
               </label>
               <textarea
                 id="automation-magic-textarea"
@@ -645,9 +647,12 @@ export function AutomationCreateModal() {
                       type="button"
                       onClick={() => {
                         setMagicInput(example);
+                        setDrafting(true);
+                        setError(null);
                         void draftAutomationFromPrompt(example, projectId)
                           .then(setDraft)
-                          .catch((err) => setError(formatError(err)));
+                          .catch((err) => setError(formatError(err)))
+                          .finally(() => setDrafting(false));
                       }}
                       className="ds-focus-ring flex items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-left text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                     >
@@ -664,12 +669,27 @@ export function AutomationCreateModal() {
                 data-testid="automation-draft-preview"
                 className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-[14px] font-semibold text-[var(--ds-text-primary)]">
-                      {draft.name}
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="group flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={draft.name}
+                        aria-label="Automation title"
+                        data-testid="automation-draft-title-input"
+                        placeholder="Automation title"
+                        onChange={(e) =>
+                          setDraft((prev) => (prev ? { ...prev, name: e.target.value } : prev))
+                        }
+                        className="ds-focus-ring min-w-0 flex-1 rounded-[6px] border-0 bg-transparent px-1.5 py-0.5 -ml-1.5 text-[14px] font-semibold text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] focus:bg-[var(--ds-bg-elevated)] focus:outline-none"
+                      />
+                      <Pencil
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)] opacity-60 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+                        strokeWidth={1.6}
+                        aria-hidden="true"
+                      />
                     </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-[var(--ds-text-secondary)]">
+                    <div className="mt-1 flex items-center gap-1.5 text-[12px] text-[var(--ds-text-secondary)]">
                       <Clock
                         className="h-3.5 w-3.5 text-[var(--ds-text-muted)]"
                         strokeWidth={1.6}

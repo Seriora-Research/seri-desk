@@ -5106,6 +5106,7 @@ version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "chrono",
  "futures-util",
  "rusqlite",
  "serde",
