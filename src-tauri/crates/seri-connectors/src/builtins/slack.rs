@@ -742,6 +742,28 @@ impl ChannelAdapter for SlackConnector {
         }
     }
 
+    fn send_proactive<'a>(
+        &'a self,
+        ctx: &'a ConnectorContext,
+        target: &'a OutboundTarget,
+        mut msg: OutboundMessage,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<SentMessageReceipt, ConnectorError>> {
+        Box::pin(async move {
+            if is_mcp_mode(ctx) {
+                return Err(ConnectorError::Unsupported(
+                    "Slack MCP mode provides tools only; connect Slack Socket Mode for message delivery.",
+                ));
+            }
+            let creds = load_slack_credentials(ctx)?;
+            let base_url = resolve_api_base(ctx)?;
+            let known = vec![creds.bot_token.clone(), creds.app_token.clone()];
+            msg.text = sanitize_outbound_text(&msg.text, &known);
+            slack_post_message_http(&ctx.http, &base_url, &creds.bot_token, target, msg, cancel)
+                .await
+        })
+    }
+
     fn connect<'a>(
         &'a self,
         ctx: ConnectorContext,

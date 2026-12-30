@@ -3,8 +3,9 @@ use uuid::Uuid;
 
 use crate::error::StorageError;
 use crate::models::{
-    CreateScheduleInput, NewScheduleRunInput, ScheduleCadenceKind, ScheduleMisfirePolicy,
-    SchedulePhase, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus, ScheduleRunTriggerReason,
+    AutomationCapabilityGrant, AutomationDeliveryTarget, CreateScheduleInput, NewScheduleRunInput,
+    ScheduleCadenceKind, ScheduleDeliveryReceipt, ScheduleMisfirePolicy, SchedulePhase,
+    ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus, ScheduleRunTriggerReason,
     ScheduleRuntimeState, ScheduleTargetKind, UpdateScheduleInput, UpdateScheduleRunInput,
 };
 use crate::redact::redact_text;
@@ -18,11 +19,13 @@ const SCHEDULE_COLUMNS: &str =
     next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
     pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id,
     misfire_policy, misfire_window_seconds, model_provider, model_id,
-    credential_kind, credential_id, reasoning_effort";
+    credential_kind, credential_id, reasoning_effort,
+    capability_grants_json, delivery_targets_json, notify_only_on_actionable";
 
 const SCHEDULE_RUN_COLUMNS: &str = "id, schedule_id, project_id, session_id, status,
     trigger_reason, started_at_ms, finished_at_ms, summary, error,
-    input_tokens, output_tokens, cost_usd, slot_scheduled_at_ms, dedupe_hash, created_at_ms";
+    input_tokens, output_tokens, cost_usd, slot_scheduled_at_ms, dedupe_hash, created_at_ms,
+    delivery_receipts_json, was_quiet";
 
 const CATCH_UP_LAG_THRESHOLD_MS: i64 = 60_000;
 
@@ -158,6 +161,11 @@ impl Database {
         let credential_kind = normalize_opt_trimmed(input.credential_kind);
         let credential_id = normalize_opt_trimmed(input.credential_id);
         let reasoning_effort = normalize_opt_trimmed(input.reasoning_effort);
+        let capability_grants = input.capability_grants.unwrap_or_default();
+        let delivery_targets = input.delivery_targets.unwrap_or_default();
+        let notify_only_on_actionable = input.notify_only_on_actionable.unwrap_or(false);
+        let capability_grants_json = serde_json::to_string(&capability_grants)?;
+        let delivery_targets_json = serde_json::to_string(&delivery_targets)?;
         let redacted_name = redact_text(name).text;
         let redacted_prompt = if prompt.is_empty() {
             String::new()
@@ -179,9 +187,10 @@ impl Database {
                  next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
                  pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id,
                  misfire_policy, misfire_window_seconds, model_provider, model_id,
-                 credential_kind, credential_id, reasoning_effort
+                 credential_kind, credential_id, reasoning_effort,
+                 capability_grants_json, delivery_targets_json, notify_only_on_actionable
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 0, NULL, NULL, ?14, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 0, NULL, NULL, ?14, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             params![
                 id,
                 project_id,
@@ -206,6 +215,9 @@ impl Database {
                 credential_kind,
                 credential_id,
                 reasoning_effort,
+                capability_grants_json,
+                delivery_targets_json,
+                i64::from(notify_only_on_actionable),
             ],
         )?;
 
@@ -220,6 +232,9 @@ impl Database {
             cadence_value: cadence_value.to_string(),
             timezone,
             allow_web_tools,
+            capability_grants,
+            delivery_targets,
+            notify_only_on_actionable,
             retention_days,
             max_duration_seconds,
             misfire_policy,
@@ -384,6 +399,15 @@ impl Database {
                         .unwrap_or(existing.reasoning_effort),
                 )
             };
+        let capability_grants = input
+            .capability_grants
+            .unwrap_or(existing.capability_grants);
+        let delivery_targets = input.delivery_targets.unwrap_or(existing.delivery_targets);
+        let notify_only_on_actionable = input
+            .notify_only_on_actionable
+            .unwrap_or(existing.notify_only_on_actionable);
+        let capability_grants_json = serde_json::to_string(&capability_grants)?;
+        let delivery_targets_json = serde_json::to_string(&delivery_targets)?;
         let enabled = input.enabled.unwrap_or(existing.enabled);
         let next_run_at_ms = input.next_run_at_ms.or(existing.next_run_at_ms);
         let now = now_ms();
@@ -409,8 +433,11 @@ impl Database {
                  model_id = ?17,
                  credential_kind = ?18,
                  credential_id = ?19,
-                 reasoning_effort = ?20
-             WHERE id = ?21",
+                 reasoning_effort = ?20,
+                 capability_grants_json = ?21,
+                 delivery_targets_json = ?22,
+                 notify_only_on_actionable = ?23
+             WHERE id = ?24",
             params![
                 name,
                 prompt,
@@ -432,6 +459,9 @@ impl Database {
                 credential_kind,
                 credential_id,
                 reasoning_effort,
+                capability_grants_json,
+                delivery_targets_json,
+                i64::from(notify_only_on_actionable),
                 id,
             ],
         )?;
@@ -566,6 +596,8 @@ impl Database {
                 cost_usd: 0.0,
                 slot_scheduled_at_ms,
                 dedupe_hash: None,
+                delivery_receipts: Vec::new(),
+                was_quiet: false,
                 created_at_ms: now_ms,
             };
             claimed.push((updated_schedule, run));
@@ -628,6 +660,8 @@ impl Database {
             cost_usd: 0.0,
             slot_scheduled_at_ms: None,
             dedupe_hash: None,
+            delivery_receipts: Vec::new(),
+            was_quiet: false,
             created_at_ms: now_ms,
         };
 
@@ -719,14 +753,16 @@ impl Database {
             .filter(|v| !v.is_empty())
             .map(|v| redact_text(v).text);
         let dedupe_hash = normalize_opt_trimmed(input.dedupe_hash);
+        let delivery_receipts_json = serde_json::to_string(&input.delivery_receipts)?;
 
         conn.execute(
             "INSERT INTO schedule_runs (
                  id, schedule_id, project_id, session_id, status, trigger_reason,
                  started_at_ms, finished_at_ms, summary, error,
-                 input_tokens, output_tokens, cost_usd, slot_scheduled_at_ms, dedupe_hash, created_at_ms
+                 input_tokens, output_tokens, cost_usd, slot_scheduled_at_ms, dedupe_hash, created_at_ms,
+                 delivery_receipts_json, was_quiet
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 id,
                 input.schedule_id,
@@ -744,6 +780,8 @@ impl Database {
                 input.slot_scheduled_at_ms,
                 dedupe_hash,
                 created_at_ms,
+                delivery_receipts_json,
+                i64::from(input.was_quiet),
             ],
         )?;
 
@@ -763,6 +801,8 @@ impl Database {
             cost_usd: input.cost_usd,
             slot_scheduled_at_ms: input.slot_scheduled_at_ms,
             dedupe_hash,
+            delivery_receipts: input.delivery_receipts,
+            was_quiet: input.was_quiet,
             created_at_ms,
         })
     }
@@ -808,6 +848,11 @@ impl Database {
             Some(opt) => normalize_opt_trimmed(opt),
             None => existing.dedupe_hash,
         };
+        let delivery_receipts = update
+            .delivery_receipts
+            .unwrap_or(existing.delivery_receipts);
+        let delivery_receipts_json = serde_json::to_string(&delivery_receipts)?;
+        let was_quiet = update.was_quiet.unwrap_or(existing.was_quiet);
 
         conn.execute(
             "UPDATE schedule_runs
@@ -819,8 +864,10 @@ impl Database {
                  input_tokens = ?6,
                  output_tokens = ?7,
                  cost_usd = ?8,
-                 dedupe_hash = ?9
-             WHERE id = ?10",
+                 dedupe_hash = ?9,
+                 delivery_receipts_json = ?10,
+                 was_quiet = ?11
+             WHERE id = ?12",
             params![
                 session_id,
                 status.as_str(),
@@ -831,6 +878,8 @@ impl Database {
                 output_tokens as i64,
                 cost_usd,
                 dedupe_hash,
+                delivery_receipts_json,
+                i64::from(was_quiet),
                 run_id,
             ],
         )?;
@@ -955,6 +1004,13 @@ fn map_schedule_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRecord> {
 
     let allow_web_int: i64 = row.get(7)?;
     let enabled_int: i64 = row.get(10)?;
+    let grants_raw: String = row.get(28)?;
+    let targets_raw: String = row.get(29)?;
+    let notify_only_int: i64 = row.get(30)?;
+    let capability_grants: Vec<AutomationCapabilityGrant> =
+        serde_json::from_str(&grants_raw).unwrap_or_default();
+    let delivery_targets: Vec<AutomationDeliveryTarget> =
+        serde_json::from_str(&targets_raw).unwrap_or_default();
 
     Ok(ScheduleRecord {
         id: row.get(0)?,
@@ -967,6 +1023,9 @@ fn map_schedule_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRecord> {
         cadence_value: row.get(5)?,
         timezone: row.get(6)?,
         allow_web_tools: allow_web_int != 0,
+        capability_grants,
+        delivery_targets,
+        notify_only_on_actionable: notify_only_int != 0,
         retention_days: map_required_u32(row, 8)?,
         max_duration_seconds: map_required_u32(row, 9)?,
         misfire_policy,
@@ -1023,6 +1082,10 @@ fn map_schedule_run_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRunRecord> {
     })?;
     let input_tokens_raw: i64 = row.get(10)?;
     let output_tokens_raw: i64 = row.get(11)?;
+    let receipts_raw: String = row.get(16)?;
+    let was_quiet_int: i64 = row.get(17)?;
+    let delivery_receipts: Vec<ScheduleDeliveryReceipt> =
+        serde_json::from_str(&receipts_raw).unwrap_or_default();
 
     Ok(ScheduleRunRecord {
         id: row.get(0)?,
@@ -1040,6 +1103,8 @@ fn map_schedule_run_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRunRecord> {
         cost_usd: row.get(12)?,
         slot_scheduled_at_ms: row.get(13)?,
         dedupe_hash: row.get(14)?,
+        delivery_receipts,
+        was_quiet: was_quiet_int != 0,
         created_at_ms: row.get(15)?,
     })
 }

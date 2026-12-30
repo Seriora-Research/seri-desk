@@ -1102,6 +1102,63 @@ impl ScheduleTargetKind {
     }
 }
 
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum AutomationCapabilityGrant {
+    ConnectorAccount {
+        account_id: String,
+        connector_id: String,
+        #[serde(default = "default_true_bool")]
+        read_only: bool,
+    },
+    McpServer {
+        server_name: String,
+        #[serde(default = "default_true_bool")]
+        read_only: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum AutomationDeliveryTarget {
+    SeriInbox {
+        #[serde(default = "default_true_bool")]
+        desktop_notification: bool,
+    },
+    ConnectorChannel {
+        account_id: String,
+        connector_id: String,
+        #[serde(default)]
+        target_chat_id: Option<String>,
+        #[serde(default)]
+        target_label: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleDeliveryReceipt {
+    pub target_label: String,
+    pub connector_id: Option<String>,
+    pub delivered: bool,
+    #[serde(default)]
+    pub skipped_quiet: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRecord {
@@ -1117,6 +1174,12 @@ pub struct ScheduleRecord {
     pub cadence_value: String,
     pub timezone: String,
     pub allow_web_tools: bool,
+    #[serde(default)]
+    pub capability_grants: Vec<AutomationCapabilityGrant>,
+    #[serde(default)]
+    pub delivery_targets: Vec<AutomationDeliveryTarget>,
+    #[serde(default)]
+    pub notify_only_on_actionable: bool,
     pub retention_days: u32,
     pub max_duration_seconds: u32,
     #[serde(default)]
@@ -1168,6 +1231,12 @@ pub struct CreateScheduleInput {
     pub cadence_value: String,
     pub timezone: Option<String>,
     pub allow_web_tools: bool,
+    #[serde(default)]
+    pub capability_grants: Option<Vec<AutomationCapabilityGrant>>,
+    #[serde(default)]
+    pub delivery_targets: Option<Vec<AutomationDeliveryTarget>>,
+    #[serde(default)]
+    pub notify_only_on_actionable: Option<bool>,
     pub retention_days: Option<u32>,
     pub max_duration_seconds: Option<u32>,
     #[serde(default)]
@@ -1200,6 +1269,12 @@ pub struct UpdateScheduleInput {
     pub cadence_value: Option<String>,
     pub timezone: Option<String>,
     pub allow_web_tools: Option<bool>,
+    #[serde(default)]
+    pub capability_grants: Option<Vec<AutomationCapabilityGrant>>,
+    #[serde(default)]
+    pub delivery_targets: Option<Vec<AutomationDeliveryTarget>>,
+    #[serde(default)]
+    pub notify_only_on_actionable: Option<bool>,
     pub retention_days: Option<u32>,
     pub max_duration_seconds: Option<u32>,
     #[serde(default)]
@@ -1264,6 +1339,10 @@ pub struct ScheduleRunRecord {
     pub slot_scheduled_at_ms: Option<i64>,
     #[serde(default)]
     pub dedupe_hash: Option<String>,
+    #[serde(default)]
+    pub delivery_receipts: Vec<ScheduleDeliveryReceipt>,
+    #[serde(default)]
+    pub was_quiet: bool,
     #[specta(type = Number)]
     pub created_at_ms: i64,
 }
@@ -1284,6 +1363,8 @@ pub struct NewScheduleRunInput {
     pub cost_usd: f64,
     pub slot_scheduled_at_ms: Option<i64>,
     pub dedupe_hash: Option<String>,
+    pub delivery_receipts: Vec<ScheduleDeliveryReceipt>,
+    pub was_quiet: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1297,6 +1378,8 @@ pub struct UpdateScheduleRunInput {
     pub output_tokens: Option<u64>,
     pub cost_usd: Option<f64>,
     pub dedupe_hash: Option<Option<String>>,
+    pub delivery_receipts: Option<Vec<ScheduleDeliveryReceipt>>,
+    pub was_quiet: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

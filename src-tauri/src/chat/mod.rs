@@ -50,6 +50,7 @@ use crate::state::{
 
 mod acp;
 mod archivist;
+mod automation_tools;
 mod checkpoints;
 mod coordinator;
 mod router;
@@ -81,10 +82,8 @@ pub use coordinator::{
     CreateAgentSessionRequest, SendSessionMailRequest, SendSessionMailResponse,
     UpdateSessionAgentConfigRequest,
 };
-use router::{
-    discover_turn_mcp_tools, AgentToolRouter, AppSubagentRouteResolver, HydratingModelStreamer,
-    McpToolRegistry, McpToolScopeFilter,
-};
+pub(crate) use router::{discover_turn_mcp_tools, McpToolRegistry, McpToolScopeFilter};
+use router::{AgentToolRouter, AppSubagentRouteResolver, HydratingModelStreamer};
 pub(crate) use routing::{
     credential_kind_to_str, parse_credential_kind, parse_reasoning_effort, resolve_turn_target,
 };
@@ -1133,6 +1132,10 @@ where
         mcp_tools,
         connector_tools,
         mcp_allowed_by_policy,
+        allow_automation_tools: !matches!(
+            origin.tool_turn_origin,
+            seri_tools::TurnOrigin::Scheduled
+        ),
         subagent_registry: Arc::new(subagent_registry),
         subagent_role_routes,
         subagent_route_resolver,
