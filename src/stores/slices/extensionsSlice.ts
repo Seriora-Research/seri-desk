@@ -119,6 +119,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
         let browserSplitOpen = state.browserSplitOpen;
         let splitSessionId = state.splitSessionId;
         let activeCodeFilePath = state.activeCodeFilePath;
+        let terminalSplitOpen = state.terminalSplitOpen;
 
         if (event.active) {
           nextUrls[event.sessionId] = event.currentUrl || "about:blank";
@@ -129,6 +130,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
             browserSplitOpen = true;
             splitSessionId = null;
             activeCodeFilePath = null;
+            terminalSplitOpen = false;
           }
         } else {
           delete nextUrls[event.sessionId];
@@ -144,6 +146,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
           browserSplitOpen,
           splitSessionId,
           activeCodeFilePath,
+          terminalSplitOpen,
         };
       });
     },
@@ -160,6 +163,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
           browserSplitOpen: true,
           splitSessionId: null,
           activeCodeFilePath: null,
+          terminalSplitOpen: false,
           browserSplitDismissedBySession: nextDismissed,
         };
       });

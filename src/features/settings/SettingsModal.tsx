@@ -223,7 +223,8 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
       {
         id: "extensions",
         label: "Tools",
-        subtitle: "Code Intelligence (LSP), Browser, Search & Routing, Voice & Hooks Trust.",
+        subtitle:
+          "Code Intelligence (LSP), Browser, Terminal, Search & Routing, Voice & Hooks Trust.",
         icon: Wrench,
         keywords: [
           "tools",
@@ -244,6 +245,15 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
           "brave",
           "headless",
           "localhost",
+          "terminal",
+          "shell",
+          "pty",
+          "conpty",
+          "powershell",
+          "bash",
+          "zsh",
+          "wsl",
+          "sandbox",
           "web",
           "web search",
           "tavily",

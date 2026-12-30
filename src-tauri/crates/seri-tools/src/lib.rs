@@ -75,6 +75,12 @@ pub use tools::background::{
     BackgroundProcessLogsView, BackgroundProcessManager, BackgroundProcessStatus,
     BackgroundProcessSummary, BackgroundStartRequest, MAX_CONCURRENT_BG_PROCESSES,
 };
+pub use tools::terminal::{
+    command_fetches_untrusted_remote, format_terminal_output_envelope,
+    is_class_r_interactive_process, is_shell_process_name, map_allowed_special_key,
+    terminal_meta_to_bg_summary, terminal_tool_definitions, validate_interactive_input_text,
+    RollingInputAccumulator, TerminalToolConfig, VerifyTerminalGuard,
+};
 pub use tools::{
     apply_edit_str, build_web_http_client, describe_near_miss, edit_file, glob_files, grep_files,
     html_to_readable_text, is_blocked_ip, is_windows_reserved_device_name, parse_brave_json,

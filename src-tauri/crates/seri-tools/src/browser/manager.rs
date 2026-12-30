@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use seri_core::{AcpProcessTreeGuard, StderrRingBuffer};
+use seri_core::{ProcessTreeGuard, StderrRingBuffer};
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
@@ -125,7 +125,7 @@ async fn remove_dir_all_blocking_with_retries(dir: PathBuf) {
 
 struct BrowserProcessHandle {
     child: StdMutex<Option<tokio::process::Child>>,
-    guard: StdMutex<Option<AcpProcessTreeGuard>>,
+    guard: StdMutex<Option<ProcessTreeGuard>>,
     cdp_port_guard: StdMutex<Option<ActiveCdpPortGuard>>,
     proxy: StdMutex<Option<BrowserProxyHandle>>,
     profile: Option<EphemeralProfileGuard>,
@@ -1529,7 +1529,7 @@ async fn spawn_chromium_process(
             binary.display()
         ))
     })?;
-    let guard = AcpProcessTreeGuard::attach(&child);
+    let guard = ProcessTreeGuard::attach(&child);
     let stderr_buf = StderrRingBuffer::default();
     if let Some(mut stderr) = child.stderr.take() {
         let buf = stderr_buf.clone();
