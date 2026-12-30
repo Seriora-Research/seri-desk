@@ -11,11 +11,12 @@ use seri_connectors::{
 use seri_storage::models::{Project, GENERAL_PROJECT_ID};
 use seri_storage::secrets::SecretKey;
 use seri_sync::{
-    discover_vault_id_in_keys, probe_vault_folder, FolderTransport, GoogleDriveConfig,
-    GoogleDriveSecret, GoogleDriveTransport, InitSyncVaultResult, S3CompatibleTransport, S3Secret,
-    S3TransportConfig, SyncFolderProbe, SyncRunReport, SyncStatusView, SyncTransport,
-    SyncTransportConfig, SyncTransportCredentials, SyncTransportKind, WebDavSecret,
-    WebDavTransport, WebDavTransportConfig, SYNC_TRANSPORT_CONFIG_SETTING_KEY,
+    discover_vault_id_in_keys, probe_vault_folder, ComputerPairingInvite, FolderTransport,
+    GoogleDriveConfig, GoogleDriveSecret, GoogleDriveTransport, InitSyncVaultResult,
+    IrohPeerTransport, IrohSyncNode, S3CompatibleTransport, S3Secret, S3TransportConfig,
+    SyncFolderProbe, SyncRunReport, SyncStatusView, SyncTransport, SyncTransportConfig,
+    SyncTransportCredentials, SyncTransportKind, TrustedPeerRecord, WebDavSecret, WebDavTransport,
+    WebDavTransportConfig, SYNC_P2P_PEERS_SETTING_KEY, SYNC_TRANSPORT_CONFIG_SETTING_KEY,
     SYNC_TRANSPORT_CRED_ID,
 };
 use tokio::sync::Notify;
@@ -35,6 +36,7 @@ pub struct SyncRuntime {
     syncing: AtomicBool,
     last_error: Mutex<Option<String>>,
     oauth_cancel: Mutex<Option<CancellationToken>>,
+    p2p_node: tokio::sync::Mutex<Option<Arc<IrohSyncNode>>>,
 }
 
 impl SyncRuntime {
@@ -167,6 +169,96 @@ pub fn load_sync_transport_config(state: &AppState) -> SyncTransportConfig {
         .unwrap_or_default()
 }
 
+pub fn load_trusted_p2p_peers(state: &AppState) -> Vec<TrustedPeerRecord> {
+    state
+        .db
+        .get_setting(SYNC_P2P_PEERS_SETTING_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value::<Vec<TrustedPeerRecord>>(v).ok())
+        .unwrap_or_default()
+}
+
+fn save_trusted_p2p_peers(state: &AppState, peers: &[TrustedPeerRecord]) -> Result<(), String> {
+    let val = serde_json::to_value(peers).map_err(|err| err.to_string())?;
+    state
+        .db
+        .set_setting(SYNC_P2P_PEERS_SETTING_KEY, &val)
+        .map_err(|err| err.to_string())
+}
+
+pub async fn ensure_p2p_node(
+    state: &AppState,
+    use_n0_preset: bool,
+) -> Result<Arc<IrohSyncNode>, String> {
+    let mut guard = state.sync_runtime.p2p_node.lock().await;
+    if let Some(existing) = guard.as_ref() {
+        return Ok(Arc::clone(existing));
+    }
+    let dev = state
+        .db
+        .ensure_sync_device_state(&default_device_name())
+        .map_err(|err| err.to_string())?;
+    let initial_peers = load_trusted_p2p_peers(state);
+    let node = IrohSyncNode::start(
+        state.data_dir.join("sync-mirror"),
+        &state.secrets,
+        dev.device_name,
+        initial_peers,
+        use_n0_preset,
+    )
+    .await
+    .map_err(|err| err.to_string())?;
+
+    let state_cb = state.clone();
+    node.set_on_peer_added(Arc::new(move |peer| {
+        let mut peers = load_trusted_p2p_peers(&state_cb);
+        peers.retain(|p| p.node_id != peer.node_id);
+        peers.push(peer);
+        let _ = save_trusted_p2p_peers(&state_cb, &peers);
+        if matches!(
+            load_sync_transport_config(&state_cb),
+            SyncTransportConfig::None | SyncTransportConfig::IrohPeer { .. }
+        ) {
+            let cfg = SyncTransportConfig::IrohPeer {
+                peer_count: u32::try_from(peers.len()).unwrap_or(u32::MAX),
+            };
+            if let Ok(val) = serde_json::to_value(&cfg) {
+                let _ = state_cb
+                    .db
+                    .set_setting(SYNC_TRANSPORT_CONFIG_SETTING_KEY, &val);
+            }
+        }
+        if let Ok(status) = get_sync_status_impl(&state_cb) {
+            state_cb.emit_ui_event(SYNC_STATUS_CHANGED_EVENT, &status);
+        }
+        state_cb.sync_runtime.notify_local_change();
+    }));
+
+    *guard = Some(Arc::clone(&node));
+    Ok(node)
+}
+
+pub async fn shutdown_p2p_node(state: &AppState) {
+    let existing = {
+        let mut guard = state.sync_runtime.p2p_node.lock().await;
+        guard.take()
+    };
+    if let Some(node) = existing {
+        node.shutdown().await;
+    }
+}
+
+pub async fn start_p2p_if_configured(state: &AppState) {
+    let cfg = load_sync_transport_config(state);
+    let has_peers = !load_trusted_p2p_peers(state).is_empty();
+    if matches!(cfg, SyncTransportConfig::IrohPeer { .. }) || has_peers {
+        if let Err(err) = ensure_p2p_node(state, true).await {
+            eprintln!("[seri-sync] P2P startup error: {err}");
+        }
+    }
+}
+
 fn save_sync_transport_config(
     state: &AppState,
     config: &SyncTransportConfig,
@@ -207,10 +299,16 @@ fn load_sync_transport_credentials(
     Ok(Some(parsed))
 }
 
-pub fn build_active_transport(state: &AppState) -> Result<Option<Box<dyn SyncTransport>>, String> {
+pub async fn build_active_transport(
+    state: &AppState,
+) -> Result<Option<Box<dyn SyncTransport>>, String> {
     let cfg = load_sync_transport_config(state);
     match cfg {
         SyncTransportConfig::None => Ok(None),
+        SyncTransportConfig::IrohPeer { .. } => {
+            let node = ensure_p2p_node(state, true).await?;
+            Ok(Some(Box::new(IrohPeerTransport::new(node))))
+        }
         SyncTransportConfig::Folder { path } => {
             let t = FolderTransport::new(PathBuf::from(path)).map_err(|err| err.to_string())?;
             Ok(Some(Box::new(t)))
@@ -693,7 +791,7 @@ pub async fn run_sync_now_impl(state: &AppState) -> Result<SyncRunReport, String
     }
     let _reset = ResetGuard(&state.sync_runtime.syncing);
 
-    let Some(transport) = build_active_transport(state)? else {
+    let Some(transport) = build_active_transport(state).await? else {
         return Err("Sync is not turned on yet.".to_string());
     };
 
@@ -762,6 +860,159 @@ pub fn spawn_sync_loop(state: AppState, cancel: CancellationToken) {
             }
         }
     });
+}
+
+pub async fn start_computer_pairing_impl(
+    state: &AppState,
+    use_n0_preset: bool,
+) -> Result<ComputerPairingInvite, String> {
+    let dev = state
+        .db
+        .ensure_sync_device_state(&default_device_name())
+        .map_err(|err| err.to_string())?;
+    let (vault_id, recovery_code) = match dev.vault_id {
+        Some(vid) => {
+            let code = state
+                .sync
+                .export_recovery_code()
+                .map_err(|err| err.to_string())?;
+            (vid, code)
+        }
+        None => {
+            let init = state
+                .sync
+                .initialize_vault(&dev.device_name)
+                .map_err(|err| err.to_string())?;
+            (init.vault_id, init.recovery_code)
+        }
+    };
+
+    let node = ensure_p2p_node(state, use_n0_preset).await?;
+    // Seed local mirror right away so the pairing computer can pull immediately on connect!
+    let _ = state.sync.push(node.mirror()).await;
+
+    let remote_status = state.remote.status();
+    let host_url = if remote_status.running {
+        remote_status.connect_urls.into_iter().next()
+    } else {
+        None
+    };
+
+    node.create_pairing_invite(&vault_id, &recovery_code, host_url)
+        .map_err(|err| err.to_string())
+}
+
+pub async fn cancel_computer_pairing_impl(state: &AppState) {
+    let guard = state.sync_runtime.p2p_node.lock().await;
+    if let Some(node) = guard.as_ref() {
+        node.cancel_pairing_invite();
+    }
+}
+
+pub async fn pair_with_computer_impl(
+    state: &AppState,
+    invite_code: &str,
+    use_n0_preset: bool,
+) -> Result<ConfigureSyncResult, String> {
+    let node = ensure_p2p_node(state, use_n0_preset).await?;
+    let remote_status = state.remote.status();
+    let local_host_url = if remote_status.running {
+        remote_status.connect_urls.into_iter().next()
+    } else {
+        None
+    };
+    let (payload, peer_rec) = node
+        .pair_with_invite(invite_code, local_host_url)
+        .await
+        .map_err(|err| err.to_string())?;
+
+    let dev = state
+        .db
+        .ensure_sync_device_state(&default_device_name())
+        .map_err(|err| err.to_string())?;
+    state
+        .sync
+        .join_vault(&payload.vault_id, &payload.recovery_code, &dev.device_name)
+        .map_err(|err| err.to_string())?;
+
+    let mut peers = load_trusted_p2p_peers(state);
+    peers.retain(|p| p.node_id != peer_rec.node_id);
+    peers.push(peer_rec);
+    save_trusted_p2p_peers(state, &peers)?;
+
+    let current_cfg = load_sync_transport_config(state);
+    if matches!(
+        current_cfg,
+        SyncTransportConfig::None | SyncTransportConfig::IrohPeer { .. }
+    ) {
+        let cfg = SyncTransportConfig::IrohPeer {
+            peer_count: u32::try_from(peers.len()).unwrap_or(u32::MAX),
+        };
+        let val = serde_json::to_value(&cfg).map_err(|err| err.to_string())?;
+        state
+            .db
+            .set_setting(SYNC_TRANSPORT_CONFIG_SETTING_KEY, &val)
+            .map_err(|err| err.to_string())?;
+    }
+
+    let transport = IrohPeerTransport::new(node);
+    let report = state
+        .sync
+        .sync_once(&transport)
+        .await
+        .map_err(|err| err.to_string())?;
+    state.sync_runtime.set_last_error(None);
+    let status = get_sync_status_impl(state)?;
+    state.emit_ui_event(SYNC_STATUS_CHANGED_EVENT, &status);
+    if report.pulled_segments > 0 {
+        state.emit_ui_event(SYNC_DATA_PULLED_EVENT, &report);
+    }
+    state.sync_runtime.notify_local_change();
+
+    Ok(ConfigureSyncResult {
+        status,
+        created_recovery_code: None,
+        report,
+    })
+}
+
+pub fn list_trusted_p2p_peers_impl(state: &AppState) -> Vec<TrustedPeerRecord> {
+    load_trusted_p2p_peers(state)
+}
+
+pub async fn remove_trusted_p2p_peer_impl(state: &AppState, node_id: &str) -> Result<bool, String> {
+    let mut peers = load_trusted_p2p_peers(state);
+    let before = peers.len();
+    peers.retain(|p| p.node_id != node_id.trim());
+    let removed = peers.len() != before;
+    save_trusted_p2p_peers(state, &peers)?;
+    {
+        let guard = state.sync_runtime.p2p_node.lock().await;
+        if let Some(node) = guard.as_ref() {
+            node.remove_trusted_peer(node_id);
+        }
+    }
+    if matches!(
+        load_sync_transport_config(state),
+        SyncTransportConfig::IrohPeer { .. }
+    ) {
+        let next_cfg = if peers.is_empty() {
+            SyncTransportConfig::None
+        } else {
+            SyncTransportConfig::IrohPeer {
+                peer_count: u32::try_from(peers.len()).unwrap_or(u32::MAX),
+            }
+        };
+        let val = serde_json::to_value(&next_cfg).map_err(|err| err.to_string())?;
+        state
+            .db
+            .set_setting(SYNC_TRANSPORT_CONFIG_SETTING_KEY, &val)
+            .map_err(|err| err.to_string())?;
+    }
+    if let Ok(status) = get_sync_status_impl(state) {
+        state.emit_ui_event(SYNC_STATUS_CHANGED_EVENT, &status);
+    }
+    Ok(removed)
 }
 
 pub fn bind_project_local_roots_impl(
@@ -971,5 +1222,74 @@ mod tests {
         let off = disable_sync_impl(&state_b).unwrap();
         assert!(!off.configured);
         assert_eq!(off.transport_kind, SyncTransportKind::None);
+    }
+
+    #[tokio::test]
+    async fn pair_two_computers_over_iroh_and_sync_end_to_end() {
+        let dir_a = TempDir::new().unwrap();
+        let dir_b = TempDir::new().unwrap();
+
+        let state_a = AppState::init_with_secrets(
+            dir_a.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let state_b = AppState::init_with_secrets(
+            dir_b.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+
+        let proj = state_a
+            .db
+            .create_project(CreateProjectInput {
+                name: "Laptop Sync".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let sess = state_a
+            .db
+            .create_session(CreateSessionInput {
+                project_id: proj.id.clone(),
+                title: Some("P2P Session".to_string()),
+            })
+            .unwrap();
+        state_a
+            .db
+            .append_session_message(
+                &sess.id,
+                "user",
+                &json!({"role":"user","parts":[{"type":"text","text":"Synced directly over iroh"}]}),
+                "Synced directly over iroh",
+                2_000,
+            )
+            .unwrap();
+
+        // Computer A creates a 1-step pairing invite (using local-only Minimal preset for offline CI).
+        let invite = start_computer_pairing_impl(&state_a, false).await.unwrap();
+        assert!(invite.code.starts_with("seri-peer://v1/"));
+        assert!(invite.qr_svg.contains("<svg"));
+
+        // Computer B pastes the single pairing code -> pairs, joins vault, and pulls immediately!
+        let res_b = pair_with_computer_impl(&state_b, &invite.code, false)
+            .await
+            .unwrap();
+        assert!(res_b.status.configured);
+        assert_eq!(res_b.status.transport_kind, SyncTransportKind::IrohPeer);
+        assert_eq!(res_b.report.pulled_segments, 1);
+
+        let proj_b = state_b.db.get_project(&proj.id).unwrap().unwrap();
+        assert_eq!(proj_b.name, "Laptop Sync");
+        assert_eq!(list_trusted_p2p_peers_impl(&state_b).len(), 1);
+        assert_eq!(list_trusted_p2p_peers_impl(&state_a).len(), 1);
+
+        let peer_id = list_trusted_p2p_peers_impl(&state_b)[0].node_id.clone();
+        assert!(remove_trusted_p2p_peer_impl(&state_b, &peer_id)
+            .await
+            .unwrap());
+        assert!(list_trusted_p2p_peers_impl(&state_b).is_empty());
+
+        shutdown_p2p_node(&state_a).await;
+        shutdown_p2p_node(&state_b).await;
     }
 }

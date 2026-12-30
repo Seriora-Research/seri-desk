@@ -265,6 +265,11 @@ export const commands = {
 	cancelSyncGoogleDriveAuth: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_sync_google_drive_auth", undefined, options),
 	disableSync: (options?: InvokeOptions) => __TAURI_INVOKE<SyncStatusView_Serialize>("disable_sync", undefined, options),
 	runSyncNow: (options?: InvokeOptions) => __TAURI_INVOKE<SyncRunReport>("run_sync_now", undefined, options),
+	startComputerPairing: (options?: InvokeOptions) => __TAURI_INVOKE<ComputerPairingInvite>("start_computer_pairing", undefined, options),
+	cancelComputerPairing: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_computer_pairing", undefined, options),
+	pairWithComputer: (inviteCode: string, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("pair_with_computer", { inviteCode }, options),
+	listTrustedP2pPeers: (options?: InvokeOptions) => __TAURI_INVOKE<TrustedPeerRecord_Serialize[]>("list_trusted_p2p_peers", undefined, options),
+	removeTrustedP2pPeer: (nodeId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("remove_trusted_p2p_peer", { nodeId }, options),
 };
 
 /* Types */
@@ -1049,6 +1054,13 @@ export type CompiledReflexDraft_Serialize = {
 	steps: ReflexStep_Serialize[],
 	skippedSteps: number,
 	allowSelfHeal: boolean,
+};
+
+export type ComputerPairingInvite = {
+	code: string,
+	qrSvg: string,
+	nodeId: string,
+	expiresAtMs: number,
 };
 
 export type ConfigFieldSpec = ConfigFieldSpec_Serialize | ConfigFieldSpec_Deserialize;
@@ -4357,6 +4369,28 @@ export type TreeBlueprint_Serialize = {
 	children: BlueprintChildSpec_Serialize[],
 	createdAtMs: number,
 	updatedAtMs: number,
+};
+
+export type TrustedPeerRecord = TrustedPeerRecord_Serialize | TrustedPeerRecord_Deserialize;
+
+export type TrustedPeerRecord_Deserialize = {
+	nodeId: string,
+	name: string,
+	directAddrs?: string[],
+	relayUrl?: string | null,
+	hostUrl?: string | null,
+	addedAtMs: number,
+	lastSeenMs?: number | null,
+};
+
+export type TrustedPeerRecord_Serialize = {
+	nodeId: string,
+	name: string,
+	directAddrs: string[],
+	relayUrl: string | null,
+	hostUrl: string | null,
+	addedAtMs: number,
+	lastSeenMs: number | null,
 };
 
 export type TurnEvent = TurnEvent_Serialize | TurnEvent_Deserialize;
