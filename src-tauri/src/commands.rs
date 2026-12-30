@@ -3953,6 +3953,50 @@ pub async fn run_sync_now(state: State<'_, AppState>) -> Result<seri_sync::SyncR
     crate::sync::run_sync_now_impl(&state).await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn start_computer_pairing(
+    state: State<'_, AppState>,
+) -> Result<seri_sync::ComputerPairingInvite, String> {
+    crate::sync::start_computer_pairing_impl(&state, true).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_computer_pairing(state: State<'_, AppState>) -> Result<(), String> {
+    crate::sync::cancel_computer_pairing_impl(&state).await;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pair_with_computer(
+    state: State<'_, AppState>,
+    invite_code: String,
+) -> Result<crate::sync::ConfigureSyncResult, String> {
+    crate::sync::pair_with_computer_impl(&state, &invite_code, true).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_trusted_p2p_peers(
+    state: State<'_, AppState>,
+) -> Result<Vec<seri_sync::TrustedPeerRecord>, String> {
+    run_blocking(&state, |state| {
+        Ok(crate::sync::list_trusted_p2p_peers_impl(&state))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_trusted_p2p_peer(
+    state: State<'_, AppState>,
+    node_id: String,
+) -> Result<bool, String> {
+    crate::sync::remove_trusted_p2p_peer_impl(&state, &node_id).await
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

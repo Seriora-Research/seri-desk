@@ -20,6 +20,7 @@ import type {
   CheckpointRecord,
   CodexOAuthConfig,
   CompiledReflexDraft_Serialize,
+  ComputerPairingInvite,
   ConfigureSyncResult_Serialize,
   ConnectorAccountView_Serialize,
   ConnectorAuthProgressEvent_Deserialize,
@@ -117,6 +118,7 @@ import type {
   TrajectoryConfig,
   TrajectoryStats_Serialize,
   TreeBlueprint_Serialize,
+  TrustedPeerRecord_Serialize,
   TurnEvent_Deserialize,
   UpdateCheckResult_Serialize,
   UpdateInstallResult_Serialize,
@@ -1755,6 +1757,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     lastError: null,
   };
   let previewSyncRecoveryCode: string | null = null;
+  let previewP2pPeers: TrustedPeerRecord_Serialize[] = [];
   let previewRemoteConfig: RemoteHostConfig_Serialize = {
     enabled: false,
     bindMode: "lan",
@@ -9072,6 +9075,77 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         policyConflictsStaged: 0,
         syncedAtMs: now,
       };
+    },
+    async startComputerPairing(): Promise<ComputerPairingInvite> {
+      return {
+        code: "seri-peer://v1/preview-pairing-code",
+        qrSvg:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path fill="currentColor" d="M1 1h3v3H1zM5 1h3v3H5zM1 5h3v3H1zM6 6h2v2H6z"/></svg>',
+        nodeId: "preview-node-id",
+        expiresAtMs: Date.now() + 300_000,
+      };
+    },
+    async cancelComputerPairing(): Promise<void> {},
+    async pairWithComputer(inviteCode): Promise<ConfigureSyncResult_Serialize> {
+      if (!inviteCode.trim().startsWith("seri-peer://v1/")) {
+        throw new Error(
+          "Invalid computer pairing code. Copy the full code starting with seri-peer://v1/.",
+        );
+      }
+      const now = Date.now();
+      const peer: TrustedPeerRecord_Serialize = {
+        nodeId: `peer-${now}`,
+        name: "MacBook Pro",
+        directAddrs: [],
+        relayUrl: null,
+        hostUrl: null,
+        addedAtMs: now,
+        lastSeenMs: now,
+      };
+      previewP2pPeers = [...previewP2pPeers, peer];
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: previewSyncStatus.vaultId ?? `vault-preview-${now}`,
+        transportKind: "iroh-peer",
+        transportLabel: `Direct P2P (${previewP2pPeers.length} ${previewP2pPeers.length === 1 ? "computer" : "computers"})`,
+        lastSyncAtMs: now,
+        lastError: null,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        status: { ...previewSyncStatus },
+        createdRecoveryCode: null,
+        report: {
+          pushedSegment: true,
+          pushedOps: 1,
+          pushedBlobs: 0,
+          pulledSegments: 1,
+          appliedOps: 2,
+          pulledBlobs: 0,
+          autoForkedSessions: 0,
+          policyConflictsStaged: 0,
+          syncedAtMs: now,
+        },
+      };
+    },
+    async listTrustedP2pPeers(): Promise<TrustedPeerRecord_Serialize[]> {
+      return [...previewP2pPeers];
+    },
+    async removeTrustedP2pPeer(nodeId): Promise<boolean> {
+      const before = previewP2pPeers.length;
+      previewP2pPeers = previewP2pPeers.filter((p) => p.nodeId !== nodeId);
+      if (previewSyncStatus.transportKind === "iroh-peer") {
+        previewSyncStatus = {
+          ...previewSyncStatus,
+          configured: previewP2pPeers.length > 0,
+          transportKind: previewP2pPeers.length > 0 ? "iroh-peer" : "none",
+          transportLabel:
+            previewP2pPeers.length > 0 ? `Direct P2P (${previewP2pPeers.length} computer)` : null,
+        };
+        for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      }
+      return previewP2pPeers.length !== before;
     },
     subscribeSyncStatusEvents(listener) {
       syncStatusListeners.add(listener);

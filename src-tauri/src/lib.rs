@@ -314,6 +314,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::cancel_sync_google_drive_auth,
             commands::disable_sync,
             commands::run_sync_now,
+            commands::start_computer_pairing,
+            commands::cancel_computer_pairing,
+            commands::pair_with_computer,
+            commands::list_trusted_p2p_peers,
+            commands::remove_trusted_p2p_peer,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -348,6 +353,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<crate::sync::ConfigureSyncWebDavInput>()
         .typ::<crate::sync::ConfigureSyncGoogleDriveInput>()
         .typ::<crate::sync::ConfigureSyncResult>()
+        .typ::<seri_sync::ComputerPairingInvite>()
+        .typ::<seri_sync::TrustedPeerRecord>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -401,6 +408,7 @@ pub fn run() {
                         let terminals = state.terminals.clone();
                         let voice = state.voice.clone();
                         let remote = state.remote.clone();
+                        let state_for_sync_shutdown = state.inner().clone();
                         let connectors_sup = state.connectors_supervisor();
                         let screencast_tasks = state.browser_screencast_tasks.clone();
                         let trajectories = state.trajectories.clone();
@@ -415,6 +423,7 @@ pub fn run() {
                                 sup.shutdown_all().await;
                             }
                             remote.stop_server().await;
+                            crate::sync::shutdown_p2p_node(&state_for_sync_shutdown).await;
                             voice.shutdown().await;
                             trajectories.shutdown().await;
                             acp.shutdown().await;
@@ -498,6 +507,7 @@ pub fn run() {
             let recovery_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 trajectories_bg.ensure_background_writer();
+                crate::sync::start_p2p_if_configured(&sync_state).await;
                 crate::sync::spawn_sync_loop(sync_state, sync_cancel);
                 if let Err(err) = recovery_state.remote.ensure_started_if_enabled().await {
                     eprintln!("[seri-remote] startup listener error: {err}");

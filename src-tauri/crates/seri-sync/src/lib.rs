@@ -5,6 +5,7 @@ pub mod engine;
 pub mod error;
 pub mod hlc;
 pub mod memory_merge;
+pub mod p2p;
 pub mod protocol;
 pub mod transport;
 pub mod transports;
@@ -14,6 +15,10 @@ pub use engine::SyncEngine;
 pub use error::SyncError;
 pub use hlc::Hlc;
 pub use memory_merge::merge_memory_documents;
+pub use p2p::{
+    ComputerPairingInvite, ComputerPairingPayload, IrohPeerTransport, IrohSyncNode,
+    TrustedPeerRecord, IROH_NODE_KEY_SECRET_ID, SERI_SYNC_ALPN, SYNC_P2P_PEERS_SETTING_KEY,
+};
 pub use protocol::{
     InitSyncVaultResult, SyncOp, SyncRunReport, SyncSegmentEnvelope, SyncStatusView,
     SyncTransportKind, SYNC_PROTOCOL_VERSION,

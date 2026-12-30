@@ -156,4 +156,39 @@ describe("DevicesSettings", () => {
     expect(await screen.findByTestId("sync-active-card")).toBeInTheDocument();
     expect(screen.queryByTestId("sync-join-vault-card")).not.toBeInTheDocument();
   });
+
+  it("links another computer via direct P2P code and lets the user remove it", async () => {
+    const store = createAppStore(createPreviewClient());
+    render(
+      <AppStoreContext.Provider value={store}>
+        <DevicesSettings />
+      </AppStoreContext.Provider>,
+    );
+
+    expect(await screen.findByTestId("link-computer-p2p-btn")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("link-computer-p2p-btn"));
+
+    expect(await screen.findByTestId("p2p-pairing-panel")).toBeInTheDocument();
+    expect(await screen.findByTestId("p2p-pairing-qr-svg")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("p2p-tab-enter"));
+    fireEvent.change(screen.getByTestId("p2p-invite-code-input"), {
+      target: { value: "seri-peer://v1/preview-code" },
+    });
+    fireEvent.click(screen.getByTestId("p2p-connect-submit-btn"));
+
+    expect(await screen.findByTestId("sync-active-card")).toBeInTheDocument();
+    expect(await screen.findByTestId("linked-computers-list")).toBeInTheDocument();
+    expect(screen.getByText("MacBook Pro")).toBeInTheDocument();
+
+    const peerId = store.getState().trustedP2pPeers[0]?.nodeId;
+    expect(peerId).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId(`remove-peer-${peerId}`));
+    fireEvent.click(screen.getByTestId(`confirm-remove-peer-${peerId}`));
+
+    await waitFor(() => {
+      expect(screen.queryByText("MacBook Pro")).not.toBeInTheDocument();
+    });
+  });
 });

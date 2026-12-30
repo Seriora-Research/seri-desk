@@ -50,6 +50,10 @@ pub enum SyncTransportConfig {
         #[serde(default)]
         prefix: String,
     },
+    IrohPeer {
+        #[serde(default)]
+        peer_count: u32,
+    },
 }
 
 impl SyncTransportConfig {
@@ -60,6 +64,7 @@ impl SyncTransportConfig {
             Self::GoogleDrive { .. } => SyncTransportKind::GoogleDrive,
             Self::S3 { .. } => SyncTransportKind::S3,
             Self::WebDav { .. } => SyncTransportKind::WebDav,
+            Self::IrohPeer { .. } => SyncTransportKind::IrohPeer,
         }
     }
 
@@ -89,6 +94,15 @@ impl SyncTransportConfig {
                     .and_then(|u| u.host_str().map(ToOwned::to_owned))
                     .unwrap_or_else(|| base_url.clone());
                 Some(format!("WebDAV · {host}"))
+            }
+            Self::IrohPeer { peer_count } => {
+                if *peer_count == 1 {
+                    Some("Direct P2P (1 computer)".to_string())
+                } else if *peer_count > 1 {
+                    Some(format!("Direct P2P ({peer_count} computers)"))
+                } else {
+                    Some("Direct P2P".to_string())
+                }
             }
         }
     }

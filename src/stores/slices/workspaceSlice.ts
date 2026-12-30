@@ -1808,6 +1808,43 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       return client.getSyncRecoveryCode();
     },
 
+    async startComputerPairing() {
+      const invite = await client.startComputerPairing();
+      set({ computerPairingInvite: invite });
+      return invite;
+    },
+
+    async cancelComputerPairing() {
+      await client.cancelComputerPairing();
+      set({ computerPairingInvite: null });
+    },
+
+    async pairWithComputer(inviteCode) {
+      const result = await client.pairWithComputer(inviteCode);
+      const peers = await client.listTrustedP2pPeers().catch(() => get().trustedP2pPeers);
+      set({ syncStatus: result.status, trustedP2pPeers: peers, computerPairingInvite: null });
+      if (result.report.pulledSegments > 0) {
+        void get().refreshSyncedWorkspaceData();
+      }
+      return result;
+    },
+
+    async loadTrustedP2pPeers() {
+      const peers = await client.listTrustedP2pPeers();
+      set({ trustedP2pPeers: peers });
+      return peers;
+    },
+
+    async removeTrustedP2pPeer(nodeId) {
+      const removed = await client.removeTrustedP2pPeer(nodeId);
+      const [peers, status] = await Promise.all([
+        client.listTrustedP2pPeers().catch(() => get().trustedP2pPeers),
+        client.getSyncStatus().catch(() => get().syncStatus),
+      ]);
+      set({ trustedP2pPeers: peers, syncStatus: status });
+      return removed;
+    },
+
     async bindProjectLocalRoots(projectId, roots) {
       const updated = await client.bindProjectLocalRoots(projectId, roots);
       set((state) => ({
