@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use seri_core::{AcpProcessTreeGuard, StderrRingBuffer};
+use seri_core::{ProcessTreeGuard, StderrRingBuffer};
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
@@ -25,7 +25,7 @@ const MAX_LSP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 struct LspProcessHandle {
     child: Mutex<Option<Child>>,
-    tree_guard: Mutex<Option<AcpProcessTreeGuard>>,
+    tree_guard: Mutex<Option<ProcessTreeGuard>>,
 }
 
 impl LspProcessHandle {
@@ -145,7 +145,7 @@ impl LspClient {
                 program.display()
             ))
         })?;
-        let tree_guard = AcpProcessTreeGuard::attach(&child);
+        let tree_guard = ProcessTreeGuard::attach(&child);
         let stdin = child
             .stdin
             .take()

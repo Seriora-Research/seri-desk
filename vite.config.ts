@@ -26,6 +26,11 @@ export default defineConfig({
               priority: 15,
             },
             {
+              name: "xterm-vendor",
+              test: /[\\/]node_modules[\\/]@xterm[\\/]/,
+              priority: 15,
+            },
+            {
               name: "icons-vendor",
               test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
               priority: 10,

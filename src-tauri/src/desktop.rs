@@ -1140,6 +1140,7 @@ pub async fn relaunch_app_impl(app: &AppHandle, state: &AppState) -> Result<(), 
     state.acp.shutdown().await;
     state.lsp.shutdown_all().await;
     state.browser.shutdown_all().await;
+    state.terminals.shutdown_all().await;
 
     if let Some(staged) = staged {
         let install_outcome = tokio::task::spawn_blocking(move || {

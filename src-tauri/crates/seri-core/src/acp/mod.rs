@@ -5,7 +5,7 @@ pub mod process;
 pub mod types;
 
 pub use client::{AcpClient, AcpInboundEvent, AcpPermissionResponder, DEFAULT_ACP_REQUEST_TIMEOUT};
-pub use process::{AcpProcessTreeGuard, StderrRingBuffer};
+pub use process::StderrRingBuffer;
 pub use types::{
     AcpAgentInfo, AcpAuthMethod, AcpClientInfo, AcpConfigOption, AcpConfigOptionValue, AcpError,
     AcpInitializeResult, AcpModeInfo, AcpModelInfo, AcpPermissionOption, AcpPermissionOutcome,

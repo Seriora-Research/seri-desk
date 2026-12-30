@@ -13,6 +13,7 @@ pub mod loop_engine;
 pub mod modes;
 pub mod persistent;
 pub mod plan;
+pub mod process;
 pub mod prompt;
 pub mod queue;
 pub mod reflex;
@@ -26,9 +27,9 @@ pub use acp::{
     AcpAgentInfo, AcpAuthMethod, AcpClient, AcpClientInfo, AcpConfigOption, AcpConfigOptionValue,
     AcpError, AcpInboundEvent, AcpInitializeResult, AcpModeInfo, AcpModelInfo, AcpPermissionOption,
     AcpPermissionOutcome, AcpPermissionRequest, AcpPermissionResponder, AcpPlanEntry,
-    AcpProcessTreeGuard, AcpPromptBlock, AcpPromptResult, AcpSessionNewParams, AcpSessionNewResult,
-    AcpSessionUpdate, AcpSpawnSpec, StderrRingBuffer, ACP_PROTOCOL_VERSION,
-    DEFAULT_ACP_REQUEST_TIMEOUT, SERI_ACP_CLIENT_NAME,
+    AcpPromptBlock, AcpPromptResult, AcpSessionNewParams, AcpSessionNewResult, AcpSessionUpdate,
+    AcpSpawnSpec, StderrRingBuffer, ACP_PROTOCOL_VERSION, DEFAULT_ACP_REQUEST_TIMEOUT,
+    SERI_ACP_CLIENT_NAME,
 };
 pub use coalescer::{DeltaCoalescer, DeltaCoalescerHandle, DEFAULT_DELTA_COALESCE_WINDOW};
 pub use compaction::{
@@ -65,6 +66,7 @@ pub use history::{
 pub use interrupt::{
     BrowserHandoffAction, BrowserHandoffReason, InterruptGate, InterruptRequest, InterruptResponse,
     PermissionDecisionKind, PlanQuestionAnswer, PlanQuestionPrompt, PlanReviewAction,
+    TerminalHandoffAction, TerminalHandoffReason,
 };
 pub use loop_engine::{
     run_ephemeral_loop, run_turn, run_turn_with_guard, MaxDuration, ModelStreamer,
@@ -94,6 +96,11 @@ pub use plan::{
     PlanQuestionsOutcome, SubmitPlanArgs, ValidatedPlanAnswer, ASK_USER_OVERLAY,
     ASK_USER_TOOL_NAME, MAX_ASK_CHOICES, MAX_PLAN_QUESTIONS, MIN_ASK_CHOICES, MIN_PLAN_QUESTIONS,
     PLAN_MODE_OVERLAY, SUBMIT_PLAN_TOOL_NAME,
+};
+pub use process::{
+    apply_sanitized_env_to_std_command, apply_sanitized_env_to_tokio_command,
+    build_sanitized_child_env, is_blocked_child_env_key, ChildEnvMode, ProcessJobOptions,
+    ProcessTreeGuard, BLOCKED_CHILD_ENV_PREFIXES, DANGEROUS_CHILD_ENV_VARS,
 };
 pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,

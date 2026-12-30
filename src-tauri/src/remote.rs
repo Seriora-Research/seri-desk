@@ -705,19 +705,17 @@ async fn dispatch_remote_rpc(
         }
         "list_background_processes" => {
             let session_id: Option<String> = opt_field(&params, "sessionId")?;
-            let list = match session_id {
-                Some(sid) => state.bg_processes.list_for_session(&sid),
-                None => state.bg_processes.list(),
-            };
+            let mut list = crate::terminal::list_projected_bg_processes(&state.terminals);
+            if let Some(sid) = session_id {
+                list.retain(|p| p.session_id == sid);
+            }
             to_json(list)
         }
         "get_background_process_logs" => {
             let process_id: String = req_field(&params, "processId")?;
             let tail_lines: Option<u32> = opt_field(&params, "tailLines")?;
-            let logs = state
-                .bg_processes
-                .get_logs(&process_id, tail_lines.map(|n| n as usize))
-                .map_err(|err| err.to_string())?;
+            let logs =
+                crate::terminal::get_projected_bg_logs(&state.terminals, &process_id, tail_lines)?;
             to_json(logs)
         }
         "get_persistent_run_by_session" => {

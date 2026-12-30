@@ -59,6 +59,22 @@ pub enum BrowserHandoffAction {
     Cancel,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum TerminalHandoffReason {
+    SecretPrompt,
+    InteractiveAuth,
+    TuiInteraction,
+    ManualStep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum TerminalHandoffAction {
+    Continue,
+    Cancel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(
     tag = "kind",
@@ -100,6 +116,14 @@ pub enum InterruptRequest {
         instructions: String,
         current_url: Option<String>,
     },
+    TerminalHandoff {
+        interrupt_id: String,
+        terminal_id: String,
+        reason: TerminalHandoffReason,
+        title: String,
+        instructions: String,
+        detected_prompt: Option<String>,
+    },
 }
 
 impl InterruptRequest {
@@ -109,7 +133,8 @@ impl InterruptRequest {
             | Self::AskUser { interrupt_id, .. }
             | Self::PlanQuestions { interrupt_id, .. }
             | Self::PlanReview { interrupt_id, .. }
-            | Self::BrowserHandoff { interrupt_id, .. } => interrupt_id,
+            | Self::BrowserHandoff { interrupt_id, .. }
+            | Self::TerminalHandoff { interrupt_id, .. } => interrupt_id,
         }
     }
 
@@ -131,6 +156,9 @@ impl InterruptRequest {
             ) | (
                 Self::BrowserHandoff { .. },
                 InterruptResponse::BrowserHandoffDecision { .. }
+            ) | (
+                Self::TerminalHandoff { .. },
+                InterruptResponse::TerminalHandoffDecision { .. }
             )
         )
     }
@@ -163,6 +191,10 @@ pub enum InterruptResponse {
     },
     BrowserHandoffDecision {
         action: BrowserHandoffAction,
+        note: Option<String>,
+    },
+    TerminalHandoffDecision {
+        action: TerminalHandoffAction,
         note: Option<String>,
     },
 }

@@ -95,6 +95,7 @@ import type {
   SessionSummary,
   SessionSummary_Serialize,
   SessionTranscriptView_Serialize,
+  ShellProfile_Serialize,
   SkillSummaryView_Serialize,
   StorageGcReport,
   SubagentRoleRoutesView,
@@ -102,6 +103,11 @@ import type {
   SubscriptionStatus_Serialize,
   SwarmDefaultsConfig_Serialize,
   SwarmRunView_Serialize,
+  TerminalCreateInput_Deserialize,
+  TerminalMeta_Serialize,
+  TerminalStreamEvent_Deserialize,
+  TerminalToolConfig_Deserialize,
+  TerminalToolConfig_Serialize,
   TodoItem,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
@@ -285,6 +291,9 @@ export interface PreviewSeed {
   desktopPreferences?: DesktopPreferences_Serialize;
   recoveryTasks?: RecoveryTaskView_Serialize[];
   backgroundProcesses?: BackgroundProcessSummary_Serialize[];
+  terminals?: TerminalMeta_Serialize[];
+  terminalShells?: ShellProfile_Serialize[];
+  terminalConfig?: TerminalToolConfig_Serialize;
   wakeLockActive?: boolean;
   updateCheckResult?: UpdateCheckResult_Serialize;
   webSearchConfig?: WebSearchConfigView_Serialize;
@@ -900,6 +909,71 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   let backgroundProcesses: BackgroundProcessSummary_Serialize[] = seed.backgroundProcesses
     ? seed.backgroundProcesses.map((proc) => ({ ...proc }))
     : [];
+  const previewShells: ShellProfile_Serialize[] = seed.terminalShells
+    ? seed.terminalShells.map((s) => ({ ...s, defaultArgs: [...s.defaultArgs] }))
+    : [
+        {
+          id: "pwsh",
+          label: "PowerShell 7",
+          family: "power-shell",
+          executable: "pwsh.exe",
+          defaultArgs: [],
+          isOsDefault: true,
+          supportsOsc133: true,
+          supportsCleanMode: true,
+          agentEligible: true,
+        },
+        {
+          id: "git-bash",
+          label: "Git Bash",
+          family: "bash",
+          executable: "bash.exe",
+          defaultArgs: ["--login"],
+          isOsDefault: false,
+          supportsOsc133: true,
+          supportsCleanMode: true,
+          agentEligible: true,
+        },
+        {
+          id: "cmd",
+          label: "Command Prompt",
+          family: "cmd",
+          executable: "cmd.exe",
+          defaultArgs: [],
+          isOsDefault: false,
+          supportsOsc133: false,
+          supportsCleanMode: false,
+          agentEligible: false,
+        },
+      ];
+  let previewTerminalConfig: TerminalToolConfig_Serialize = seed.terminalConfig
+    ? {
+        ...seed.terminalConfig,
+        customShell: seed.terminalConfig.customShell
+          ? {
+              ...seed.terminalConfig.customShell,
+              args: [...seed.terminalConfig.customShell.args],
+            }
+          : null,
+      }
+    : {
+        enabled: true,
+        defaultShellId: null,
+        loadUserProfileForAgent: false,
+        allowWslForAgent: false,
+        osContainmentEnabled: true,
+        customShell: null,
+      };
+  const previewTerminals = new Map<string, TerminalMeta_Serialize>();
+  const previewTerminalBuffers = new Map<string, string>();
+  const previewTerminalStreams = new Map<
+    string,
+    { seq: number; onEvent: (ev: TerminalStreamEvent_Deserialize) => void }
+  >();
+  for (const term of seed.terminals ?? []) {
+    previewTerminals.set(term.id, { ...term, size: { ...term.size }, lease: { ...term.lease } });
+    previewTerminalBuffers.set(term.id, term.tailPreview || `${term.shellLabel}> `);
+  }
   const wakeLockActive = seed.wakeLockActive ?? false;
   let webSearchConfig: WebSearchConfigView_Serialize = seed.webSearchConfig
     ? { ...seed.webSearchConfig }
@@ -1860,7 +1934,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             ],
             numberedHints: [
               "Create an Application in Discord Developer Portal -> Bot and enable 'Message Content Intent'.",
-              "Reset & copy the Bot Token, and invite the bot to your server via OAuth2 -> URL Generator (bot scope).",
+              "Reset & copy the Bot Token, then invite the bot to a server (even a private server of your own) via OAuth2 -> URL Generator -> Guild Install -> bot scope (View Channels, Send Messages, Send Messages in Threads, Read Message History).",
               "Paste the Bot Token below (stored in OS Keychain), then use Pair Owner to bind your Discord user ID.",
             ],
             fields: [
@@ -8489,6 +8563,186 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       remoteStatusListeners.add(listener);
       return () => {
         remoteStatusListeners.delete(listener);
+      };
+    },
+    async terminalListShells(): Promise<ShellProfile_Serialize[]> {
+      return previewShells.map((s) => ({ ...s, defaultArgs: [...s.defaultArgs] }));
+    },
+    async terminalList(projectId = null): Promise<TerminalMeta_Serialize[]> {
+      return Array.from(previewTerminals.values())
+        .filter((t) => !projectId || t.projectId === projectId)
+        .map((t) => ({ ...t, size: { ...t.size }, lease: { ...t.lease } }));
+    },
+    async terminalCreate(input: TerminalCreateInput_Deserialize): Promise<TerminalMeta_Serialize> {
+      const id = nextId("term");
+      const profile =
+        previewShells.find(
+          (s) => s.id === (input.shellId ?? previewTerminalConfig.defaultShellId),
+        ) ?? previewShells[0];
+      const project = projects.get(input.projectId);
+      const cwd = input.workingDir ?? project?.roots[0] ?? "/workspace";
+      const now = nextTimestamp();
+      const meta: TerminalMeta_Serialize = {
+        id,
+        projectId: input.projectId,
+        sessionId: input.sessionId ?? null,
+        subagentRunId: null,
+        scope: input.scope ?? (input.sessionId ? "session" : "project"),
+        kind: "shell",
+        label: input.label?.trim() || profile?.label || "Shell",
+        title: profile?.label || "Shell",
+        shellId: profile?.id ?? "pwsh",
+        shellLabel: profile?.label ?? "PowerShell 7",
+        shellFamily: profile?.family ?? "power-shell",
+        initialCwd: cwd,
+        currentCwd: cwd,
+        command: null,
+        workerLabel: null,
+        worktreeBranch: null,
+        size: { cols: input.cols ?? 100, rows: input.rows ?? 32 },
+        lease: { kind: "user-owned", allowAgentObserve: false, leaseEpoch: 1 },
+        activity: { kind: "prompt-ready" },
+        altScreen: false,
+        exitCode: null,
+        startedAtMs: now,
+        finishedAtMs: null,
+        lastActivityAtMs: now,
+        outputBytes: 0,
+        unreadLines: 0,
+        tailPreview: `PS ${cwd}> `,
+      };
+      previewTerminals.set(id, meta);
+      previewTerminalBuffers.set(id, `PS ${cwd}> `);
+      return { ...meta, size: { ...meta.size }, lease: { ...meta.lease } };
+    },
+    async terminalAttach(terminalId, cols, rows, onEvent): Promise<TerminalMeta_Serialize> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) {
+        throw new Error(`Terminal '${terminalId}' not found.`);
+      }
+      existing.size = { cols, rows };
+      const buf = previewTerminalBuffers.get(terminalId) ?? "";
+      previewTerminalStreams.set(terminalId, { seq: 1, onEvent });
+      onEvent({
+        kind: "snapshot",
+        seq: 1,
+        ansi: buf,
+        cols,
+        rows,
+        dropped_bytes: 0,
+      });
+      return { ...existing, size: { ...existing.size }, lease: { ...existing.lease } };
+    },
+    async terminalDetach(terminalId): Promise<void> {
+      previewTerminalStreams.delete(terminalId);
+    },
+    async terminalWriteUser(terminalId, data): Promise<void> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) throw new Error(`Terminal '${terminalId}' not found.`);
+      const prev = previewTerminalBuffers.get(terminalId) ?? "";
+      const next = prev + data;
+      previewTerminalBuffers.set(terminalId, next);
+      existing.outputBytes += data.length;
+      existing.lastActivityAtMs = nextTimestamp();
+      const stream = previewTerminalStreams.get(terminalId);
+      if (stream) {
+        stream.seq += 1;
+        stream.onEvent({
+          kind: "deltaUtf8",
+          seq: stream.seq,
+          data,
+          byte_len: data.length,
+        });
+      }
+    },
+    async terminalResize(terminalId, cols, rows): Promise<void> {
+      const existing = previewTerminals.get(terminalId);
+      if (existing) {
+        existing.size = { cols, rows };
+      }
+    },
+    async terminalAck(): Promise<void> {},
+    async terminalTakeControl(terminalId): Promise<TerminalMeta_Serialize> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) throw new Error(`Terminal '${terminalId}' not found.`);
+      existing.lease = {
+        kind: "user-owned",
+        allowAgentObserve: false,
+        leaseEpoch: existing.lease.leaseEpoch + 1,
+      };
+      return { ...existing, size: { ...existing.size }, lease: { ...existing.lease } };
+    },
+    async terminalHandBack(terminalId, sessionId): Promise<TerminalMeta_Serialize> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) throw new Error(`Terminal '${terminalId}' not found.`);
+      existing.lease = {
+        kind: "shared-observe",
+        ownerSessionId: sessionId,
+        leaseEpoch: existing.lease.leaseEpoch + 1,
+      };
+      return { ...existing, size: { ...existing.size }, lease: { ...existing.lease } };
+    },
+    async terminalSetShare(terminalId, allowAgentObserve): Promise<TerminalMeta_Serialize> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) throw new Error(`Terminal '${terminalId}' not found.`);
+      existing.lease = {
+        kind: "user-owned",
+        allowAgentObserve,
+        leaseEpoch: existing.lease.leaseEpoch + 1,
+      };
+      return { ...existing, size: { ...existing.size }, lease: { ...existing.lease } };
+    },
+    async terminalSignal(terminalId, action): Promise<void> {
+      const existing = previewTerminals.get(terminalId);
+      if (!existing) return;
+      if (action === "terminate" || action === "kill") {
+        existing.activity = { kind: "stopped" };
+        existing.finishedAtMs = nextTimestamp();
+      }
+    },
+    async terminalClose(terminalId): Promise<void> {
+      const stream = previewTerminalStreams.get(terminalId);
+      stream?.onEvent({ kind: "closed", exit_code: 0 });
+      previewTerminalStreams.delete(terminalId);
+      previewTerminals.delete(terminalId);
+      previewTerminalBuffers.delete(terminalId);
+    },
+    async getTerminalConfig(): Promise<TerminalToolConfig_Serialize> {
+      return {
+        ...previewTerminalConfig,
+        customShell: previewTerminalConfig.customShell
+          ? {
+              ...previewTerminalConfig.customShell,
+              args: [...previewTerminalConfig.customShell.args],
+            }
+          : null,
+      };
+    },
+    async updateTerminalConfig(
+      config: TerminalToolConfig_Deserialize,
+    ): Promise<TerminalToolConfig_Serialize> {
+      previewTerminalConfig = {
+        enabled: config.enabled,
+        defaultShellId: config.defaultShellId ?? null,
+        loadUserProfileForAgent: config.loadUserProfileForAgent,
+        allowWslForAgent: config.allowWslForAgent,
+        osContainmentEnabled: config.osContainmentEnabled,
+        customShell: config.customShell
+          ? {
+              label: config.customShell.label ?? null,
+              executable: config.customShell.executable,
+              args: [...(config.customShell.args ?? [])],
+            }
+          : null,
+      };
+      return {
+        ...previewTerminalConfig,
+        customShell: previewTerminalConfig.customShell
+          ? {
+              ...previewTerminalConfig.customShell,
+              args: [...previewTerminalConfig.customShell.args],
+            }
+          : null,
       };
     },
   };

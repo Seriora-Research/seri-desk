@@ -113,7 +113,7 @@ impl DiscordConnector {
                     }],
                     numbered_hints: vec![
                         "Create an Application in Discord Developer Portal -> Bot and enable 'Message Content Intent'.".to_string(),
-                        "Reset & copy the Bot Token, and invite the bot to your server via OAuth2 -> URL Generator (bot scope).".to_string(),
+                        "Reset & copy the Bot Token, then invite the bot to a server (even a private server of your own) via OAuth2 -> URL Generator -> Guild Install -> bot scope (View Channels, Send Messages, Send Messages in Threads, Read Message History).".to_string(),
                         "Paste the Bot Token below (stored in OS Keychain), then use Pair Owner to bind your Discord user ID.".to_string(),
                     ],
                     fields: vec![ConfigFieldSpec {
