@@ -377,10 +377,10 @@ export function AttachIntegrationModal() {
         type="button"
         data-testid={`attach-connector-option-${desc.id}`}
         onClick={() => handleSelectConnector(desc)}
-        className={`ds-focus-ring flex min-w-0 items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition-colors ${
+        className={`ds-focus-ring flex min-w-0 items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors ${
           isSelected
-            ? "bg-[var(--ds-accent-soft)]"
-            : "bg-[var(--ds-bg-recessed)] hover:bg-[var(--ds-bg-hover)]"
+            ? "bg-[var(--ds-bg-selected)]"
+            : "bg-[var(--ds-bg-surface)] hover:bg-[var(--ds-bg-hover)]"
         }`}
       >
         <span
@@ -425,10 +425,10 @@ export function AttachIntegrationModal() {
         type="button"
         data-testid={`attach-mcp-option-${server.name}`}
         onClick={() => handleSelectCustomMcp(server)}
-        className={`ds-focus-ring flex min-w-0 items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition-colors ${
+        className={`ds-focus-ring flex min-w-0 items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors ${
           isSelected
-            ? "bg-[var(--ds-accent-soft)]"
-            : "bg-[var(--ds-bg-recessed)] hover:bg-[var(--ds-bg-hover)]"
+            ? "bg-[var(--ds-bg-selected)]"
+            : "bg-[var(--ds-bg-surface)] hover:bg-[var(--ds-bg-hover)]"
         }`}
       >
         <span
@@ -649,7 +649,7 @@ export function AttachIntegrationModal() {
                   ) : (
                     <div
                       data-testid="attach-custom-mcp-empty"
-                      className="flex items-center justify-between gap-3 rounded-[9px] bg-[var(--ds-bg-recessed)] px-3 py-2.5"
+                      className="flex items-center justify-between gap-3 rounded-[10px] bg-[var(--ds-bg-surface)] px-3 py-2.5"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         <span
@@ -691,7 +691,7 @@ export function AttachIntegrationModal() {
 
         {(pickedDesc || pickedMcpServer) && (
           <div className="shrink-0 px-5 pt-2 pb-4">
-            <div className="space-y-2.5 rounded-[10px] bg-[var(--ds-bg-recessed)] p-3">
+            <div className="space-y-2.5 rounded-[12px] bg-[var(--ds-bg-surface)] p-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
                 <span className="font-medium text-[var(--ds-text-secondary)]">
                   {isBridge
@@ -721,7 +721,7 @@ export function AttachIntegrationModal() {
                       ? pickedMcpServer.name
                       : (DEFAULT_SCOPE_SUGGESTIONS[pickedDesc?.id ?? ""] ?? pickedDisplayName)
                   }
-                  className="ds-input h-8 min-w-0 flex-1 bg-[var(--ds-bg-canvas)] px-2.5 text-[12.5px]"
+                  className="ds-input h-8 min-w-0 flex-1 px-2.5 text-[12.5px]"
                 />
                 <button
                   type="button"
@@ -747,7 +747,7 @@ export function AttachIntegrationModal() {
                     onChange={setChosenModelKey}
                     prefixLabel="Model"
                     placement="top"
-                    triggerClassName="h-8 bg-[var(--ds-bg-canvas)] py-1"
+                    triggerClassName="h-8 bg-[var(--ds-bg-recessed)] py-1"
                     allowAutoOption={{
                       label: parentSession ? "Inherit from parent" : "Active model",
                       subtitle: inheritedRouteSubtitle,
@@ -767,7 +767,7 @@ export function AttachIntegrationModal() {
                         data-testid="attach-bridge-target-select"
                         value={externalChatId || bridgeTargetOptions[0]?.id || ""}
                         onChange={(e) => setExternalChatId(e.target.value)}
-                        className="ds-input h-7 min-w-0 flex-1 bg-[var(--ds-bg-canvas)] px-2 text-[11.5px] text-[var(--ds-text-primary)]"
+                        className="ds-input h-7 min-w-0 flex-1 px-2 text-[11.5px] text-[var(--ds-text-primary)]"
                       >
                         {bridgeTargetOptions.map((opt) => (
                           <option key={opt.id} value={opt.id}>
@@ -820,7 +820,7 @@ export function AttachIntegrationModal() {
                         const raw = e.target.value;
                         setWatchIntervalMins(raw ? Number(raw) : null);
                       }}
-                      className="ds-input h-6 bg-[var(--ds-bg-canvas)] px-1.5 text-[11px] text-[var(--ds-text-primary)]"
+                      className="ds-input h-6 px-1.5 text-[11px] text-[var(--ds-text-primary)]"
                     >
                       <option value="">Off</option>
                       <option value="15">Every 15m</option>
@@ -833,7 +833,7 @@ export function AttachIntegrationModal() {
               )}
 
               {pickedDesc && !pickedAccount && (
-                <div className="flex items-center justify-between gap-2 rounded-[7px] bg-[var(--ds-bg-canvas)] px-2.5 py-1.5 text-[11px] text-[var(--ds-text-muted)]">
+                <div className="flex items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-2.5 py-1.5 text-[11px] text-[var(--ds-text-muted)]">
                   <span>
                     {pickedDesc.displayName} is not connected yet — connect credentials in
                     Integrations to activate live calls.
@@ -851,7 +851,7 @@ export function AttachIntegrationModal() {
               )}
 
               {pickedMcpServer && (customMcpNeedsApproval || customMcpDisabled) && (
-                <div className="flex items-center justify-between gap-2 rounded-[7px] bg-[var(--ds-bg-canvas)] px-2.5 py-1.5 text-[11px] text-[var(--ds-text-muted)]">
+                <div className="flex items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-2.5 py-1.5 text-[11px] text-[var(--ds-text-muted)]">
                   <span>
                     {customMcpDisabled
                       ? `${pickedMcpServer.name} is disabled in Integrations — enable it before running tools.`

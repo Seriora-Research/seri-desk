@@ -272,7 +272,8 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
         <span
           aria-hidden="true"
           data-testid={`integration-rail-active-${session.id}`}
-          className="pointer-events-none absolute top-1 bottom-1 -left-[11.5px] w-[2px] rounded-full bg-[var(--ds-accent)]"
+          style={{ backgroundColor: getConnectorBrandTheme(integrationMeta.connectorId).fg }}
+          className="pointer-events-none absolute top-1 bottom-1 -left-[11.5px] w-[2px] rounded-full"
         />
       )}
       {isRenaming ? (
@@ -319,8 +320,8 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
             } ${
               selected || isMenuOpen
                 ? integrationMeta
-                  ? "bg-[var(--ds-bg-hover)] font-semibold text-[var(--ds-text-primary)]"
-                  : "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
+                  ? "bg-[var(--ds-bg-selected)] font-semibold text-[var(--ds-text-primary)]"
+                  : "bg-[var(--ds-bg-selected)] font-medium text-[var(--ds-text-primary)]"
                 : session.markedUnread
                   ? "font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
                   : isBranchActive
@@ -1387,7 +1388,7 @@ const SidebarUpdatePill = memo(function SidebarUpdatePill() {
   return (
     <div
       data-testid="sidebar-update-pill"
-      className="ds-border mt-2 flex flex-col gap-1.5 rounded-[8px] bg-[var(--ds-bg-elevated)] px-2.5 py-2"
+      className="mt-2 flex flex-col gap-1.5 rounded-[10px] bg-[var(--ds-bg-elevated)] px-2.5 py-2"
     >
       {updateInstalledVersion != null ? (
         <div className="flex items-center justify-between gap-2">
@@ -2067,10 +2068,9 @@ export const Sidebar = memo(function Sidebar() {
       aria-label={sidebarOpen ? "Workspace sidebar" : "Workspace icon rail"}
       data-testid={sidebarOpen ? "workspace-sidebar" : "sidebar-icon-rail"}
       data-state={sidebarOpen ? "open" : "collapsed"}
-      className={`relative flex h-full shrink-0 flex-col overflow-hidden bg-[var(--ds-bg-canvas)] transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+      className={`relative flex h-full shrink-0 flex-col overflow-hidden bg-[var(--ds-bg-surface)] transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
         sidebarOpen ? "w-[248px]" : "w-[50px]"
       }`}
-      style={{ boxShadow: "inset -1px 0 0 0 var(--ds-border-color)" }}
     >
       {!sidebarOpen ? (
         <SidebarIconRail

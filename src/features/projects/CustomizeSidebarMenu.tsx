@@ -238,7 +238,7 @@ export const CustomizeSidebarMenu = memo(function CustomizeSidebarMenu({
           }`}
         >
           <span
-            className={`inline-block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform duration-150 ${
+            className={`inline-block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform duration-150 ${
               prefs.archivedOnly ? "translate-x-[16px]" : "translate-x-[2px]"
             }`}
           />

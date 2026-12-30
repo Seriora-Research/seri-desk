@@ -141,7 +141,7 @@ export function CustomMcpForm({ onCancel, onSaved, onOpenManagedConnector }: Cus
     <form
       data-testid="mcp-add-form"
       onSubmit={(e) => void handleSubmit(e)}
-      className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-elevated)] p-4"
+      className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
     >
       {error && (
         <div
