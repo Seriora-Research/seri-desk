@@ -212,6 +212,7 @@ export function ChatView() {
   const selectSession = useAppSelector((s) => s.selectSession);
   const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
   const openBrowserSplit = useAppSelector((s) => s.openBrowserSplit);
+  const openTerminalSplit = useAppSelector((s) => s.openTerminalSplit);
   const approveAndExecutePlan = useAppSelector((s) => s.approveAndExecutePlan);
   const requestPlanChanges = useAppSelector((s) => s.requestPlanChanges);
   const declinePlan = useAppSelector((s) => s.declinePlan);
@@ -785,6 +786,7 @@ export function ChatView() {
                     }
                     onOpenPermissions={() => openSettings("permissions")}
                     onFocusBrowser={openBrowserSplit}
+                    onFocusTerminal={(terminalId) => openTerminalSplit(terminalId)}
                   />
                 </Suspense>
               )}

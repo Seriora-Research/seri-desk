@@ -124,6 +124,7 @@ import {
   type SessionSummary,
   type SessionSummary_Serialize,
   type SessionTranscriptView_Serialize,
+  type ShellProfile_Serialize,
   type SkillSummaryView_Serialize,
   type StartConnectorOAuthInput_Deserialize,
   type StartPersistentRunInput_Deserialize,
@@ -134,6 +135,11 @@ import {
   type SwarmDefaultsConfig_Deserialize,
   type SwarmDefaultsConfig_Serialize,
   type SwarmRunView_Serialize,
+  type TerminalCreateInput_Deserialize,
+  type TerminalMeta_Serialize,
+  type TerminalStreamEvent_Deserialize,
+  type TerminalToolConfig_Deserialize,
+  type TerminalToolConfig_Serialize,
   type TrajectoryConfig,
   type TrajectoryStats_Serialize,
   type TreeBlueprint_Serialize,
@@ -592,6 +598,28 @@ export interface DesktopClient {
   subscribeConnectorAuthProgress(
     listener: (event: ConnectorAuthProgressEvent_Deserialize) => void,
   ): () => void;
+  terminalListShells(refresh?: boolean | null): Promise<ShellProfile_Serialize[]>;
+  terminalList(projectId?: string | null): Promise<TerminalMeta_Serialize[]>;
+  terminalCreate(input: TerminalCreateInput_Deserialize): Promise<TerminalMeta_Serialize>;
+  terminalAttach(
+    terminalId: string,
+    cols: number,
+    rows: number,
+    onEvent: (event: TerminalStreamEvent_Deserialize) => void,
+  ): Promise<TerminalMeta_Serialize>;
+  terminalDetach(terminalId: string): Promise<void>;
+  terminalWriteUser(terminalId: string, data: string, expectedEpoch?: number | null): Promise<void>;
+  terminalResize(terminalId: string, cols: number, rows: number): Promise<void>;
+  terminalAck(terminalId: string, seq: number, ackedBytes: number): Promise<void>;
+  terminalTakeControl(terminalId: string): Promise<TerminalMeta_Serialize>;
+  terminalHandBack(terminalId: string, sessionId: string): Promise<TerminalMeta_Serialize>;
+  terminalSetShare(terminalId: string, allowAgentObserve: boolean): Promise<TerminalMeta_Serialize>;
+  terminalSignal(terminalId: string, action: string): Promise<void>;
+  terminalClose(terminalId: string): Promise<void>;
+  getTerminalConfig(): Promise<TerminalToolConfig_Serialize>;
+  updateTerminalConfig(
+    config: TerminalToolConfig_Deserialize,
+  ): Promise<TerminalToolConfig_Serialize>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -984,6 +1012,40 @@ export function createTauriClient(): DesktopClient {
         "seri:connector-auth-progress",
         listener,
       ),
+    terminalListShells: (refresh = null) => commands.terminalListShells(refresh),
+    terminalList: (projectId = null) => commands.terminalList(projectId),
+    terminalCreate: (input) => commands.terminalCreate(input),
+    terminalAttach: (terminalId, cols, rows, onEvent) => {
+      const channel = new Channel<TerminalStreamEvent_Deserialize>();
+      channel.onmessage = (event) => {
+        onEvent(event);
+      };
+      return commands.terminalAttach(terminalId, cols, rows, channel);
+    },
+    terminalDetach: async (terminalId) => {
+      await commands.terminalDetach(terminalId);
+    },
+    terminalWriteUser: async (terminalId, data, expectedEpoch = null) => {
+      await commands.terminalWriteUser(terminalId, data, expectedEpoch);
+    },
+    terminalResize: async (terminalId, cols, rows) => {
+      await commands.terminalResize(terminalId, cols, rows);
+    },
+    terminalAck: async (terminalId, seq, ackedBytes) => {
+      await commands.terminalAck(terminalId, seq, ackedBytes);
+    },
+    terminalTakeControl: (terminalId) => commands.terminalTakeControl(terminalId),
+    terminalHandBack: (terminalId, sessionId) => commands.terminalHandBack(terminalId, sessionId),
+    terminalSetShare: (terminalId, allowAgentObserve) =>
+      commands.terminalSetShare(terminalId, allowAgentObserve),
+    terminalSignal: async (terminalId, action) => {
+      await commands.terminalSignal(terminalId, action);
+    },
+    terminalClose: async (terminalId) => {
+      await commands.terminalClose(terminalId);
+    },
+    getTerminalConfig: () => commands.getTerminalConfig(),
+    updateTerminalConfig: (config) => commands.updateTerminalConfig(config),
   };
 }
 

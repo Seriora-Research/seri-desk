@@ -18,6 +18,7 @@ import {
 import { lazy, memo, Suspense, useMemo, useState } from "react";
 import { ArtifactPreviewModal } from "../../components/ArtifactPreviewModal";
 import { ElapsedClock } from "../../lib/relativeTime";
+import { useAppSelector } from "../../stores/appStore";
 import type { ToolActivityItem } from "./chatModels";
 
 const DiffViewer = lazy(() =>
@@ -55,6 +56,14 @@ function toolIcon(name: string) {
     case "lsp_hover":
       return FileCode2;
     case "shell":
+    case "terminal_open":
+    case "terminal_exec":
+    case "terminal_send_input":
+    case "terminal_read":
+    case "terminal_wait":
+    case "terminal_signal":
+    case "terminal_list":
+    case "terminal_request_human":
       return Terminal;
     case "web_fetch":
     case "web_search":
@@ -213,6 +222,69 @@ function formatToolRowLabel(
         target: command ?? "command",
         tooltip: command,
       };
+    case "terminal_open": {
+      const label = args ? nonEmptyString(args.label) : null;
+      return {
+        verb: "Opened terminal",
+        target: label ?? command ?? "shell",
+        tooltip: command ?? label,
+      };
+    }
+    case "terminal_exec":
+      return {
+        verb: "Ran in terminal",
+        target: command ?? "command",
+        tooltip: command,
+      };
+    case "terminal_send_input": {
+      const key = args ? nonEmptyString(args.key) : null;
+      const tid = args ? nonEmptyString(args.terminal_id) : null;
+      return {
+        verb: "Sent input",
+        target: key ? `${key}${tid ? ` (${tid})` : ""}` : (tid ?? "terminal"),
+        tooltip: tid,
+      };
+    }
+    case "terminal_read": {
+      const tid = args ? nonEmptyString(args.terminal_id) : null;
+      return {
+        verb: "Read terminal",
+        target: tid ?? "output",
+        tooltip: tid,
+      };
+    }
+    case "terminal_wait": {
+      const tid = args ? nonEmptyString(args.terminal_id) : null;
+      const pat = args ? nonEmptyString(args.until_pattern) : null;
+      return {
+        verb: "Waited for terminal",
+        target: pat ?? tid ?? "ready",
+        tooltip: pat ?? tid,
+      };
+    }
+    case "terminal_signal": {
+      const action = args ? nonEmptyString(args.action) : null;
+      const tid = args ? nonEmptyString(args.terminal_id) : null;
+      return {
+        verb: "Signaled terminal",
+        target: action ? `${action}${tid ? ` (${tid})` : ""}` : (tid ?? "signal"),
+        tooltip: tid,
+      };
+    }
+    case "terminal_list":
+      return {
+        verb: "Listed terminals",
+        target: "",
+        tooltip: null,
+      };
+    case "terminal_request_human": {
+      const title = args ? nonEmptyString(args.title) : null;
+      return {
+        verb: "Handed off terminal",
+        target: title ?? "manual step",
+        tooltip: title,
+      };
+    }
     case "web_search":
       return {
         verb: "Searched web",
@@ -553,6 +625,17 @@ export const ToolActivityCard = memo(function ToolActivityCard({
   );
   const [showRawInput, setShowRawInput] = useState(false);
   const [screenshotZoomed, setScreenshotZoomed] = useState(false);
+  const openTerminalSplit = useAppSelector((s) => s.openTerminalSplit);
+  const isTerminalTool = item.name.startsWith("terminal_");
+  const referencedTerminalId = useMemo(() => {
+    if (!isTerminalTool) return null;
+    const args = parseArgsObject(item.argumentsJson);
+    const fromArgs = args ? nonEmptyString(args.terminal_id) : null;
+    if (fromArgs) return fromArgs;
+    const rawOut = item.outputContent ?? item.outputPreview ?? "";
+    const match = /\b(term-\d+)\b/.exec(rawOut);
+    return match?.[1] ?? null;
+  }, [isTerminalTool, item.argumentsJson, item.outputContent, item.outputPreview]);
 
   const Icon = toolIcon(item.name);
   const rowLabel = useMemo(
@@ -579,60 +662,72 @@ export const ToolActivityCard = memo(function ToolActivityCard({
 
   return (
     <div data-testid="tool-activity-card" data-tool-name={item.name} className="w-full">
-      <button
-        type="button"
-        data-testid="tool-activity-toggle"
-        aria-expanded={expanded}
-        title={rowLabel.tooltip ?? undefined}
-        onClick={() => hasDetails && setExpanded((prev) => !prev)}
-        className={`ds-focus-ring group/tool flex w-full items-center gap-2 rounded-[6px] py-1 text-left text-[12.5px] transition-colors hover:text-[var(--ds-text-primary)] ${hasDetails ? "" : "cursor-default"}`}
-      >
-        <span className="shrink-0 text-[var(--ds-text-muted)]">{rowLabel.verb}</span>
-        <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-        {rowLabel.target && (
-          <span className="min-w-0 truncate text-[var(--ds-text-secondary)] group-hover/tool:text-[var(--ds-text-primary)]">
-            {rowLabel.target}
-          </span>
-        )}
-        {item.diff && item.status === "ok" && (
-          <span className="shrink-0 font-mono text-[11px]">
-            <span className="text-[var(--ds-diff-add-text)]">+{item.diff.added}</span>{" "}
-            <span className="text-[var(--ds-diff-del-text)]">-{item.diff.removed}</span>
-          </span>
-        )}
-        {item.status === "running" && (
-          <Loader2
-            className="h-3 w-3 shrink-0 animate-spin text-[var(--ds-text-muted)]"
-            strokeWidth={1.6}
-            aria-label="Running"
-          />
-        )}
-        {item.status === "denied" && (
-          <span
-            data-testid="tool-denied-badge"
-            className="shrink-0 text-[11px] font-medium text-[var(--ds-danger-text)]"
+      <div className="flex w-full items-center gap-1">
+        <button
+          type="button"
+          data-testid="tool-activity-toggle"
+          aria-expanded={expanded}
+          title={rowLabel.tooltip ?? undefined}
+          onClick={() => hasDetails && setExpanded((prev) => !prev)}
+          className={`ds-focus-ring group/tool flex min-w-0 flex-1 items-center gap-2 rounded-[6px] py-1 text-left text-[12.5px] transition-colors hover:text-[var(--ds-text-primary)] ${hasDetails ? "" : "cursor-default"}`}
+        >
+          <span className="shrink-0 text-[var(--ds-text-muted)]">{rowLabel.verb}</span>
+          <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
+          {rowLabel.target && (
+            <span className="min-w-0 truncate text-[var(--ds-text-secondary)] group-hover/tool:text-[var(--ds-text-primary)]">
+              {rowLabel.target}
+            </span>
+          )}
+          {item.diff && item.status === "ok" && (
+            <span className="shrink-0 font-mono text-[11px]">
+              <span className="text-[var(--ds-diff-add-text)]">+{item.diff.added}</span>{" "}
+              <span className="text-[var(--ds-diff-del-text)]">-{item.diff.removed}</span>
+            </span>
+          )}
+          {item.status === "running" && (
+            <Loader2
+              className="h-3 w-3 shrink-0 animate-spin text-[var(--ds-text-muted)]"
+              strokeWidth={1.6}
+              aria-label="Running"
+            />
+          )}
+          {item.status === "denied" && (
+            <span
+              data-testid="tool-denied-badge"
+              className="shrink-0 text-[11px] font-medium text-[var(--ds-danger-text)]"
+            >
+              Denied
+            </span>
+          )}
+          {item.status === "error" && (
+            <span className="shrink-0 text-[11px] font-medium text-[var(--ds-danger-text)]">
+              Error
+            </span>
+          )}
+          {hasDetails &&
+            (expanded ? (
+              <ChevronDown
+                className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)] transition-colors group-hover/tool:text-[var(--ds-text-secondary)]"
+                strokeWidth={1.75}
+              />
+            ) : (
+              <ChevronRight
+                className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)] opacity-70 transition-[color,opacity] group-hover/tool:text-[var(--ds-text-secondary)] group-hover/tool:opacity-100"
+                strokeWidth={1.75}
+              />
+            ))}
+        </button>
+        {isTerminalTool && referencedTerminalId && (
+          <button
+            type="button"
+            data-testid="tool-open-terminal-btn"
+            onClick={() => openTerminalSplit(referencedTerminalId)}
+            className="ds-focus-ring shrink-0 rounded-[5px] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
-            Denied
-          </span>
+            Open in Terminal
+          </button>
         )}
-        {item.status === "error" && (
-          <span className="shrink-0 text-[11px] font-medium text-[var(--ds-danger-text)]">
-            Error
-          </span>
-        )}
-        {hasDetails &&
-          (expanded ? (
-            <ChevronDown
-              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)] transition-colors group-hover/tool:text-[var(--ds-text-secondary)]"
-              strokeWidth={1.75}
-            />
-          ) : (
-            <ChevronRight
-              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)] opacity-70 transition-[color,opacity] group-hover/tool:text-[var(--ds-text-secondary)] group-hover/tool:opacity-100"
-              strokeWidth={1.75}
-            />
-          ))}
-      </button>
+      </div>
 
       {expanded && hasDetails && (
         <div className="mt-1 mb-2 ml-2 flex flex-col gap-1.5 border-l border-[var(--ds-border-color)] pl-3">
