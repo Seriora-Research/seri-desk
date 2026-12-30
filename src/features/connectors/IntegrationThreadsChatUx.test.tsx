@@ -1,0 +1,215 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { App } from "../../App";
+import { createPreviewClient } from "../../lib/previewClient";
+import { createAppStore } from "../../stores/appStore";
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail, scoped @mentions)", () => {
+  it("shows minimal attach entry points when empty, then transitions to breadcrumb, ConnectedThreadsPopover, and Composer rail with persisted scope toggle", async () => {
+    const client = createPreviewClient();
+    const project = await client.createProject({
+      name: "Seri Desk",
+      roots: ["/workspace/seri-desk"],
+    });
+    const parent = await client.createSession({
+      projectId: project.id,
+      title: "Launch v2",
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    // Select parent conversation explicitly.
+    const parentRow = await screen.findByTestId(`session-item-${parent.id}`);
+    fireEvent.click(parentRow);
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(parent.id);
+    });
+
+    // With 0 children: quiet attach points exist, NO composer top rail.
+    expect(screen.queryByTestId("composer-integration-rail")).not.toBeInTheDocument();
+    expect(screen.getByTestId("connected-threads-attach-pill")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-quiet-attach-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("empty-attach-integration-btn")).toBeInTheDocument();
+
+    // Clicking empty-state attach button opens AttachIntegrationModal.
+    fireEvent.click(screen.getByTestId("empty-attach-integration-btn"));
+    const modal = await screen.findByTestId("attach-integration-modal");
+    fireEvent.click(within(modal).getByTestId("attach-connector-option-linear"));
+    fireEvent.change(within(modal).getByTestId("attach-integration-scope-input"), {
+      target: { value: "Sprint 14" },
+    });
+    fireEvent.click(within(modal).getByTestId("attach-integration-confirm-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("attach-integration-modal")).not.toBeInTheDocument();
+    });
+
+    const linearChild = Object.values(store.getState().sessionsById).find(
+      (s) => s.parentSessionId === parent.id && s.integrationThread?.connectorId === "linear",
+    );
+    expect(linearChild).toBeDefined();
+    const linearId = linearChild?.id as string;
+
+    // Child MCP thread: breadcrumb has parent button + MCP badge + Composer rail scope toggle.
+    expect(await screen.findByTestId("breadcrumb-parent-session")).toHaveTextContent("Launch v2");
+    expect(screen.getByTestId("header-integration-badge")).toHaveTextContent("MCP");
+
+    const scopeToggle = screen.getByTestId("composer-scope-toggle");
+    expect(scopeToggle).toHaveTextContent("Scoped · Linear");
+    fireEvent.click(scopeToggle);
+    await waitFor(() => {
+      expect(store.getState().sessionsById[linearId]?.integrationThread?.scopedToolsOnly).toBe(
+        false,
+      );
+    });
+    expect(screen.getByTestId("composer-scope-toggle")).toHaveTextContent("All project tools");
+
+    // Toggle back to Scoped.
+    fireEvent.click(screen.getByTestId("composer-scope-toggle"));
+    await waitFor(() => {
+      expect(store.getState().sessionsById[linearId]?.integrationThread?.scopedToolsOnly).toBe(
+        true,
+      );
+    });
+    expect(screen.getByTestId("composer-scope-toggle")).toHaveTextContent("Scoped · Linear");
+
+    // Attach a Telegram bridge sub-thread to the same parent via ConnectedThreadsPopover.
+    fireEvent.click(screen.getByTestId("connected-threads-pill"));
+    const popover = await screen.findByTestId("connected-threads-popover");
+    expect(within(popover).getByTestId(`connected-thread-row-${linearId}`)).toBeInTheDocument();
+    fireEvent.click(within(popover).getByTestId("connected-threads-popover-attach"));
+
+    const modal2 = await screen.findByTestId("attach-integration-modal");
+    fireEvent.click(within(modal2).getByTestId("attach-connector-option-telegram"));
+    fireEvent.change(within(modal2).getByTestId("attach-integration-scope-input"), {
+      target: { value: "Mark" },
+    });
+    fireEvent.click(within(modal2).getByTestId("attach-integration-confirm-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("attach-integration-modal")).not.toBeInTheDocument();
+    });
+
+    const telegramChild = Object.values(store.getState().sessionsById).find(
+      (s) => s.parentSessionId === parent.id && s.integrationThread?.connectorId === "telegram",
+    );
+    expect(telegramChild).toBeDefined();
+    const telegramId = telegramChild?.id as string;
+
+    // Bridge child shows Live badge and Synced live rail without MCP scope toggle.
+    expect(screen.getByTestId("header-integration-badge")).toHaveTextContent("Live");
+    expect(screen.getByTestId("composer-integration-rail")).toHaveTextContent(
+      "Synced live with Telegram",
+    );
+    expect(screen.queryByTestId("composer-scope-toggle")).not.toBeInTheDocument();
+    expect(screen.getByTestId("connected-threads-pill")).toHaveTextContent("2 synced");
+
+    // Jump back to parent via composer rail back button.
+    fireEvent.click(screen.getByTestId("composer-back-to-parent-btn"));
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(parent.id);
+    });
+
+    // Parent now shows slim top rail with both child chips, and hides redundant empty-state / quiet attach buttons.
+    const parentRail = await screen.findByTestId("composer-integration-rail");
+    expect(within(parentRail).getByTestId(`composer-child-chip-${linearId}`)).toBeInTheDocument();
+    expect(within(parentRail).getByTestId(`composer-child-chip-${telegramId}`)).toBeInTheDocument();
+    expect(within(parentRail).getByTestId("composer-rail-attach-btn")).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-quiet-attach-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("empty-attach-integration-btn")).not.toBeInTheDocument();
+
+    // Clicking a child chip in the composer rail jumps directly to that child.
+    fireEvent.click(within(parentRail).getByTestId(`composer-child-chip-${linearId}`));
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(linearId);
+    });
+  });
+
+  it("scopes @mention candidates so parents see sibling chats + own sub-threads, and children see only their parent", async () => {
+    const client = createPreviewClient();
+    const project = await client.createProject({
+      name: "Seri Desk",
+      roots: ["/workspace/seri-desk"],
+    });
+    const parentA = await client.createSession({
+      projectId: project.id,
+      title: "Launch v2",
+    });
+    const parentB = await client.createSession({
+      projectId: project.id,
+      title: "Design System",
+    });
+    const childA = await client.attachIntegrationThread({
+      parentSessionId: parentA.id,
+      connectorId: "linear",
+      scopeLabel: "Sprint 14",
+    });
+    const childB = await client.attachIntegrationThread({
+      parentSessionId: parentB.id,
+      connectorId: "figma",
+      scopeLabel: "Tokens",
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    await screen.findByTestId(`session-item-${parentA.id}`);
+    await act(async () => {
+      await store.getState().selectSession(parentA.id, project.id);
+    });
+
+    // On Parent A, typing "@" lists sibling Parent B + own child Sprint 14, but hides Parent B's private Figma child.
+    const input = screen.getByTestId("chat-input");
+    fireEvent.change(input, { target: { value: "@" } });
+
+    const menu = await screen.findByTestId("agent-mention-menu");
+    expect(within(menu).getByTestId(`mention-option-${parentB.id}`)).toBeInTheDocument();
+    expect(within(menu).getByTestId(`mention-option-${childA.id}`)).toBeInTheDocument();
+    expect(within(menu).queryByTestId(`mention-option-${childB.id}`)).not.toBeInTheDocument();
+
+    // Switch to childA ("Sprint 14"): typing "@" ONLY lists its parent ("Launch v2").
+    await act(async () => {
+      await store.getState().selectSession(childA.id, project.id);
+    });
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "@" } });
+
+    const childMenu = await screen.findByTestId("agent-mention-menu");
+    expect(within(childMenu).getByTestId(`mention-option-${parentA.id}`)).toBeInTheDocument();
+    expect(within(childMenu).queryByTestId(`mention-option-${parentB.id}`)).not.toBeInTheDocument();
+    expect(within(childMenu).queryByTestId(`mention-option-${childB.id}`)).not.toBeInTheDocument();
+  });
+
+  it("materializes a parent conversation on confirm when attaching from a fresh empty workspace", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    // Fresh workspace has no active session, yet quiet attach triggers are available.
+    const emptyAttach = await screen.findByTestId("empty-attach-integration-btn");
+    fireEvent.click(emptyAttach);
+
+    const modal = await screen.findByTestId("attach-integration-modal");
+    fireEvent.click(within(modal).getByTestId("attach-connector-option-github"));
+    fireEvent.change(within(modal).getByTestId("attach-integration-scope-input"), {
+      target: { value: "PR Reviews" },
+    });
+    fireEvent.click(within(modal).getByTestId("attach-integration-confirm-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("attach-integration-modal")).not.toBeInTheDocument();
+    });
+
+    const sessions = Object.values(store.getState().sessionsById);
+    expect(sessions).toHaveLength(2);
+    const child = sessions.find((s) => s.integrationThread?.connectorId === "github");
+    const parent = sessions.find((s) => s.id === child?.parentSessionId);
+    expect(child?.title).toBe("PR Reviews");
+    expect(parent).toBeDefined();
+    expect(store.getState().activeSessionId).toBe(child?.id);
+  });
+});

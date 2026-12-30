@@ -1,4 +1,4 @@
-import { AlertCircle, Folder, Globe } from "lucide-react";
+import { AlertCircle, Folder, Globe, Plus } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   InterruptResponse_Deserialize,
@@ -12,6 +12,7 @@ import {
   useAppSelector,
   useLiveStreamSelector,
 } from "../../stores/appStore";
+import { NEW_CONVERSATION_PARENT_SENTINEL } from "../../stores/slices/connectorsSlice";
 import { ChatComposer } from "./ChatComposer";
 import { buildChatTurnRailEntries, ChatTurnRail } from "./ChatTurnRail";
 import type { SelectedModel } from "./chatModels";
@@ -215,6 +216,7 @@ export function ChatView() {
   const approveAndExecutePlan = useAppSelector((s) => s.approveAndExecutePlan);
   const requestPlanChanges = useAppSelector((s) => s.requestPlanChanges);
   const declinePlan = useAppSelector((s) => s.declinePlan);
+  const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
 
   const activeProject = useMemo(
     () => projects.find((project) => project.id === activeProjectId) ?? projects[0],
@@ -224,8 +226,18 @@ export function ChatView() {
     if (!activeSession) {
       return EMPTY_ARRAY;
     }
-    const children = sessions.filter((item) => item.parentSessionId === activeSession.id);
+    const children = sessions.filter(
+      (item) => item.parentSessionId === activeSession.id && !item.integrationThread,
+    );
     return children.length === 0 ? EMPTY_ARRAY : children;
+  }, [activeSession, sessions]);
+  const hasIntegrationChildren = useMemo(() => {
+    if (!activeSession || activeSession.integrationThread) {
+      return false;
+    }
+    return sessions.some(
+      (item) => item.parentSessionId === activeSession.id && Boolean(item.integrationThread),
+    );
   }, [activeSession, sessions]);
   const sessionPlans = activeSession
     ? (sessionPlansOverride ?? transcript?.plans ?? EMPTY_ARRAY)
@@ -710,6 +722,25 @@ export function ChatView() {
                   </button>
                 )}
               </div>
+
+              {(!activeSession ||
+                (!activeSession.integrationThread &&
+                  !hasIntegrationChildren &&
+                  !activeSession.title.startsWith("Swarm · "))) && (
+                <button
+                  type="button"
+                  data-testid="empty-attach-integration-btn"
+                  onClick={() =>
+                    openAttachIntegrationModal(
+                      activeSession?.id ?? NEW_CONVERSATION_PARENT_SENTINEL,
+                    )
+                  }
+                  className="ds-border ds-focus-ring mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-3 py-1 text-[11.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  <span>Attach integration</span>
+                </button>
+              )}
             </div>
           ) : (
             <div

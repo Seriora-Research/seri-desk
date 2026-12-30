@@ -1,6 +1,8 @@
 import { formatError } from "../../lib/ipc";
 import type { ConnectorsSlice, SliceCreator } from "./types";
 
+export const NEW_CONVERSATION_PARENT_SENTINEL = "__new__";
+
 export const createConnectorsSlice: SliceCreator<ConnectorsSlice> = ({
   client,
   set,
@@ -138,7 +140,18 @@ export const createConnectorsSlice: SliceCreator<ConnectorsSlice> = ({
   async attachIntegrationThread(input) {
     set({ error: null });
     try {
-      const created = await client.attachIntegrationThread(input);
+      let resolvedParentId = input.parentSessionId;
+      if (resolvedParentId === NEW_CONVERSATION_PARENT_SENTINEL) {
+        const parent = await get().createSession(null, get().activeProjectId);
+        if (!parent) {
+          return null;
+        }
+        resolvedParentId = parent.id;
+      }
+      const created = await client.attachIntegrationThread({
+        ...input,
+        parentSessionId: resolvedParentId,
+      });
       upsertSessionInList(created);
       set({ attachIntegrationModalParentId: null });
       await get().selectSession(created.id, created.projectId);

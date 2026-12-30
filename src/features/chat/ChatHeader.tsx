@@ -15,6 +15,7 @@ import {
   Minus,
   MoreVertical,
   PanelLeft,
+  Plus,
   RotateCcw,
   Search,
   Settings,
@@ -23,11 +24,14 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { type FormEvent, memo, useEffect, useRef, useState } from "react";
+import { type FormEvent, memo, useEffect, useMemo, useRef, useState } from "react";
 import { SeriLogo } from "../../components/SeriLogo";
 import { ConfirmDialog, Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
+import { NEW_CONVERSATION_PARENT_SENTINEL } from "../../stores/slices/connectorsSlice";
 import { BridgesHeaderPill } from "../connectors/BridgesHeaderPill";
+import { ConnectedThreadsPopover } from "../connectors/ConnectedThreadsPopover";
+import { ConnectorIcon } from "../connectors/ConnectorIcon";
 import { effectiveContextWindow, formatTokenCount } from "./chatModels";
 
 function hasTauriWindow(): boolean {
@@ -94,10 +98,27 @@ export const ChatHeader = memo(function ChatHeader() {
   const toggleBrowserSplit = useAppSelector((s) => s.toggleBrowserSplit);
   const compileSessionToReflex = useAppSelector((s) => s.compileSessionToReflex);
   const updateSessionAgentConfig = useAppSelector((s) => s.updateSessionAgentConfig);
+  const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
   const projectSessions = sessions ?? [];
   const activeSession = projectSessions.find((session) => session.id === activeSessionId) ?? null;
+  const activeIntegrationMeta = activeSession?.integrationThread ?? null;
+  const integrationParent = useMemo(() => {
+    if (!activeIntegrationMeta || !activeSession?.parentSessionId) {
+      return null;
+    }
+    return projectSessions.find((s) => s.id === activeSession.parentSessionId) ?? null;
+  }, [activeIntegrationMeta, activeSession?.parentSessionId, projectSessions]);
+  const rootIntegrationParent = integrationParent ?? activeSession;
+  const attachedIntegrationChildren = useMemo(() => {
+    if (!rootIntegrationParent) {
+      return [];
+    }
+    return projectSessions.filter(
+      (s) => s.integrationThread != null && s.parentSessionId === rootIntegrationParent.id,
+    );
+  }, [projectSessions, rootIntegrationParent]);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -565,6 +586,22 @@ export const ChatHeader = memo(function ChatHeader() {
 
         {activeSession && (
           <>
+            {integrationParent && (
+              <>
+                <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
+                <button
+                  type="button"
+                  data-testid="breadcrumb-parent-session"
+                  title={`Back to ${integrationParent.title}`}
+                  onClick={() =>
+                    void selectSession(integrationParent.id, integrationParent.projectId)
+                  }
+                  className="ds-focus-ring max-w-[180px] truncate rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  {integrationParent.title}
+                </button>
+              </>
+            )}
             <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
             {editingTitle ? (
               <input
@@ -593,12 +630,20 @@ export const ChatHeader = memo(function ChatHeader() {
                 onClick={startTitleEdit}
                 className="ds-focus-ring flex min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-[12px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
               >
-                {activeSession.parentSessionId && (
-                  <GitFork
-                    className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-                    strokeWidth={1.5}
-                    aria-label="Forked session"
+                {activeIntegrationMeta ? (
+                  <ConnectorIcon
+                    iconKey={activeIntegrationMeta.connectorId}
+                    variant="brand"
+                    className="h-3.5 w-3.5 shrink-0"
                   />
+                ) : (
+                  activeSession.parentSessionId && (
+                    <GitFork
+                      className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+                      strokeWidth={1.5}
+                      aria-label="Forked session"
+                    />
+                  )
                 )}
                 {activeSession.agentName && (
                   <span
@@ -610,6 +655,26 @@ export const ChatHeader = memo(function ChatHeader() {
                 )}
                 <span className="truncate">{activeSession.title}</span>
               </button>
+            )}
+            {activeIntegrationMeta && (
+              <span
+                data-testid="header-integration-badge"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
+              >
+                {activeIntegrationMeta.kind === "bridge" && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-green-mid)]"
+                  />
+                )}
+                <span>
+                  {activeIntegrationMeta.kind === "bridge"
+                    ? "Live"
+                    : activeIntegrationMeta.readOnly
+                      ? "MCP · RO"
+                      : "MCP"}
+                </span>
+              </span>
             )}
             {(activeSession.runtimeKind === "acp" ||
               selectedModel?.providerId === "antigravity-acp") && (
@@ -630,6 +695,28 @@ export const ChatHeader = memo(function ChatHeader() {
 
       {/* Right cluster: session controls + native window buttons */}
       <div className="flex shrink-0 items-center gap-0.5">
+        {rootIntegrationParent ? (
+          !rootIntegrationParent.title.startsWith("Swarm · ") && (
+            <ConnectedThreadsPopover
+              parentSession={rootIntegrationParent}
+              activeSessionId={activeSessionId}
+              attachedChildren={attachedIntegrationChildren}
+              onSelectSession={selectSession}
+              onAttachIntegration={openAttachIntegrationModal}
+            />
+          )
+        ) : (
+          <button
+            type="button"
+            data-testid="connected-threads-attach-pill"
+            title="Start a conversation with an integration sub-thread"
+            onClick={() => openAttachIntegrationModal(NEW_CONVERSATION_PARENT_SENTINEL)}
+            className="ds-focus-ring mr-1.5 inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+          >
+            <Plus className="h-3 w-3" strokeWidth={1.8} />
+            <span>Integrations</span>
+          </button>
+        )}
         <BridgesHeaderPill />
         {wakeLockActive &&
           (isStreaming ||

@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   ArrowUp,
   Bot,
   Eye,
@@ -6,6 +7,7 @@ import {
   ImagePlus,
   Infinity as InfinityIcon,
   ListChecks,
+  Lock,
   type LucideIcon,
   MessageSquare,
   Mic,
@@ -13,6 +15,7 @@ import {
   Plus,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
   Swords,
@@ -41,6 +44,8 @@ import {
   type ComposerDraftRequest,
   useAppSelector,
 } from "../../stores/appStore";
+import { NEW_CONVERSATION_PARENT_SENTINEL } from "../../stores/slices/connectorsSlice";
+import { ConnectorIcon } from "../connectors/ConnectorIcon";
 import { ComposerVoiceBar, ComposerVoiceErrorBar } from "./ComposerVoiceBar";
 import { MAX_IMAGE_BYTES, type SelectedModel } from "./chatModels";
 import { ModelSwitcher } from "./ModelSwitcher";
@@ -86,6 +91,7 @@ interface SelectedMentionTarget {
   id: string;
   label: string;
   agentName: string | null;
+  isBridge?: boolean;
 }
 
 interface PendingDraftImage {
@@ -199,15 +205,19 @@ const ComposerAttachmentsStrip = memo(function ComposerAttachmentsStrip({
 interface ComposerLeftToolbarProps {
   turnActive: boolean;
   planMode: boolean;
+  showQuietAttachIntegration: boolean;
   onAttachFiles: (files: FileList | File[]) => Promise<void>;
   onExitPlanMode: () => void;
+  onAttachIntegration: () => void;
 }
 
 const ComposerLeftToolbar = memo(function ComposerLeftToolbar({
   turnActive,
   planMode,
+  showQuietAttachIntegration,
   onAttachFiles,
   onExitPlanMode,
+  onAttachIntegration,
 }: ComposerLeftToolbarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -240,6 +250,20 @@ const ComposerLeftToolbar = memo(function ComposerLeftToolbar({
 
       <ModelSwitcher disabled={turnActive} />
 
+      {showQuietAttachIntegration && (
+        <button
+          type="button"
+          disabled={turnActive}
+          data-testid="composer-quiet-attach-btn"
+          title="Attach an integration sub-thread"
+          onClick={onAttachIntegration}
+          className="ds-focus-ring inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:pointer-events-none disabled:opacity-45"
+        >
+          <Plus className="h-3 w-3" strokeWidth={1.8} />
+          <span>Attach integration</span>
+        </button>
+      )}
+
       {planMode && (
         <button
           type="button"
@@ -254,6 +278,151 @@ const ComposerLeftToolbar = memo(function ComposerLeftToolbar({
           <span>Plan</span>
           <X className="h-2.5 w-2.5 opacity-75" strokeWidth={2} />
         </button>
+      )}
+    </div>
+  );
+});
+
+interface ComposerIntegrationRailProps {
+  activeSession: SessionSummary;
+  integrationParent: SessionSummary | null;
+  attachedChildren: readonly SessionSummary[];
+  connectorDisplayName: string;
+  onSelectSession: (sessionId: string, projectId: string) => Promise<void>;
+  onAttachIntegration: (parentSessionId: string) => void;
+  onToggleScopedTools: () => void;
+}
+
+const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
+  activeSession,
+  integrationParent,
+  attachedChildren,
+  connectorDisplayName,
+  onSelectSession,
+  onAttachIntegration,
+  onToggleScopedTools,
+}: ComposerIntegrationRailProps) {
+  const meta = activeSession.integrationThread ?? null;
+
+  if (!meta && attachedChildren.length === 0) {
+    return null;
+  }
+
+  return (
+    <div
+      data-testid="composer-integration-rail"
+      className="flex min-h-[31px] items-center justify-between gap-2 rounded-t-[12px] border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-2.5 py-1 text-[11px]"
+    >
+      {meta ? (
+        <>
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+            {meta.kind === "bridge" ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+                />
+                <ConnectorIcon
+                  iconKey={meta.connectorId}
+                  variant="brand"
+                  className="h-3 w-3 shrink-0"
+                />
+                <span className="truncate font-medium text-[var(--ds-text-secondary)]">
+                  Synced live with {connectorDisplayName}
+                </span>
+              </>
+            ) : (
+              <>
+                <ConnectorIcon
+                  iconKey={meta.connectorId}
+                  variant="brand"
+                  className="h-3 w-3 shrink-0"
+                />
+                <button
+                  type="button"
+                  data-testid="composer-scope-toggle"
+                  title="Toggle between connector-only tools and all project tools"
+                  onClick={onToggleScopedTools}
+                  className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+                >
+                  <ShieldCheck className="h-3 w-3 text-[var(--ds-accent)]" strokeWidth={1.75} />
+                  <span>
+                    {meta.scopedToolsOnly
+                      ? `Scoped · ${connectorDisplayName}`
+                      : "All project tools"}
+                  </span>
+                </button>
+                {meta.readOnly && (
+                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9.5px] text-[var(--ds-text-muted)]">
+                    <Lock className="h-2.5 w-2.5" strokeWidth={1.8} />
+                    RO
+                  </span>
+                )}
+              </>
+            )}
+            {integrationParent && (
+              <span className="hidden truncate text-[var(--ds-text-muted)] sm:inline">
+                · Visible in {integrationParent.title}
+              </span>
+            )}
+          </div>
+          {integrationParent && (
+            <button
+              type="button"
+              data-testid="composer-back-to-parent-btn"
+              onClick={() =>
+                void onSelectSession(integrationParent.id, integrationParent.projectId)
+              }
+              className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <ArrowLeft className="h-3 w-3" strokeWidth={1.75} />
+              <span className="max-w-[140px] truncate">{integrationParent.title}</span>
+            </button>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            <span
+              aria-hidden="true"
+              className="mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+            />
+            {attachedChildren.map((child) => {
+              const childMeta = child.integrationThread;
+              if (!childMeta) return null;
+              return (
+                <button
+                  key={child.id}
+                  type="button"
+                  data-testid={`composer-child-chip-${child.id}`}
+                  onClick={() => void onSelectSession(child.id, child.projectId)}
+                  className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <ConnectorIcon
+                    iconKey={childMeta.connectorId}
+                    variant="brand"
+                    className="h-3 w-3 shrink-0"
+                  />
+                  <span className="max-w-[120px] truncate">{child.title}</span>
+                  {childMeta.unreadCount > 0 && (
+                    <span className="inline-flex min-w-[14px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1 font-mono text-[9px] leading-3.5 font-semibold text-[var(--ds-accent)]">
+                      {childMeta.unreadCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            data-testid="composer-rail-attach-btn"
+            onClick={() => onAttachIntegration(activeSession.id)}
+            className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+          >
+            <Plus className="h-3 w-3" strokeWidth={1.8} />
+            <span>Attach</span>
+          </button>
+        </>
       )}
     </div>
   );
@@ -654,6 +823,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         id: peer.id,
         label: peer.title,
         agentName: null,
+        isBridge: peer.integrationThread?.kind === "bridge",
       });
       setDraft("");
       setMenuDismissed(false);
@@ -711,7 +881,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         body: trimmed,
         kind: "task",
         contextRefs: [],
-        wake: true,
+        wake: !selectedMentionTarget.isBridge,
         recordInSenderTranscript: true,
         ...buildFallbackMailRoute(selectedModel, selectedEffort),
       });
@@ -981,6 +1151,20 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
                     </span>
                     <span className="truncate text-[11.5px] text-[var(--ds-text-muted)]">
                       {peer.title}
+                    </span>
+                  </>
+                ) : peer.integrationThread ? (
+                  <>
+                    <span className="flex min-w-0 items-center gap-1.5 truncate font-medium text-[var(--ds-text-primary)]">
+                      <ConnectorIcon
+                        iconKey={peer.integrationThread.connectorId}
+                        variant="brand"
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                      <span className="truncate">{peer.title}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+                      {peer.integrationThread.kind === "bridge" ? "bridge" : "mcp"}
                     </span>
                   </>
                 ) : (
@@ -1284,6 +1468,39 @@ export const ChatComposer = memo(function ChatComposer() {
   const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
   const attachImage = useAppSelector((s) => s.attachImage);
+  const selectSession = useAppSelector((s) => s.selectSession);
+  const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
+  const updateIntegrationThread = useAppSelector((s) => s.updateIntegrationThread);
+  const connectorDescriptors = useAppSelector((s) => s.connectorDescriptors);
+
+  const activeSession = useMemo(
+    () =>
+      activeSessionId ? (projectSessions.find((s) => s.id === activeSessionId) ?? null) : null,
+    [activeSessionId, projectSessions],
+  );
+  const activeIntegrationMeta = activeSession?.integrationThread ?? null;
+  const integrationParent = useMemo(() => {
+    if (!activeIntegrationMeta || !activeSession?.parentSessionId) {
+      return null;
+    }
+    return projectSessions.find((s) => s.id === activeSession.parentSessionId) ?? null;
+  }, [activeIntegrationMeta, activeSession?.parentSessionId, projectSessions]);
+  const attachedChildren = useMemo(() => {
+    if (!activeSession || activeIntegrationMeta) {
+      return EMPTY_SESSIONS;
+    }
+    const kids = projectSessions.filter(
+      (s) => s.integrationThread != null && s.parentSessionId === activeSession.id,
+    );
+    return kids.length === 0 ? EMPTY_SESSIONS : kids;
+  }, [activeIntegrationMeta, activeSession, projectSessions]);
+  const activeConnectorDisplayName = useMemo(() => {
+    if (!activeIntegrationMeta) return "";
+    return (
+      connectorDescriptors.find((d) => d.id === activeIntegrationMeta.connectorId)?.displayName ??
+      activeIntegrationMeta.connectorId
+    );
+  }, [activeIntegrationMeta, connectorDescriptors]);
 
   const [attachments, setAttachments] = useState<AttachedImageView[]>([]);
   const [pendingDraftImages, setPendingDraftImages] = useState<PendingDraftImage[]>([]);
@@ -1325,6 +1542,9 @@ export const ChatComposer = memo(function ChatComposer() {
     if (projectSessions.length === 0) {
       return EMPTY_SESSIONS;
     }
+    if (activeIntegrationMeta) {
+      return integrationParent ? [integrationParent] : EMPTY_SESSIONS;
+    }
     const swarmWorkerIds = new Set<string>();
     const swarmParentIds = new Set<string>();
     if (swarmExcludedKey.length > 0) {
@@ -1346,6 +1566,7 @@ export const ChatComposer = memo(function ChatComposer() {
       if (s.id === activeSessionId) return false;
       if (swarmWorkerIds.has(s.id)) return false;
       if (s.parentSessionId && swarmParentIds.has(s.parentSessionId)) return false;
+      if (s.integrationThread && s.parentSessionId !== activeSessionId) return false;
       return true;
     });
     if (filtered.length === 0) {
@@ -1355,9 +1576,18 @@ export const ChatComposer = memo(function ChatComposer() {
       const aNamed = Boolean(a.agentName);
       const bNamed = Boolean(b.agentName);
       if (aNamed !== bNamed) return aNamed ? -1 : 1;
+      const aChild = Boolean(a.integrationThread);
+      const bChild = Boolean(b.integrationThread);
+      if (aChild !== bChild) return aChild ? -1 : 1;
       return b.updatedAtMs - a.updatedAtMs;
     });
-  }, [activeSessionId, projectSessions, swarmExcludedKey]);
+  }, [
+    activeIntegrationMeta,
+    activeSessionId,
+    integrationParent,
+    projectSessions,
+    swarmExcludedKey,
+  ]);
 
   const showMailSentNotice = useCallback((message: string, durationMs: number) => {
     setMailSentNotice(message);
@@ -1487,16 +1717,43 @@ export const ChatComposer = memo(function ChatComposer() {
     [handleImageFiles],
   );
 
+  const handleAttachIntegration = useCallback(() => {
+    openAttachIntegrationModal(activeSessionId ?? NEW_CONVERSATION_PARENT_SENTINEL);
+  }, [activeSessionId, openAttachIntegrationModal]);
+
+  const handleToggleScopedTools = useCallback(() => {
+    if (!activeSession || !activeIntegrationMeta) return;
+    void updateIntegrationThread({
+      sessionId: activeSession.id,
+      scopedToolsOnly: !activeIntegrationMeta.scopedToolsOnly,
+    });
+  }, [activeIntegrationMeta, activeSession, updateIntegrationThread]);
+
+  const showQuietAttachIntegration =
+    !activeSession ||
+    (!activeIntegrationMeta &&
+      attachedChildren.length === 0 &&
+      !activeSession.title.startsWith("Swarm · "));
+
   const leftToolbar = useMemo(
     () => (
       <ComposerLeftToolbar
         turnActive={turnActive}
         planMode={planMode}
+        showQuietAttachIntegration={showQuietAttachIntegration}
         onAttachFiles={handleImageFiles}
         onExitPlanMode={handleExitPlanMode}
+        onAttachIntegration={handleAttachIntegration}
       />
     ),
-    [handleExitPlanMode, handleImageFiles, planMode, turnActive],
+    [
+      handleAttachIntegration,
+      handleExitPlanMode,
+      handleImageFiles,
+      planMode,
+      showQuietAttachIntegration,
+      turnActive,
+    ],
   );
 
   const permissionSwitcher = useMemo(
@@ -1518,6 +1775,18 @@ export const ChatComposer = memo(function ChatComposer() {
           : "ds-border bg-[var(--ds-bg-elevated)] focus-within:shadow-[var(--ds-shadow-border-hover)]"
       }`}
     >
+      {activeSession && (
+        <ComposerIntegrationRail
+          activeSession={activeSession}
+          integrationParent={integrationParent}
+          attachedChildren={attachedChildren}
+          connectorDisplayName={activeConnectorDisplayName}
+          onSelectSession={selectSession}
+          onAttachIntegration={openAttachIntegrationModal}
+          onToggleScopedTools={handleToggleScopedTools}
+        />
+      )}
+
       {mailSentNotice && (
         <div
           data-testid="composer-mail-sent-notice"
