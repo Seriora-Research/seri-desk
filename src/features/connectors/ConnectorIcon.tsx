@@ -55,6 +55,31 @@ const BUILTIN_CONNECTOR_LABELS: Readonly<Record<string, string>> = {
   context7: "Context7",
   firecrawl: "Firecrawl",
   exa: "Exa",
+  calcom: "Cal.com",
+  paypal: "PayPal",
+  square: "Square",
+  klaviyo: "Klaviyo",
+  mailchimp: "Mailchimp",
+  framer: "Framer",
+  elevenlabs: "ElevenLabs",
+  mux: "Mux",
+  railway: "Railway",
+  clerk: "Clerk",
+  resend: "Resend",
+  upstash: "Upstash",
+  grafana: "Grafana",
+  digitalocean: "DigitalOcean",
+  prisma: "Prisma",
+  turso: "Turso",
+  planetscale: "PlanetScale",
+  convex: "Convex",
+  mongodb: "MongoDB Atlas",
+  sanity: "Sanity",
+  amplitude: "Amplitude",
+  mixpanel: "Mixpanel",
+  huggingface: "Hugging Face",
+  tavily: "Tavily",
+  deepwiki: "DeepWiki",
 };
 
 export function formatIntegrationDisplayName(
@@ -128,6 +153,31 @@ export const CONNECTOR_BRAND_THEMES: Readonly<Record<string, ConnectorBrandTheme
   context7: { fg: "#34D399", tint: "rgba(52, 211, 153, 0.14)" },
   firecrawl: { fg: "#FB923C", tint: "rgba(251, 146, 60, 0.15)" },
   exa: { fg: "#818CF8", tint: "rgba(99, 102, 241, 0.15)" },
+  calcom: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  paypal: { fg: "#38BDF8", tint: "rgba(0, 112, 186, 0.16)" },
+  square: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  klaviyo: { fg: "#4ADE80", tint: "rgba(74, 222, 128, 0.14)" },
+  mailchimp: { fg: "#FACC15", tint: "rgba(250, 204, 21, 0.15)" },
+  framer: { fg: "#38BDF8", tint: "rgba(0, 153, 255, 0.15)" },
+  elevenlabs: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  mux: { fg: "#FB7185", tint: "rgba(251, 113, 133, 0.15)" },
+  railway: { fg: "#C084FC", tint: "rgba(192, 132, 252, 0.15)" },
+  clerk: { fg: "#818CF8", tint: "rgba(108, 71, 255, 0.16)" },
+  resend: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  upstash: { fg: "#34D399", tint: "rgba(0, 233, 163, 0.14)" },
+  grafana: { fg: "#FB923C", tint: "rgba(244, 104, 0, 0.15)" },
+  digitalocean: { fg: "#38BDF8", tint: "rgba(0, 128, 255, 0.15)" },
+  prisma: { fg: "#2DD4BF", tint: "rgba(45, 212, 191, 0.15)" },
+  turso: { fg: "#2DD4BF", tint: "rgba(79, 248, 210, 0.14)" },
+  planetscale: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  convex: { fg: "#FB923C", tint: "rgba(238, 52, 47, 0.15)" },
+  mongodb: { fg: "#4ADE80", tint: "rgba(0, 237, 100, 0.14)" },
+  sanity: { fg: "#F87171", tint: "rgba(240, 62, 47, 0.15)" },
+  amplitude: { fg: "#60A5FA", tint: "rgba(30, 97, 240, 0.15)" },
+  mixpanel: { fg: "#A78BFA", tint: "rgba(120, 86, 255, 0.15)" },
+  huggingface: { fg: "#FBBF24", tint: "rgba(255, 210, 30, 0.16)" },
+  tavily: { fg: "#38BDF8", tint: "rgba(56, 189, 248, 0.15)" },
+  deepwiki: { fg: "#22D3EE", tint: "rgba(34, 211, 238, 0.15)" },
 };
 
 export function getConnectorBrandTheme(iconKey: string): ConnectorBrandTheme {
@@ -616,6 +666,346 @@ function renderBrandSvg(iconKey: string, className: string) {
         >
           <circle cx="11" cy="11" r="6.5" />
           <path d="m16 16 4.5 4.5M8.5 11h5M11 8.5v5" />
+        </svg>
+      );
+    case "calcom":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="3.5" y="4.5" width="17" height="16" rx="3" />
+          <path d="M8 2.8v3.4M16 2.8v3.4M3.5 9.5h17M8.5 14.5h3M14.5 14.5h1.5" />
+        </svg>
+      );
+    case "paypal":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M7.2 20H4.5l2.7-15.5h6.1c3 0 4.8 1.5 4.4 4.2-.4 2.9-2.5 4.5-5.6 4.5H9.6L8.4 20H7.2Zm3.1-9.4h1.9c1.5 0 2.5-.6 2.7-1.9.2-1.1-.5-1.7-1.9-1.7h-2l-.7 3.6Z" />
+        </svg>
+      );
+    case "square":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="3.5" y="3.5" width="17" height="17" rx="3.5" />
+          <rect x="9" y="9" width="6" height="6" rx="1" fill="currentColor" />
+        </svg>
+      );
+    case "klaviyo":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M3.5 6.5h17l-4.2 5.5 4.2 5.5h-17v-11Z" />
+        </svg>
+      );
+    case "mailchimp":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="3.5" y="5.5" width="17" height="13" rx="2.5" />
+          <path d="m4 7 8 5.5L20 7" />
+        </svg>
+      );
+    case "framer":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M5 3.5h14v5.5h-7L5 3.5Zm0 5.5h7l7 5.5H5V9Zm0 5.5h7V21l-7-6.5Z" />
+        </svg>
+      );
+    case "elevenlabs":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <rect x="7.5" y="4" width="3.2" height="16" rx="1" />
+          <rect x="13.3" y="4" width="3.2" height="16" rx="1" />
+        </svg>
+      );
+    case "mux":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M4 18V6h3l4.2 6.2L15.4 6H18l2 12h-2.8l-1-6.5-3.4 5h-1.6l-3.4-5-1 6.5H4Z" />
+        </svg>
+      );
+    case "railway":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M6.5 14h11M8 10.5h7.5a2 2 0 0 1 2 2V14H6.5v-1.5a2 2 0 0 1 1.5-2ZM8.5 17h7" />
+        </svg>
+      );
+    case "clerk":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="3" fill="currentColor" />
+          <path d="M17.5 6.5a7.8 7.8 0 1 0 0 11" />
+        </svg>
+      );
+    case "resend":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M6 19V5h6.5a4 4 0 0 1 0 8H6" />
+          <path d="m12.5 13 5.5 6" />
+        </svg>
+      );
+    case "upstash":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M5 17a7 7 0 0 1 14 0" />
+          <path d="M8.5 17a3.5 3.5 0 0 1 7 0" />
+          <path d="M12 7V4" />
+        </svg>
+      );
+    case "grafana":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 7.5v4.5l3 2" />
+          <path d="M8.5 15.5c1.5 1.2 5.5 1.2 7 0" />
+        </svg>
+      );
+    case "digitalocean":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 4.5a7.5 7.5 0 1 1-7.5 7.5" />
+          <rect x="7" y="13" width="3.5" height="3.5" rx="0.5" fill="currentColor" stroke="none" />
+          <rect
+            x="4"
+            y="16.5"
+            width="2.5"
+            height="2.5"
+            rx="0.4"
+            fill="currentColor"
+            stroke="none"
+          />
+        </svg>
+      );
+    case "prisma":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 3 4.5 17.5 9.5 21 19.5 18 12 3Z" />
+          <path d="M12 3 9.5 21" />
+        </svg>
+      );
+    case "turso":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <ellipse cx="12" cy="6.5" rx="7" ry="3" />
+          <path d="M5 6.5v11c0 1.7 3.1 3 7 3s7-1.3 7-3v-11" />
+          <path d="M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3" />
+        </svg>
+      );
+    case "planetscale":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="m6.5 17.5 11-11" />
+          <path d="M13 18.5 18.5 13" />
+        </svg>
+      );
+    case "convex":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 3.5a8.5 8.5 0 0 0-7.4 12.7" />
+          <path d="M19.4 7.8A8.5 8.5 0 0 1 12 20.5" />
+          <path d="M5.5 17.5A8.5 8.5 0 0 1 18.5 6.5" />
+        </svg>
+      );
+    case "mongodb":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M12.3 2.5C9.2 6.2 7.2 9.4 7.2 13c0 3 1.7 5.4 4.1 6.6l.7 1.9.7-1.9c2.4-1.2 4.1-3.6 4.1-6.6 0-3.6-2-6.8-4.5-10.5Zm-.3 15.1V8.5l.8 9.1h-.8Z" />
+        </svg>
+      );
+    case "sanity":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M16.5 8c-.6-1.8-2.3-2.8-4.4-2.8-2.5 0-4.3 1.3-4.3 3.2 0 1.8 1.5 2.7 4.2 3.3 2.8.6 4.5 1.5 4.5 3.6 0 2.2-2 3.5-4.7 3.5-2.3 0-4.1-1-4.8-2.8" />
+        </svg>
+      );
+    case "amplitude":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M3.5 15.5h3l2.2-6 3.1 8 2.8-10 2.4 8h3.5" />
+        </svg>
+      );
+    case "mixpanel":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <circle cx="6.5" cy="12" r="3" />
+          <circle cx="13.2" cy="12" r="2.2" />
+          <circle cx="18.6" cy="12" r="1.5" />
+        </svg>
+      );
+    case "huggingface":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="8.5" />
+          <circle cx="9.2" cy="10" r="1" fill="currentColor" />
+          <circle cx="14.8" cy="10" r="1" fill="currentColor" />
+          <path d="M8.5 14c1 1.6 6 1.6 7 0" />
+        </svg>
+      );
+    case "tavily":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M8 9h8M12 9v8" />
+        </svg>
+      );
+    case "deepwiki":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v16.5H7a2.5 2.5 0 0 0-2.5 2.5V5.5Z" />
+          <path d="M8.5 8h7M8.5 11.5h5" />
         </svg>
       );
     default:

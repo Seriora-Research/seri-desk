@@ -2543,6 +2543,51 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           [],
         ],
         [
+          "calcom",
+          "Cal.com",
+          "Inspect availability, event types, and bookings via Cal.com MCP.",
+          "business",
+          "https://mcp.cal.com/mcp",
+          "https://cal.com/docs",
+          [],
+        ],
+        [
+          "paypal",
+          "PayPal",
+          "Query invoices, transactions, orders, and disputes via PayPal MCP.",
+          "business",
+          "https://mcp.paypal.com/mcp",
+          "https://developer.paypal.com/ai-tools/mcp-server",
+          [],
+        ],
+        [
+          "square",
+          "Square",
+          "Inspect catalog items, orders, payments, and customers via Square MCP.",
+          "business",
+          "https://mcp.squareup.com/mcp",
+          "https://developer.squareup.com/docs/mcp",
+          [],
+        ],
+        [
+          "klaviyo",
+          "Klaviyo",
+          "Analyze email campaigns, flows, segments, and profiles via Klaviyo MCP.",
+          "business",
+          "https://mcp.klaviyo.com/mcp",
+          "https://developers.klaviyo.com/en/docs/klaviyo_mcp_server",
+          [],
+        ],
+        [
+          "mailchimp",
+          "Mailchimp",
+          "Inspect audiences, campaigns, reports, and segments via Mailchimp MCP.",
+          "business",
+          "https://mcp.mailchimp.com/mcp",
+          "https://mailchimp.com/developer/mcp/",
+          [],
+        ],
+        [
           "canva",
           "Canva",
           "Search brand kits, generate presentations, and manage visual designs via Canva MCP.",
@@ -2568,6 +2613,33 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           "https://mcp.webflow.com/mcp",
           "https://developers.webflow.com/mcp",
           ["https://mcp.eu.webflow.com/mcp"],
+        ],
+        [
+          "framer",
+          "Framer",
+          "Inspect Framer projects, pages, styles, and CMS collections via Framer MCP.",
+          "design",
+          "https://mcp.framer.com/mcp",
+          "https://www.framer.com/mcp/",
+          [],
+        ],
+        [
+          "elevenlabs",
+          "ElevenLabs",
+          "Generate speech, sound effects, voices, and manage voice agents via ElevenLabs MCP.",
+          "design",
+          "https://api.elevenlabs.io/v1/mcp",
+          "https://elevenlabs.io/docs/eleven-agents/customization/tools/mcp",
+          [],
+        ],
+        [
+          "mux",
+          "Mux",
+          "Inspect video assets, live streams, playback IDs, and viewer metrics via Mux MCP.",
+          "design",
+          "https://mcp.mux.com",
+          "https://www.mux.com/docs",
+          ["https://mcp.mux.com/mcp"],
         ],
         [
           "neon",
@@ -2627,6 +2699,132 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           ["https://mcp.eu1.honeycomb.io/mcp"],
         ],
         [
+          "railway",
+          "Railway",
+          "Inspect projects, services, deployments, variables, and logs via Railway MCP.",
+          "dev-ops",
+          "https://mcp.railway.com/mcp",
+          "https://docs.railway.com/ai/mcp-server",
+          ["https://mcp.railway.com"],
+        ],
+        [
+          "clerk",
+          "Clerk",
+          "Inspect applications, users, organizations, domains, and logs via Clerk MCP.",
+          "dev-ops",
+          "https://mcp.clerk.com/mcp",
+          "https://clerk.com/docs/guides/ai/mcp/clerk-mcp-server",
+          [],
+        ],
+        [
+          "resend",
+          "Resend",
+          "Inspect domains, audiences, emails, and send transactional mail via Resend MCP.",
+          "dev-ops",
+          "https://mcp.resend.com/mcp",
+          "https://resend.com/docs/mcp-server",
+          [],
+        ],
+        [
+          "upstash",
+          "Upstash",
+          "Inspect serverless Redis, QStash queues, and Vector indexes via Upstash MCP.",
+          "dev-ops",
+          "https://mcp.upstash.com/mcp",
+          "https://upstash.com/docs",
+          [],
+        ],
+        [
+          "grafana",
+          "Grafana",
+          "Query Prometheus metrics, Loki logs, dashboards, and alerts via Grafana MCP.",
+          "dev-ops",
+          "https://mcp.grafana.com/mcp",
+          "https://grafana.com/docs/grafana-cloud/",
+          ["https://mcp.grafana.com"],
+        ],
+        [
+          "digitalocean",
+          "DigitalOcean",
+          "Inspect Droplets, App Platform deploys, databases, and domains via DigitalOcean MCP.",
+          "dev-ops",
+          "https://mcp.digitalocean.com/mcp",
+          "https://docs.digitalocean.com/reference/mcp/",
+          [],
+        ],
+        [
+          "prisma",
+          "Prisma",
+          "Inspect Prisma Postgres databases, schemas, and query insights via Prisma MCP.",
+          "dev-ops",
+          "https://mcp.prisma.io/mcp",
+          "https://www.prisma.io/docs/ai/tools/mcp-server",
+          [],
+        ],
+        [
+          "turso",
+          "Turso",
+          "Query edge libSQL/SQLite databases, groups, and schemas via Turso MCP.",
+          "dev-ops",
+          "https://mcp.turso.ai/mcp",
+          "https://docs.turso.tech",
+          [],
+        ],
+        [
+          "planetscale",
+          "PlanetScale",
+          "Inspect Vitess/Postgres databases, branches, deploy requests, and insights via PlanetScale MCP.",
+          "dev-ops",
+          "https://mcp.pscale.dev/mcp/planetscale",
+          "https://planetscale.com/docs/mcp-server",
+          ["https://mcp.pscale.dev"],
+        ],
+        [
+          "convex",
+          "Convex",
+          "Inspect Convex deployments, tables, functions, and live logs via Convex MCP.",
+          "dev-ops",
+          "https://mcp.convex.dev/mcp",
+          "https://docs.convex.dev",
+          [],
+        ],
+        [
+          "mongodb",
+          "MongoDB Atlas",
+          "Inspect Atlas clusters, collections, indexes, and aggregations via MongoDB MCP.",
+          "dev-ops",
+          "https://mcp.mongodb.com/mcp",
+          "https://www.mongodb.com/docs/mcp-server/",
+          [],
+        ],
+        [
+          "sanity",
+          "Sanity",
+          "Query GROQ documents, inspect schemas, and manage content via Sanity MCP.",
+          "dev-ops",
+          "https://mcp.sanity.io",
+          "https://www.sanity.io/docs/ai/mcp-server",
+          ["https://mcp.sanity.io/mcp"],
+        ],
+        [
+          "amplitude",
+          "Amplitude",
+          "Query product analytics charts, funnels, cohorts, and experiments via Amplitude MCP.",
+          "dev-ops",
+          "https://mcp.amplitude.com/mcp",
+          "https://amplitude.com/docs/amplitude-ai/amplitude-mcp",
+          ["https://mcp.eu.amplitude.com/mcp"],
+        ],
+        [
+          "mixpanel",
+          "Mixpanel",
+          "Analyze funnels, retention, segmentation, and product events via Mixpanel MCP.",
+          "dev-ops",
+          "https://mcp.mixpanel.com/mcp",
+          "https://docs.mixpanel.com/docs/mcp",
+          ["https://mcp-eu.mixpanel.com/mcp"],
+        ],
+        [
           "context7",
           "Context7",
           "Fetch up-to-date library documentation and code examples via Context7 MCP.",
@@ -2652,6 +2850,24 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           "https://mcp.exa.ai/mcp",
           "https://docs.exa.ai/reference/exa-mcp",
           [],
+        ],
+        [
+          "huggingface",
+          "Hugging Face",
+          "Search ML models, datasets, research papers, and Spaces via Hugging Face MCP.",
+          "research",
+          "https://huggingface.co/mcp",
+          "https://huggingface.co/docs",
+          [],
+        ],
+        [
+          "tavily",
+          "Tavily",
+          "Run real-time AI web search, page extraction, and site mapping via Tavily MCP.",
+          "research",
+          "https://mcp.tavily.com/mcp",
+          "https://docs.tavily.com/documentation/mcp",
+          ["https://mcp.tavily.com"],
         ],
       ] as const
     ).map(
@@ -2693,6 +2909,38 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         bindingConfigSchema: [],
       }),
     ),
+    {
+      id: "deepwiki",
+      displayName: "DeepWiki",
+      tagline:
+        "Ask architecture questions and read auto-generated wikis for any public GitHub repo.",
+      category: "research",
+      backend: "mcp-remote",
+      iconKey: "deepwiki",
+      docsUrl: "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
+      capabilities: defaultConnectorToolsCaps,
+      authModes: [
+        {
+          id: "public-mcp",
+          label: "1-Click Connect",
+          badge: "No Login",
+          description:
+            "Connect directly to DeepWiki's public MCP server — no account or API key required.",
+          unlockedCapabilities: defaultConnectorToolsCaps,
+          flow: {
+            kind: "public-mcp",
+            mcpEndpointUrl: "https://mcp.deepwiki.com/mcp",
+            scopesSummary: [
+              "Read wiki structure and architecture docs for any public GitHub repository",
+              "Ask codebase questions grounded in DeepWiki's indexed documentation",
+            ],
+          },
+        },
+      ],
+      mcpEndpointAliases: ["https://mcp.deepwiki.com/sse"],
+      accountConfigSchema: [],
+      bindingConfigSchema: [],
+    },
   ];
   const connectorAccounts = new Map<string, ConnectorAccountView_Serialize>();
   const connectorBindings = new Map<string, ConnectorBindingRecord>();
@@ -7723,13 +7971,23 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       });
       const now = Date.now();
       const id = `conn-acc-${connectorSeq++}`;
-      const authKind = input.authModeId === "oauth-pkce" ? "oauth-pkce" : "mcp-oauth";
+      const authKind =
+        input.authModeId === "public-mcp"
+          ? "public-mcp"
+          : input.authModeId === "oauth-pkce"
+            ? "oauth-pkce"
+            : "mcp-oauth";
       const account: ConnectorAccountView_Serialize = {
         id,
         connectorId: input.connectorId,
         label: input.label?.trim() || desc.displayName,
         authKind,
-        maskedHint: authKind === "oauth-pkce" ? "OAuth 2.0 PKCE" : "OAuth 2.1 (CIMD)",
+        maskedHint:
+          authKind === "public-mcp"
+            ? "Public MCP"
+            : authKind === "oauth-pkce"
+              ? "OAuth 2.0 PKCE"
+              : "OAuth 2.1 (CIMD)",
         externalIdentityJson: JSON.stringify({
           displayName: `${desc.displayName} (3 tools)`,
           workspaceName: input.label?.trim() || desc.displayName,

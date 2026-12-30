@@ -424,6 +424,45 @@ export function SetupFlowRunner({ descriptor, onBack, onConnected }: SetupFlowRu
             </div>
           )}
 
+          {activeMode.flow.kind === "public-mcp" && (
+            <div className="space-y-3">
+              {activeMode.flow.scopesSummary.length > 0 && (
+                <ul className="space-y-1 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2.5 text-[12px] text-[var(--ds-text-secondary)]">
+                  {activeMode.flow.scopesSummary.map((line) => (
+                    <li key={line} className="flex items-start gap-2">
+                      <Check
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ds-status-green-mid)]"
+                        strokeWidth={1.8}
+                      />
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={busy}
+                  data-testid="connector-public-connect-btn"
+                  onClick={() => void handleOAuthLaunch()}
+                >
+                  {busy ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Connecting…
+                    </>
+                  ) : (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      Connect {descriptor.displayName}
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
+          )}
+
           {activeMode.flow.kind === "local-import" && (
             <div className="space-y-3">
               <div className="flex items-center gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-[12px] text-[var(--ds-text-secondary)]">
