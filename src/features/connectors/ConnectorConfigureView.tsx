@@ -378,6 +378,15 @@ export function ConnectorConfigureView({
       ...bridgePolicy,
       allowedSenderIds: nextOwners,
       ownerDmChatId: nextOwners.length > 0 ? bridgePolicy.ownerDmChatId : null,
+      allowedChannelIds: nextOwners.length > 0 ? bridgePolicy.allowedChannelIds : [],
+    });
+  };
+
+  const handleRemoveChannel = async (channelId: string) => {
+    const nextChannels = bridgePolicy.allowedChannelIds.filter((id) => id !== channelId);
+    await saveChannelBindingPolicy(bridgeProjectId, {
+      ...bridgePolicy,
+      allowedChannelIds: nextChannels,
     });
   };
 
@@ -650,6 +659,33 @@ export function ConnectorConfigureView({
               </div>
             )}
 
+            {bridgePolicy.allowedChannelIds.length > 0 && (
+              <div className="space-y-1 pt-1.5" data-testid="connector-paired-channels">
+                <div className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
+                  Paired Channels
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {bridgePolicy.allowedChannelIds.map((channelId) => (
+                    <span
+                      key={channelId}
+                      data-testid={`paired-channel-${channelId}`}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--ds-text-primary)]"
+                    >
+                      <span>#{channelId}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove channel ${channelId}`}
+                        onClick={() => void handleRemoveChannel(channelId)}
+                        className="cursor-pointer text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="pt-1 text-[11px] text-[var(--ds-text-muted)]">
               Mobile switchboard:{" "}
               <code className="rounded bg-[var(--ds-bg-elevated)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--ds-text-secondary)]">
@@ -677,7 +713,7 @@ export function ConnectorConfigureView({
                     <code className="rounded bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[12px] font-semibold text-[var(--ds-text-primary)]">
                       /pair {pairingChallenge.code}
                     </code>{" "}
-                    to your bot, then confirm below.
+                    in a DM or channel with your bot, then confirm below.
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Button
@@ -717,7 +753,7 @@ export function ConnectorConfigureView({
                         {cand.senderDisplayName ?? "Pending user"}
                       </div>
                       <div className="font-mono text-[11px] text-[var(--ds-text-muted)]">
-                        User ID: {cand.senderId}
+                        {cand.isDirectMessage ? "DM" : "Channel"} · User ID: {cand.senderId}
                       </div>
                     </div>
                     <Button

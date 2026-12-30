@@ -400,4 +400,69 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
     expect(store.getState().connectorAccounts[0]?.connectorId).toBe("deepwiki");
     expect(store.getState().connectorAccounts[0]?.authKind).toBe("public-mcp");
   });
+
+  it("pairs Discord in a server channel, displays Paired Channels pills, and auto-links awaiting bridge sub-threads", async () => {
+    const client = createPreviewClient();
+    const parent = await client.createSession({
+      projectId: "general",
+      title: "Revisar dominios",
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    // Connect Discord bot first.
+    fireEvent.click(await screen.findByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
+    fireEvent.click(await within(view).findByTestId("connector-connect-btn-discord"));
+    const setup = await within(view).findByTestId("connector-setup-discord");
+    fireEvent.change(await within(setup).findByTestId("connector-field-bot_token"), {
+      target: { value: "MTIzNDU2Nzg5MDEyMzQ1Njc4.FakeUnit.TestDiscordToken0001" },
+    });
+    fireEvent.click(within(setup).getByTestId("connector-secret-submit-btn"));
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(1);
+    });
+    const discordAccount = store.getState().connectorAccounts[0];
+    expect(discordAccount?.connectorId).toBe("discord");
+
+    // Attach `#releases` sub-thread BEFORE pairing -> starts awaiting channel link.
+    const releases = await client.attachIntegrationThread({
+      parentSessionId: parent.id,
+      connectorId: "discord",
+      accountId: discordAccount?.id ?? null,
+      scopeLabel: "#releases",
+      scopedToolsOnly: false,
+      readOnly: false,
+      watchIntervalMins: null,
+      modelProvider: null,
+      modelId: null,
+      credentialKind: null,
+      credentialId: null,
+      reasoningEffort: null,
+      externalChatId: null,
+      externalThreadId: null,
+    });
+    expect(releases.integrationThread?.linkedExternalChatId).toBeNull();
+
+    // Start pairing (mock emits a server channel candidate) and confirm.
+    const bridgeSection = await within(view).findByTestId("connector-chat-bridge-section");
+    fireEvent.click(within(bridgeSection).getByTestId("connector-start-pairing-btn"));
+    const pendingBox = await within(bridgeSection).findByTestId("connector-pending-pairings");
+    expect(pendingBox).toHaveTextContent("Channel · User ID: 1948271");
+    fireEvent.click(within(bridgeSection).getByTestId("connector-confirm-pairing-1948271"));
+
+    // Paired channel pill renders and can be removed cleanly.
+    const channelsBox = await within(bridgeSection).findByTestId("connector-paired-channels");
+    expect(
+      within(channelsBox).getByTestId("paired-channel-1494115830268952618"),
+    ).toBeInTheDocument();
+
+    // The awaiting `#releases` sub-thread was auto-linked immediately on pairing confirmation!
+    await waitFor(() => {
+      expect(
+        store.getState().sessionsById[releases.id]?.integrationThread?.linkedExternalChatId,
+      ).toBe("1494115830268952618");
+    });
+  });
 });

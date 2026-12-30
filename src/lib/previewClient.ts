@@ -8247,12 +8247,14 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const code = "A7K3P9";
       const deepLinkUrl =
         acc.connectorId === "telegram" ? `https://t.me/seri_preview_bot?start=seri_${code}` : null;
+      const isDirectMessage = acc.connectorId !== "discord";
       const candidate: PendingPairingCandidate_Serialize = {
         accountId: acc.id,
         connectorId: acc.connectorId,
-        externalChatId: "1948271",
+        externalChatId: isDirectMessage ? "1948271" : "1494115830268952618",
         senderId: "1948271",
         senderDisplayName: "Preview Owner",
+        isDirectMessage,
         receivedAtMs: Date.now(),
       };
       pendingPairings.set(acc.id, candidate);
@@ -8283,6 +8285,31 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const existing = Array.from(connectorBindings.values()).find(
         (b) => b.accountId === accountId && b.kind === "channel",
       );
+      let prevPolicy: {
+        allowedSenderIds?: string[];
+        ownerDmChatId?: string | null;
+        allowedChannelIds?: string[];
+        implicitPrivateOwner?: boolean;
+        remoteApprovalsEnabled?: boolean;
+      } = {};
+      if (existing) {
+        try {
+          prevPolicy = JSON.parse(existing.routingPolicyJson);
+        } catch {
+          prevPolicy = {};
+        }
+      }
+      const nextSenders = Array.from(
+        new Set([...(prevPolicy.allowedSenderIds ?? []), cand.senderId]),
+      );
+      const nextChannels = cand.isDirectMessage
+        ? [...(prevPolicy.allowedChannelIds ?? [])]
+        : Array.from(new Set([...(prevPolicy.allowedChannelIds ?? []), cand.externalChatId]));
+      const nextOwnerDm = cand.isDirectMessage
+        ? cand.externalChatId
+        : prevPolicy.ownerDmChatId === cand.externalChatId
+          ? null
+          : (prevPolicy.ownerDmChatId ?? null);
       const now = Date.now();
       const id = existing?.id ?? `conn-bind-${connectorSeq++}`;
       const record: ConnectorBindingRecord = {
@@ -8293,16 +8320,39 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         enabled: true,
         externalScopeJson: "{}",
         routingPolicyJson: JSON.stringify({
-          allowedSenderIds: [cand.senderId],
-          ownerDmChatId: cand.externalChatId,
-          allowedChannelIds: [],
-          implicitPrivateOwner: false,
-          remoteApprovalsEnabled: true,
+          allowedSenderIds: nextSenders,
+          ownerDmChatId: nextOwnerDm,
+          allowedChannelIds: nextChannels,
+          implicitPrivateOwner: Boolean(prevPolicy.implicitPrivateOwner),
+          remoteApprovalsEnabled: prevPolicy.remoteApprovalsEnabled !== false,
         }),
         createdAtMs: existing?.createdAtMs ?? now,
         updatedAtMs: now,
       };
       connectorBindings.set(id, record);
+      // Mirror backend: auto-link the most recent unlinked bridge sub-thread for this connector.
+      const unlinked = Array.from(sessions.values())
+        .filter(
+          (s) =>
+            !s.archived &&
+            s.integrationThread?.kind === "bridge" &&
+            s.integrationThread.connectorId === cand.connectorId &&
+            (s.integrationThread.accountId === accountId ||
+              s.integrationThread.accountId == null) &&
+            !s.integrationThread.linkedExternalChatId,
+        )
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)[0];
+      if (unlinked?.integrationThread) {
+        sessions.set(unlinked.id, {
+          ...unlinked,
+          integrationThread: {
+            ...unlinked.integrationThread,
+            accountId,
+            linkedExternalChatId: cand.externalChatId,
+          },
+          updatedAtMs: now,
+        });
+      }
       return { ...record };
     },
     async attachIntegrationThread(input): Promise<SessionSummary_Serialize> {
@@ -8438,6 +8488,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             (cid) => cid.toLowerCase() === scopeLabel.toLowerCase(),
           ) ||
           parsedPolicy.ownerDmChatId?.trim() ||
+          parsedPolicy.allowedChannelIds?.find((cid) => cid.trim().length > 0)?.trim() ||
           null;
       }
       const now = nextTimestamp();

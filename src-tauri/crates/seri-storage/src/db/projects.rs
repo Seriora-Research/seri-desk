@@ -59,6 +59,24 @@ pub(super) const LIST_CHILD_INTEGRATION_SESSIONS_SQL: &str = concat!(
       ORDER BY COALESCE(NULLIF(sit.digest_updated_at_ms, 0), s.updated_at_ms) DESC, s.created_at_ms ASC"
 );
 
+pub(super) const FIND_UNLINKED_BRIDGE_SESSION_SQL: &str = concat!(
+    session_select_sql!(),
+    " WHERE s.archived = 0
+        AND sit.kind = 'bridge'
+        AND sit.connector_id = ?1
+        AND (sit.account_id = ?2 OR sit.account_id IS NULL)
+        AND NOT EXISTS (
+            SELECT 1 FROM connector_session_links csl WHERE csl.session_id = s.id
+        )
+        AND (?5 = 0 OR sit.digest_updated_at_ms = 0)
+      ORDER BY
+        CASE WHEN sit.account_id = ?2 THEN 0 ELSE 1 END,
+        CASE WHEN ?4 IS NOT NULL AND s.parent_session_id = ?4 THEN 0 ELSE 1 END,
+        CASE WHEN s.project_id = ?3 THEN 0 ELSE 1 END,
+        s.updated_at_ms DESC
+      LIMIT 1"
+);
+
 pub(super) const GET_SESSION_BY_ID_SQL: &str = concat!(session_select_sql!(), " WHERE s.id = ?1");
 
 pub(super) const FIND_SESSION_BY_REF_SQL: &str = concat!(

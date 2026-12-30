@@ -4148,6 +4148,7 @@ async fn bridge_attach_creates_real_session_link_and_preserves_other_project_par
         allowed_sender_ids: vec!["owner-1".to_string()],
         owner_dm_chat_id: Some("dm-chat-42".to_string()),
         allowed_channel_ids: vec!["chan-99".to_string()],
+        require_mention_in_channels: false,
         implicit_private_owner: false,
         remote_approvals_enabled: true,
         parent_session_id: None,
@@ -4250,6 +4251,70 @@ async fn bridge_attach_creates_real_session_link_and_preserves_other_project_par
     assert_eq!(
         policy_after.parent_session_for_project(&proj_b.id),
         Some(parent_b.id.as_str())
+    );
+
+    // 3. Channel-only paired account (e.g. Discord server channel, no owner_dm_chat_id)
+    //    auto-binds the first paired channel instead of leaving the sub-thread awaiting link.
+    let disc_account = state
+        .db
+        .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+            id: None,
+            connector_id: "discord".to_string(),
+            label: "Discord Server".to_string(),
+            auth_kind: "bot-token".to_string(),
+            secret_id: "connector:discord:test-ch".to_string(),
+            masked_hint: Some("@bot".to_string()),
+            external_identity_json: "{}".to_string(),
+            config_json: "{}".to_string(),
+            enabled: true,
+            status: "connected".to_string(),
+        })
+        .unwrap();
+    let channel_only_policy = seri_connectors::BridgeRoutingPolicy {
+        allowed_sender_ids: vec!["owner-1".to_string()],
+        owner_dm_chat_id: None,
+        allowed_channel_ids: vec!["guild-ch-77".to_string()],
+        ..Default::default()
+    };
+    state
+        .db
+        .upsert_connector_binding(seri_storage::models::UpsertConnectorBindingInput {
+            id: None,
+            account_id: disc_account.id.clone(),
+            project_id: proj_a.id.clone(),
+            kind: seri_storage::models::ConnectorBindingKind::Channel,
+            enabled: true,
+            external_scope_json: "{}".to_string(),
+            routing_policy_json: serde_json::to_string(&channel_only_policy).unwrap(),
+        })
+        .unwrap();
+    let disc_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent_a.id.clone(),
+            connector_id: "discord".to_string(),
+            account_id: Some(disc_account.id.clone()),
+            scope_label: Some("#releases".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        disc_child
+            .integration_thread
+            .as_ref()
+            .and_then(|m| m.linked_external_chat_id.as_deref()),
+        Some("guild-ch-77")
     );
 }
 

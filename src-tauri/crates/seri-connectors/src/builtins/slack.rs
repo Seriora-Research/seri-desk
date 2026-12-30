@@ -645,11 +645,12 @@ impl ToolAdapter for SlackConnector {
                                 .filter(|b| b.kind == ConnectorBindingKind::Channel && b.enabled)
                                 .find_map(|b| {
                                     BridgeRoutingPolicy::from_json(&b.routing_policy_json)
-                                        .owner_dm_chat_id
+                                        .default_chat_id()
+                                        .map(ToOwned::to_owned)
                                 })
                                 .ok_or_else(|| {
                                     ConnectorError::InvalidInput(
-                                        "No channel specified and no paired owner DM configured."
+                                        "No channel specified and no paired DM or channel configured."
                                             .to_string(),
                                     )
                                 })?
@@ -988,11 +989,9 @@ fn translate_slack_events_api(
         return None;
     }
 
-    let event_id = payload
-        .get("event_id")
-        .and_then(|v| v.as_str())
-        .map(|s| format!("slack_ev_{s}"))
-        .unwrap_or_else(|| format!("slack_ts_{channel_id}_{ts}"));
+    // Deduplicate by Slack's canonical (channel_id, ts) message key so workspaces
+    // subscribed to both `app_mention` and `message.channels` never double-process a message.
+    let event_id = format!("slack_ts_{channel_id}_{ts}");
 
     Some(InboundEvent::Message(InboundEnvelope {
         account_id: account_id.to_string(),
@@ -1466,5 +1465,47 @@ mod tests {
         session.shutdown().await;
         ws_server.abort();
         http_server.abort();
+    }
+
+    #[test]
+    fn slack_app_mention_and_channel_message_deduplicate_to_same_canonical_event_id() {
+        let app_mention = json!({
+            "payload": {
+                "event_id": "Ev111",
+                "event": {
+                    "type": "app_mention",
+                    "channel": "C777",
+                    "user": "U42",
+                    "text": "<@UBOT> /pair 27B96F",
+                    "ts": "1700000009.000100"
+                }
+            }
+        });
+        let channel_msg = json!({
+            "payload": {
+                "event_id": "Ev222",
+                "event": {
+                    "type": "message",
+                    "channel_type": "channel",
+                    "channel": "C777",
+                    "user": "U42",
+                    "text": "<@UBOT> /pair 27B96F",
+                    "ts": "1700000009.000100"
+                }
+            }
+        });
+        let Some(InboundEvent::Message(ev1)) =
+            translate_slack_events_api("acc-1", "slack", Some("UBOT"), &app_mention)
+        else {
+            panic!("expected app_mention");
+        };
+        let Some(InboundEvent::Message(ev2)) =
+            translate_slack_events_api("acc-1", "slack", Some("UBOT"), &channel_msg)
+        else {
+            panic!("expected channel message");
+        };
+        assert_eq!(ev1.external_event_id, ev2.external_event_id);
+        assert!(!ev1.is_direct_message);
+        assert_eq!(ev1.text, "/pair 27B96F");
     }
 }

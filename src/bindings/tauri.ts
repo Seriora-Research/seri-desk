@@ -2424,6 +2424,7 @@ export type PendingPairingCandidate_Deserialize = {
 	externalChatId: string,
 	senderId: string,
 	senderDisplayName?: string | null,
+	isDirectMessage?: boolean,
 	receivedAtMs: number,
 };
 
@@ -2433,6 +2434,7 @@ export type PendingPairingCandidate_Serialize = {
 	externalChatId: string,
 	senderId: string,
 	senderDisplayName: string | null,
+	isDirectMessage: boolean,
 	receivedAtMs: number,
 };
 
