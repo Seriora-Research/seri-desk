@@ -2,82 +2,89 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Core Tonal Light Surfaces (borderless elevation) */
-  --ds-bg-canvas: #f5f5f7;
-  --ds-bg-elevated: #ffffff;
-  --ds-bg-recessed: #ececef;
-  --ds-bg-hover: #e3e3e8;
-  --ds-bg-active: #d9d9e0;
-  --ds-bg-subtle: rgba(0, 0, 0, 0.03);
-  --ds-bg-inverted: #171717;
-  --ds-bg-inverted-hover: #2e2e2e;
+  /* Core Tonal Light Surfaces — Paper Exact (100% borderless warm elevation) */
+  --ds-bg-well: #e2ddd2;
+  --ds-bg-canvas: #f4f1ea;
+  --ds-bg-surface: #ebe7de;
+  --ds-bg-elevated: #faf8f3;
+  --ds-bg-recessed: #e4dfd4;
+  --ds-bg-selected: #e2ddd2;
+  --ds-bg-hover: #ddd7ca;
+  --ds-bg-active: #d4cdbe;
+  --ds-bg-subtle: rgba(24, 23, 21, 0.035);
+  --ds-bg-inverted: #181715;
+  --ds-bg-inverted-hover: #2c2a26;
 
   /* Typography Hierarchy */
-  --ds-text-primary: #171717;
-  --ds-text-secondary: #4d4d4d;
-  --ds-text-muted: #8f8f8f;
-  --ds-text-inverted: #fafafa;
+  --ds-text-primary: #181715;
+  --ds-text-secondary: #524f48;
+  --ds-text-muted: #827d72;
+  --ds-text-inverted: #faf8f3;
 
-  /* Interactive Accent (Sole Accent Color) */
-  --ds-accent: #0072f5;
-  --ds-accent-hover: #005fcc;
-  --ds-accent-soft: rgba(0, 114, 245, 0.09);
+  /* Interactive Accent — Helios Rust-Orange (surgical micro-accents, switches, focus) */
+  --ds-accent: #c84318;
+  --ds-accent-hover: #b23912;
+  --ds-accent-soft: rgba(200, 67, 24, 0.1);
+  --ds-on-accent: #ffffff;
 
-  /* Tonal Elevation & Soft Ambient Shadows (no wireframe outlines) */
-  --ds-border-color: rgba(0, 0, 0, 0.06);
-  --ds-border-strong: rgba(0, 0, 0, 0.12);
-  --ds-header-border: 0 1px 0 0 rgba(0, 0, 0, 0.045);
+  /* Soft Ambient Elevation & Whisper Dividers (no wireframe outlines) */
+  --ds-border-color: rgba(24, 23, 21, 0.06);
+  --ds-border-strong: rgba(24, 23, 21, 0.12);
+  --ds-header-border: 0 1px 0 0 rgba(24, 23, 21, 0.055);
   --ds-shadow-border: none;
-  --ds-shadow-border-hover: 0 2px 12px rgba(0, 0, 0, 0.06);
-  --ds-shadow-border-small: 0 1px 4px rgba(0, 0, 0, 0.05);
-  --ds-shadow-border-medium: 0 4px 16px rgba(0, 0, 0, 0.07);
-  --ds-shadow-border-large: 0 10px 28px rgba(0, 0, 0, 0.09);
-  --ds-shadow-tooltip: 0 4px 16px rgba(0, 0, 0, 0.1);
-  --ds-shadow-menu: 0 14px 36px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.05);
-  --ds-shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.16), 0 4px 14px rgba(0, 0, 0, 0.06);
+  --ds-shadow-border-hover: 0 2px 12px rgba(28, 25, 19, 0.06);
+  --ds-shadow-border-small: 0 1px 4px rgba(28, 25, 19, 0.05);
+  --ds-shadow-border-medium: 0 4px 16px rgba(28, 25, 19, 0.07);
+  --ds-shadow-border-large: 0 10px 28px rgba(28, 25, 19, 0.09);
+  --ds-shadow-tooltip: 0 6px 20px rgba(28, 25, 19, 0.11);
+  --ds-shadow-menu: 0 14px 36px rgba(28, 25, 19, 0.12), 0 2px 8px rgba(28, 25, 19, 0.05);
+  --ds-shadow-modal: 0 24px 56px rgba(28, 25, 19, 0.14), 0 4px 14px rgba(28, 25, 19, 0.06);
 
   /* Signature Double-Ring Focus */
-  --ds-focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #0072f5;
-  --ds-focus-input: 0 0 0 1.5px rgba(0, 114, 245, 0.45);
-  --ds-backdrop: rgba(245, 245, 247, 0.78);
+  --ds-focus-ring: 0 0 0 2px #f4f1ea, 0 0 0 4px #c84318;
+  --ds-focus-input: 0 0 0 1.5px rgba(200, 67, 24, 0.42);
+  --ds-backdrop: rgba(235, 231, 222, 0.78);
 
-  /* Status Indicator Dots (dot-sized indicators only) */
-  --ds-status-blue: #0062d1;
-  --ds-status-cyan: #52aeff;
-  --ds-status-teal: #067a6e;
-  --ds-status-green: #398e4a;
-  --ds-status-green-mid: #45a557;
-  --ds-status-orange: #ff990a;
-  --ds-status-red: #e5484d;
-  --ds-status-pink: #ea3e83;
-  --ds-status-purple: #7820bc;
+  /* Status Indicator Dots */
+  --ds-status-blue: #2563ab;
+  --ds-status-cyan: #1682c4;
+  --ds-status-teal: #14786c;
+  --ds-status-green: #1d784a;
+  --ds-status-green-mid: #238754;
+  --ds-status-orange: #c87414;
+  --ds-status-red: #b63232;
+  --ds-status-pink: #c8376e;
+  --ds-status-purple: #6b46c1;
 
-  /* Subtle Functional Semantic Surfaces (alerts, danger actions, code diffs) */
-  --ds-danger-bg: rgba(229, 72, 77, 0.08);
-  --ds-danger-bg-hover: rgba(229, 72, 77, 0.14);
-  --ds-danger-text: #c92a2f;
-  --ds-warning-bg: rgba(255, 153, 10, 0.1);
-  --ds-warning-text: #9a4d00;
-  --ds-success-bg: rgba(69, 165, 87, 0.1);
-  --ds-success-text: #277337;
-  --ds-diff-add-bg: rgba(69, 165, 87, 0.11);
-  --ds-diff-add-text: #226b32;
-  --ds-diff-del-bg: rgba(229, 72, 77, 0.1);
-  --ds-diff-del-text: #c2272c;
+  /* Subtle Functional Semantic Surfaces (destructive crimson-rust, warnings, diffs) */
+  --ds-danger-solid: #ad2d26;
+  --ds-danger-solid-hover: #96241e;
+  --ds-on-danger: #ffffff;
+  --ds-danger-bg: rgba(184, 52, 46, 0.1);
+  --ds-danger-bg-hover: rgba(184, 52, 46, 0.16);
+  --ds-danger-text: #a42822;
+  --ds-warning-bg: rgba(156, 104, 17, 0.11);
+  --ds-warning-text: #8f5e0e;
+  --ds-success-bg: rgba(29, 120, 74, 0.1);
+  --ds-success-text: #1d784a;
+  --ds-diff-add-bg: rgba(29, 120, 74, 0.11);
+  --ds-diff-add-text: #196940;
+  --ds-diff-del-bg: rgba(184, 52, 46, 0.1);
+  --ds-diff-del-text: #a42822;
 
   /* Scrollbars */
-  --ds-scrollbar-thumb: rgba(0, 0, 0, 0.16);
-  --ds-scrollbar-thumb-hover: rgba(0, 0, 0, 0.28);
+  --ds-scrollbar-thumb: rgba(24, 23, 21, 0.15);
+  --ds-scrollbar-thumb-hover: rgba(24, 23, 21, 0.28);
 
   /* Motion & Radii */
   --ds-motion-timing-swift: cubic-bezier(0.175, 0.885, 0.32, 1.1);
-  --ds-radius-control: 6px;
+  --ds-radius-control: 8px;
   --ds-radius-card: 12px;
 
   /* Backwards-compatible aliases */
   --bg-primary: var(--ds-bg-canvas);
-  --bg-surface: var(--ds-bg-elevated);
-  --bg-elevated: var(--ds-bg-recessed);
+  --bg-surface: var(--ds-bg-surface);
+  --bg-elevated: var(--ds-bg-elevated);
   --border-hairline: var(--ds-border-color);
   --text-primary: var(--ds-text-primary);
   --text-secondary: var(--ds-text-secondary);
@@ -91,70 +98,77 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Core Tonal Dark Surfaces (borderless elevation) */
-  --ds-bg-canvas: #09090b;
-  --ds-bg-elevated: #141417;
-  --ds-bg-recessed: #1c1c21;
-  --ds-bg-hover: #24242a;
-  --ds-bg-active: #2c2c34;
-  --ds-bg-subtle: rgba(255, 255, 255, 0.035);
-  --ds-bg-inverted: #ededed;
+  /* Core Tonal Dark Surfaces — Obsidian Deep (100% borderless warm elevation) */
+  --ds-bg-well: #040403;
+  --ds-bg-canvas: #060605;
+  --ds-bg-surface: #0e0e0c;
+  --ds-bg-elevated: #151512;
+  --ds-bg-recessed: #1d1d19;
+  --ds-bg-selected: #24241f;
+  --ds-bg-hover: #24241f;
+  --ds-bg-active: #2c2c26;
+  --ds-bg-subtle: rgba(244, 241, 234, 0.035);
+  --ds-bg-inverted: #f4f1ea;
   --ds-bg-inverted-hover: #ffffff;
 
   /* Typography Hierarchy */
-  --ds-text-primary: #ededed;
-  --ds-text-secondary: #a1a1a1;
-  --ds-text-muted: #6b6b73;
-  --ds-text-inverted: #09090b;
+  --ds-text-primary: #f4f1ea;
+  --ds-text-secondary: #a39e94;
+  --ds-text-muted: #6a665d;
+  --ds-text-inverted: #060605;
 
-  /* Interactive Accent */
-  --ds-accent: #0072f5;
-  --ds-accent-hover: #3291ff;
-  --ds-accent-soft: rgba(0, 114, 245, 0.16);
+  /* Interactive Accent — Helios Warm Orange (surgical micro-accents, switches, focus) */
+  --ds-accent: #e46030;
+  --ds-accent-hover: #ef7143;
+  --ds-accent-soft: rgba(228, 96, 48, 0.15);
+  --ds-on-accent: #ffffff;
 
-  /* Tonal Elevation & Soft Ambient Shadows (no wireframe outlines) */
-  --ds-border-color: rgba(255, 255, 255, 0.06);
-  --ds-border-strong: rgba(255, 255, 255, 0.12);
-  --ds-header-border: 0 1px 0 0 rgba(255, 255, 255, 0.045);
+  /* Soft Ambient Elevation & Whisper Dividers (no wireframe outlines) */
+  --ds-border-color: rgba(244, 241, 234, 0.055);
+  --ds-border-strong: rgba(244, 241, 234, 0.12);
+  --ds-header-border: 0 1px 0 0 rgba(244, 241, 234, 0.05);
   --ds-shadow-border: none;
-  --ds-shadow-border-hover: 0 2px 14px rgba(0, 0, 0, 0.36);
-  --ds-shadow-border-small: 0 2px 8px rgba(0, 0, 0, 0.3);
-  --ds-shadow-border-medium: 0 6px 20px rgba(0, 0, 0, 0.42);
-  --ds-shadow-border-large: 0 12px 32px rgba(0, 0, 0, 0.5);
-  --ds-shadow-tooltip: 0 8px 24px rgba(0, 0, 0, 0.58);
-  --ds-shadow-menu: 0 16px 40px rgba(0, 0, 0, 0.64), 0 2px 10px rgba(0, 0, 0, 0.34);
-  --ds-shadow-modal: 0 28px 64px rgba(0, 0, 0, 0.74), 0 6px 18px rgba(0, 0, 0, 0.42);
+  --ds-shadow-border-hover: 0 2px 14px rgba(0, 0, 0, 0.42);
+  --ds-shadow-border-small: 0 2px 8px rgba(0, 0, 0, 0.36);
+  --ds-shadow-border-medium: 0 6px 20px rgba(0, 0, 0, 0.48);
+  --ds-shadow-border-large: 0 12px 32px rgba(0, 0, 0, 0.56);
+  --ds-shadow-tooltip: 0 8px 24px rgba(0, 0, 0, 0.64);
+  --ds-shadow-menu: 0 16px 40px rgba(0, 0, 0, 0.72), 0 2px 10px rgba(0, 0, 0, 0.42);
+  --ds-shadow-modal: 0 28px 68px rgba(0, 0, 0, 0.78), 0 6px 18px rgba(0, 0, 0, 0.46);
 
   /* Signature Double-Ring Focus */
-  --ds-focus-ring: 0 0 0 2px #09090b, 0 0 0 4px #0072f5;
-  --ds-focus-input: 0 0 0 1.5px rgba(50, 145, 255, 0.5);
-  --ds-backdrop: rgba(0, 0, 0, 0.72);
+  --ds-focus-ring: 0 0 0 2px #060605, 0 0 0 4px #e46030;
+  --ds-focus-input: 0 0 0 1.5px rgba(228, 96, 48, 0.48);
+  --ds-backdrop: rgba(4, 4, 3, 0.76);
 
   /* Status Indicator Dots */
-  --ds-status-blue: #52aeff;
-  --ds-status-cyan: #52aeff;
-  --ds-status-teal: #45dec5;
-  --ds-status-green: #45a557;
-  --ds-status-green-mid: #6cda75;
-  --ds-status-orange: #ff990a;
-  --ds-status-red: #e5484d;
-  --ds-status-pink: #ea3e83;
-  --ds-status-purple: #bf89ec;
+  --ds-status-blue: #58a6f0;
+  --ds-status-cyan: #4db5e8;
+  --ds-status-teal: #45bfa8;
+  --ds-status-green: #4da87a;
+  --ds-status-green-mid: #5bc08c;
+  --ds-status-orange: #d8a657;
+  --ds-status-red: #d65a5a;
+  --ds-status-pink: #df5e93;
+  --ds-status-purple: #a78bfa;
 
-  /* Subtle Functional Semantic Surfaces */
-  --ds-danger-bg: rgba(229, 72, 77, 0.14);
-  --ds-danger-bg-hover: rgba(229, 72, 77, 0.22);
-  --ds-danger-text: #ff6b70;
-  --ds-warning-bg: rgba(255, 153, 10, 0.14);
-  --ds-warning-text: #ffb224;
-  --ds-success-bg: rgba(69, 165, 87, 0.14);
-  --ds-success-text: #6cda75;
-  --ds-diff-add-bg: rgba(69, 165, 87, 0.15);
-  --ds-diff-add-text: #6cda75;
-  --ds-diff-del-bg: rgba(229, 72, 77, 0.15);
-  --ds-diff-del-text: #ff6b70;
+  /* Subtle Functional Semantic Surfaces (dark ember-crimson destructive) */
+  --ds-danger-solid: #9e2c22;
+  --ds-danger-solid-hover: #b4362a;
+  --ds-on-danger: #ffffff;
+  --ds-danger-bg: rgba(192, 56, 44, 0.16);
+  --ds-danger-bg-hover: rgba(192, 56, 44, 0.24);
+  --ds-danger-text: #f27e70;
+  --ds-warning-bg: rgba(216, 166, 87, 0.14);
+  --ds-warning-text: #e2b468;
+  --ds-success-bg: rgba(77, 168, 122, 0.14);
+  --ds-success-text: #5bc08c;
+  --ds-diff-add-bg: rgba(77, 168, 122, 0.15);
+  --ds-diff-add-text: #5bc08c;
+  --ds-diff-del-bg: rgba(192, 56, 44, 0.16);
+  --ds-diff-del-text: #f27e70;
 
   /* Scrollbars */
-  --ds-scrollbar-thumb: rgba(255, 255, 255, 0.14);
-  --ds-scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
+  --ds-scrollbar-thumb: rgba(244, 241, 234, 0.13);
+  --ds-scrollbar-thumb-hover: rgba(244, 241, 234, 0.25);
 }

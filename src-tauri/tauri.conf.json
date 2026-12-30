@@ -21,7 +21,7 @@
         "center": true,
         "visible": false,
         "decorations": false,
-        "backgroundColor": "#0A0A0A"
+        "backgroundColor": "#060605"
       },
       {
         "label": "splash",
@@ -34,7 +34,7 @@
         "decorations": false,
         "skipTaskbar": true,
         "alwaysOnTop": false,
-        "backgroundColor": "#0A0A0A"
+        "backgroundColor": "#060605"
       }
     ],
     "security": {
