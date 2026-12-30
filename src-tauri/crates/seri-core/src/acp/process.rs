@@ -7,6 +7,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 
 use crate::acp::types::{AcpError, AcpSpawnSpec};
+use crate::process::ProcessTreeGuard;
 
 const MAX_STDERR_BYTES: usize = 16 * 1024;
 
@@ -59,115 +60,9 @@ where
     });
 }
 
-#[cfg(windows)]
-mod os_tree {
-    use std::ffi::c_void;
-    use std::mem::size_of;
-
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
-
-    pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    pub struct AcpProcessTreeGuard {
-        job: HANDLE,
-    }
-
-    // SAFETY: Win32 job object handles are process-wide kernel handles safe to send/sync behind Mutex.
-    unsafe impl Send for AcpProcessTreeGuard {}
-    unsafe impl Sync for AcpProcessTreeGuard {}
-
-    impl AcpProcessTreeGuard {
-        pub fn attach(child: &tokio::process::Child) -> Option<Self> {
-            let raw_proc = child.raw_handle()?;
-            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if job.is_null() {
-                return None;
-            }
-
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-
-            let configured = unsafe {
-                SetInformationJobObject(
-                    job,
-                    JobObjectExtendedLimitInformation,
-                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
-                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                )
-            };
-            if configured == 0 {
-                unsafe {
-                    CloseHandle(job);
-                }
-                return None;
-            }
-
-            let assigned = unsafe { AssignProcessToJobObject(job, raw_proc as HANDLE) };
-            if assigned == 0 {
-                unsafe {
-                    CloseHandle(job);
-                }
-                return None;
-            }
-
-            Some(Self { job })
-        }
-
-        pub fn kill_tree(&self) {
-            if !self.job.is_null() {
-                unsafe {
-                    TerminateJobObject(self.job, 1);
-                }
-            }
-        }
-    }
-
-    impl Drop for AcpProcessTreeGuard {
-        fn drop(&mut self) {
-            if !self.job.is_null() {
-                unsafe {
-                    CloseHandle(self.job);
-                }
-                self.job = std::ptr::null_mut();
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-mod os_tree {
-    pub struct AcpProcessTreeGuard {
-        pgid: Option<libc::pid_t>,
-    }
-
-    impl AcpProcessTreeGuard {
-        pub fn attach(child: &tokio::process::Child) -> Option<Self> {
-            let pgid = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok());
-            Some(Self { pgid })
-        }
-
-        pub fn kill_tree(&self) {
-            if let Some(pgid) = self.pgid {
-                if pgid > 0 {
-                    unsafe {
-                        libc::kill(-pgid, libc::SIGKILL);
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub use os_tree::AcpProcessTreeGuard;
-
 pub struct SpawnedAcpChild {
     pub child: Child,
-    pub tree_guard: Option<AcpProcessTreeGuard>,
+    pub tree_guard: Option<ProcessTreeGuard>,
 }
 
 pub fn spawn_acp_process(spec: &AcpSpawnSpec) -> Result<SpawnedAcpChild, AcpError> {
@@ -193,7 +88,7 @@ pub fn spawn_acp_process(spec: &AcpSpawnSpec) -> Result<SpawnedAcpChild, AcpErro
 
     #[cfg(windows)]
     {
-        cmd.creation_flags(os_tree::CREATE_NO_WINDOW);
+        cmd.creation_flags(crate::process::CREATE_NO_WINDOW);
     }
 
     #[cfg(unix)]
@@ -213,6 +108,6 @@ pub fn spawn_acp_process(spec: &AcpSpawnSpec) -> Result<SpawnedAcpChild, AcpErro
             spec.program.display()
         ))
     })?;
-    let tree_guard = AcpProcessTreeGuard::attach(&child);
+    let tree_guard = ProcessTreeGuard::attach(&child);
     Ok(SpawnedAcpChild { child, tree_guard })
 }
