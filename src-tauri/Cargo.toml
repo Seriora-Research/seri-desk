@@ -7,6 +7,7 @@ members = [
   "crates/seri-tools",
   "crates/seri-extensions",
   "crates/seri-core",
+  "crates/seri-terminal",
   "crates/seri-voice",
   "crates/seri-connectors",
 ]
@@ -57,6 +58,8 @@ tokio-tungstenite = "0.26"
 tokio-util = "0.7"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+vt100 = "0.18"
+vte = "0.15"
 zstd = "0.13"
 
 [package]
@@ -106,6 +109,9 @@ tokio.workspace = true
 tokio-util.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Power"] }
