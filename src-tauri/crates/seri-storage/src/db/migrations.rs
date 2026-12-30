@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 25;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 26;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -913,6 +913,10 @@ CREATE INDEX IF NOT EXISTS idx_review_proposals_status
     ON review_proposals(status, created_at_ms DESC);
 "#;
 
+pub(super) const MIGRATION_V26_SQL: &str = r#"
+ALTER TABLE schedules ADD COLUMN reflex_params_json TEXT NOT NULL DEFAULT '{}';
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1132,6 +1136,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V25_SQL)?;
         tx.pragma_update(None, "user_version", 25i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 26 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V26_SQL)?;
+        tx.pragma_update(None, "user_version", 26i64)?;
         tx.commit()?;
         migrated = true;
     }

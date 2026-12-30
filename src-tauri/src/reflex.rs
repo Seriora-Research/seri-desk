@@ -838,6 +838,8 @@ pub(crate) async fn run_reflex_scheduled_impl(
     state: &AppState,
     reflex_id: &str,
     max_duration_seconds: u32,
+    param_values: BTreeMap<String, String>,
+    custom_executor: Option<Arc<dyn ToolExecutor>>,
     run_cancel: CancellationToken,
 ) -> Result<ScheduledReflexOutcome, String> {
     let trimmed = reflex_id.trim();
@@ -858,39 +860,42 @@ pub(crate) async fn run_reflex_scheduled_impl(
         .ok_or_else(|| format!("Project '{}' not found.", reflex.project_id))?;
 
     let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
-    let effective_policy =
-        headless_reflex_policy(resolve_effective_policy(&state.db, &project.id)?);
-    let effective_extensions = state
-        .plugins
-        .resolve_effective_extensions(&state.db, &project.id, &workspace_roots)
-        .unwrap_or_default();
-    let hook_runner = Arc::new(HookRunner::with_shared_cache(
-        state.db.clone(),
-        project.id.clone(),
-        workspace_roots.clone(),
-        effective_extensions.hook_dirs.clone(),
-        state.hook_cache.clone(),
-    ));
+    let executor: Arc<dyn ToolExecutor> = match custom_executor {
+        Some(exec) => exec,
+        None => {
+            let effective_policy =
+                headless_reflex_policy(resolve_effective_policy(&state.db, &project.id)?);
+            let effective_extensions = state
+                .plugins
+                .resolve_effective_extensions(&state.db, &project.id, &workspace_roots)
+                .unwrap_or_default();
+            let hook_runner = Arc::new(HookRunner::with_shared_cache(
+                state.db.clone(),
+                project.id.clone(),
+                workspace_roots.clone(),
+                effective_extensions.hook_dirs.clone(),
+                state.hook_cache.clone(),
+            ));
 
-    let tool_suite = {
-        let suite = ToolSuite::new_with_http_client(
-            workspace_roots.clone(),
-            effective_policy,
-            InterruptGate::new(),
-            state.web_http_client.clone(),
-        )
-        .with_headless_deny_approvals(true)
-        .with_eol_cache(Arc::clone(&state.eol_cache))
-        .with_lsp_manager(Arc::clone(&state.lsp))
-        .with_browser_manager(Arc::clone(&state.browser))
-        .with_web_search_config(resolve_web_search_config(state))
-        .with_checkpoint_store(Arc::clone(&state.checkpoints))
-        .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
-        .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);
-        suite
-            .set_turn_origin(seri_tools::TurnOrigin::Scheduled)
-            .await;
-        Arc::new(suite)
+            let suite = ToolSuite::new_with_http_client(
+                workspace_roots.clone(),
+                effective_policy,
+                InterruptGate::new(),
+                state.web_http_client.clone(),
+            )
+            .with_headless_deny_approvals(true)
+            .with_eol_cache(Arc::clone(&state.eol_cache))
+            .with_lsp_manager(Arc::clone(&state.lsp))
+            .with_browser_manager(Arc::clone(&state.browser))
+            .with_web_search_config(resolve_web_search_config(state))
+            .with_checkpoint_store(Arc::clone(&state.checkpoints))
+            .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
+            .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);
+            suite
+                .set_turn_origin(seri_tools::TurnOrigin::Scheduled)
+                .await;
+            Arc::new(suite)
+        }
     };
 
     let ui_state = state.clone();
@@ -911,8 +916,8 @@ pub(crate) async fn run_reflex_scheduled_impl(
         state,
         &reflex,
         workspace_roots,
-        BTreeMap::new(),
-        tool_suite as Arc<dyn ToolExecutor>,
+        param_values,
+        executor,
         None,
         ReflexIsolationMode::Live,
         None,

@@ -101,6 +101,7 @@ export function AutomationCreateModal() {
   const [prompt, setPrompt] = useState("");
   const [targetKind, setTargetKind] = useState<ScheduleTargetKind>("prompt");
   const [reflexId, setReflexId] = useState<string>("");
+  const [reflexParams, setReflexParams] = useState<Record<string, string>>({});
   const [preset, setPreset] = useState<VisualSchedulePreset>("weekdays");
   const [timeHHMM, setTimeHHMM] = useState("09:00");
   const [weekday, setWeekday] = useState(1);
@@ -141,6 +142,13 @@ export function AutomationCreateModal() {
       setPrompt(editingSchedule.prompt);
       setTargetKind(editingSchedule.targetKind);
       setReflexId(editingSchedule.reflexId ?? "");
+      setReflexParams(
+        Object.fromEntries(
+          Object.entries(editingSchedule.reflexParams ?? {}).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          ),
+        ),
+      );
       const visual = parseScheduleToVisual(
         editingSchedule.cadenceKind,
         editingSchedule.cadenceValue,
@@ -190,6 +198,7 @@ export function AutomationCreateModal() {
     setPrompt("");
     setTargetKind("prompt");
     setReflexId(reflexes[0]?.id ?? "");
+    setReflexParams({});
     setPreset("weekdays");
     setTimeHHMM("09:00");
     setWeekday(1);
@@ -477,6 +486,7 @@ export function AutomationCreateModal() {
           prompt: targetKind === "reflex" ? "" : trimmedPrompt,
           targetKind,
           reflexId: targetKind === "reflex" ? reflexId : null,
+          reflexParams: targetKind === "reflex" ? reflexParams : {},
           cadenceKind,
           cadenceValue: cadenceValue.trim(),
           timezone: resolvedTz,
@@ -495,6 +505,7 @@ export function AutomationCreateModal() {
           prompt: targetKind === "reflex" ? "" : trimmedPrompt,
           targetKind,
           reflexId: targetKind === "reflex" ? reflexId : null,
+          reflexParams: targetKind === "reflex" ? reflexParams : {},
           cadenceKind,
           cadenceValue: cadenceValue.trim(),
           timezone: resolvedTz,
@@ -868,26 +879,77 @@ export function AutomationCreateModal() {
                   className="ds-input w-full resize-none px-3 py-2 text-[12.5px] leading-relaxed"
                 />
               ) : (
-                <select
-                  value={reflexId}
-                  data-testid="automation-reflex-select"
-                  onChange={(e) => setReflexId(e.target.value)}
-                  className="ds-input h-8 px-2.5 text-[12.5px]"
-                >
-                  {reflexes.length === 0 ? (
-                    <option value="">No compiled Reflexes in this project</option>
-                  ) : (
-                    reflexes.map((r) => (
-                      <option
-                        key={r.id}
-                        value={r.id}
-                        className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                <div className="flex flex-col gap-2">
+                  <select
+                    value={reflexId}
+                    data-testid="automation-reflex-select"
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setReflexId(nextId);
+                      const chosen = reflexes.find((r) => r.id === nextId);
+                      if (chosen) {
+                        const defaults: Record<string, string> = {};
+                        for (const p of chosen.params) {
+                          if (p.defaultValue) {
+                            defaults[p.name] = p.defaultValue;
+                          }
+                        }
+                        setReflexParams(defaults);
+                      }
+                    }}
+                    className="ds-input h-8 px-2.5 text-[12.5px]"
+                  >
+                    {reflexes.length === 0 ? (
+                      <option value="">No compiled Reflexes in this project</option>
+                    ) : (
+                      reflexes.map((r) => (
+                        <option
+                          key={r.id}
+                          value={r.id}
+                          className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
+                        >
+                          {r.name} ({r.steps.length} steps · 0 tokens)
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  {(() => {
+                    const chosenReflex = reflexes.find((r) => r.id === reflexId);
+                    if (!chosenReflex || chosenReflex.params.length === 0) return null;
+                    return (
+                      <div
+                        data-testid="automation-reflex-params"
+                        className="flex flex-col gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] p-2.5"
                       >
-                        {r.name} ({r.steps.length} steps · 0 tokens)
-                      </option>
-                    ))
-                  )}
-                </select>
+                        <span className="text-[11px] font-medium text-[var(--ds-text-muted)]">
+                          Static parameters for this Reflex
+                        </span>
+                        {chosenReflex.params.map((param) => (
+                          <div key={param.name} className="flex flex-col gap-1">
+                            <label
+                              htmlFor={`reflex-param-${param.name}`}
+                              className="text-[11px] text-[var(--ds-text-secondary)]"
+                            >
+                              {param.label || param.name}
+                            </label>
+                            <Input
+                              id={`reflex-param-${param.name}`}
+                              value={reflexParams[param.name] ?? param.defaultValue ?? ""}
+                              placeholder={param.defaultValue ?? `Value for ${param.name}`}
+                              onChange={(e) =>
+                                setReflexParams((prev) => ({
+                                  ...prev,
+                                  [param.name]: e.target.value,
+                                }))
+                              }
+                              className="h-7 font-mono text-[11.5px]"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
               )}
             </div>
 

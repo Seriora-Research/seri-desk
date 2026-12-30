@@ -53,6 +53,8 @@ use crate::state::{AppState, SCHEDULE_RUN_UPDATED_EVENT, SCHEDULE_UPDATED_EVENT}
 
 pub const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(15);
 const SCHEDULER_PRUNE_INTERVAL_MS: i64 = 60 * 60 * 1_000;
+const WATCHER_POLL_INTERVAL_MS: i64 = 60 * 1_000;
+const WATCHER_TOOL_TIMEOUT: Duration = Duration::from_secs(20);
 const SCHEDULED_SUMMARY_MAX_CHARS: usize = 4_000;
 const SCHEDULED_CONNECTOR_TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CONCURRENT_AUTOMATION_RUNS: usize = 2;
@@ -1246,7 +1248,7 @@ pub async fn execute_claimed_schedule_run(
                 return Ok(finished);
             }
         }
-        let outcome = run_scheduled_reflex_inner(state, &schedule, run_cancel).await;
+        let outcome = run_scheduled_reflex_inner(state, &schedule, run_cancel, false).await;
         let finished = record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
             .map_err(|err| err.to_string())?;
         emit_schedule_updated(state, &finished.0);
@@ -1321,19 +1323,26 @@ pub async fn run_schedule_preview_impl(
     let run_cancel = state.scheduler_cancel.child_token();
 
     if schedule.target_kind == ScheduleTargetKind::Reflex {
-        let outcome = run_scheduled_reflex_inner(state, &schedule, run_cancel).await;
+        let outcome = run_scheduled_reflex_inner(state, &schedule, run_cancel, true).await;
         return Ok(match outcome {
-            RunOutcome::Ok { summary } | RunOutcome::OkWithTelemetry { summary, .. } => {
-                AutomationPreviewResult {
-                    schedule_id: schedule.id,
-                    status: "ok".to_string(),
-                    summary,
-                    error: None,
-                    was_quiet: false,
-                    would_deliver_to,
-                    session_id: None,
-                }
-            }
+            RunOutcome::Ok { summary } => AutomationPreviewResult {
+                schedule_id: schedule.id,
+                status: "ok".to_string(),
+                summary,
+                error: None,
+                was_quiet: false,
+                would_deliver_to,
+                session_id: None,
+            },
+            RunOutcome::OkWithTelemetry { summary, telemetry } => AutomationPreviewResult {
+                schedule_id: schedule.id,
+                status: "ok".to_string(),
+                summary,
+                error: None,
+                was_quiet: telemetry.was_quiet,
+                would_deliver_to,
+                session_id: None,
+            },
             RunOutcome::TimedOut { error } => AutomationPreviewResult {
                 schedule_id: schedule.id,
                 status: "timed-out".to_string(),
@@ -1407,10 +1416,210 @@ pub async fn run_schedule_preview_impl(
     })
 }
 
+async fn build_scheduled_connector_executor(
+    state: &AppState,
+    schedule: &ScheduleRecord,
+    workspace_roots: &[PathBuf],
+    effective_extensions: &seri_extensions::EffectiveExtensions,
+    effective_policy: &PermissionPolicy,
+    dry_run_preview: bool,
+    cancel: &CancellationToken,
+) -> (ScheduledConnectorToolExecutor, Arc<Vec<String>>) {
+    let hook_runner = Arc::new(HookRunner::with_shared_cache(
+        state.db.clone(),
+        schedule.project_id.clone(),
+        workspace_roots.to_vec(),
+        effective_extensions.hook_dirs.clone(),
+        state.hook_cache.clone(),
+    ));
+    let allow_readonly_connectors = effective_policy.connector_read != CategoryAction::Deny;
+    let mut ro_connector_accounts: Vec<String> = Vec::new();
+    let mut rw_connector_accounts: Vec<String> = Vec::new();
+    let mut staged_write_connector_accounts = std::collections::HashSet::new();
+    let mut ro_mcp_names = std::collections::HashSet::new();
+    let mut rw_mcp_names = std::collections::HashSet::new();
+    let mut staged_write_mcp_servers = std::collections::HashSet::new();
+
+    for grant in &schedule.capability_grants {
+        match grant {
+            AutomationCapabilityGrant::ConnectorAccount {
+                account_id,
+                read_only,
+                ..
+            } => {
+                if *read_only {
+                    ro_connector_accounts.push(account_id.clone());
+                } else {
+                    rw_connector_accounts.push(account_id.clone());
+                    staged_write_connector_accounts.insert(account_id.clone());
+                }
+            }
+            AutomationCapabilityGrant::McpServer {
+                server_name,
+                read_only,
+            } => {
+                if *read_only {
+                    ro_mcp_names.insert(server_name.clone());
+                } else {
+                    rw_mcp_names.insert(server_name.clone());
+                    staged_write_mcp_servers.insert(server_name.clone());
+                }
+            }
+        }
+    }
+
+    let discovery_env = seri_connectors::ConnectorDiscoveryEnv {
+        registry: &state.connectors_registry,
+        db: &state.db,
+        secrets: &state.secrets,
+        oauth: &state.oauth,
+        mcp: &state.mcp,
+        http: state.provider_client.http_client(),
+        allow_http_loopback: cfg!(debug_assertions),
+    };
+    let mut readonly_connector_tools = if !allow_readonly_connectors {
+        seri_connectors::ProjectConnectorTools::default()
+    } else if !ro_connector_accounts.is_empty() || !rw_connector_accounts.is_empty() {
+        let mut combined = seri_connectors::ProjectConnectorTools::default();
+        if !ro_connector_accounts.is_empty() {
+            let ro = seri_connectors::discover_connector_tools_for_accounts(
+                &discovery_env,
+                &ro_connector_accounts,
+                true,
+            )
+            .await;
+            combined.definitions.extend(ro.definitions);
+            combined.by_name.extend(ro.by_name);
+        }
+        if !rw_connector_accounts.is_empty() {
+            let rw = seri_connectors::discover_connector_tools_for_accounts(
+                &discovery_env,
+                &rw_connector_accounts,
+                false,
+            )
+            .await;
+            for def in rw.definitions {
+                if !combined.by_name.contains_key(&def.name) {
+                    combined.definitions.push(def);
+                }
+            }
+            for (k, v) in rw.by_name {
+                combined.by_name.entry(k).or_insert(v);
+            }
+        }
+        combined
+    } else if schedule.capability_grants.is_empty() {
+        seri_connectors::discover_project_connector_tools(&discovery_env, &schedule.project_id)
+            .await
+    } else {
+        seri_connectors::ProjectConnectorTools::default()
+    };
+    readonly_connector_tools
+        .definitions
+        .retain(|d| readonly_connector_tools.by_name.contains_key(&d.name));
+
+    let mut readonly_mcp_tools = McpToolRegistry::default();
+    if effective_policy.mcp != CategoryAction::Deny
+        && (!ro_mcp_names.is_empty() || !rw_mcp_names.is_empty())
+    {
+        if !ro_mcp_names.is_empty() {
+            let scoped_ro: Vec<_> = effective_extensions
+                .mcp_servers
+                .iter()
+                .filter(|spec| ro_mcp_names.contains(&spec.name))
+                .cloned()
+                .collect();
+            let ro_reg = discover_turn_mcp_tools(
+                &state.mcp,
+                &state.db,
+                &scoped_ro,
+                Some(&McpToolScopeFilter {
+                    server_name: None,
+                    read_only_only: true,
+                }),
+                cancel,
+            )
+            .await;
+            readonly_mcp_tools.definitions.extend(ro_reg.definitions);
+            readonly_mcp_tools
+                .by_qualified_name
+                .extend(ro_reg.by_qualified_name);
+        }
+        if !rw_mcp_names.is_empty() {
+            let scoped_rw: Vec<_> = effective_extensions
+                .mcp_servers
+                .iter()
+                .filter(|spec| rw_mcp_names.contains(&spec.name))
+                .cloned()
+                .collect();
+            let rw_reg = discover_turn_mcp_tools(
+                &state.mcp,
+                &state.db,
+                &scoped_rw,
+                Some(&McpToolScopeFilter {
+                    server_name: None,
+                    read_only_only: false,
+                }),
+                cancel,
+            )
+            .await;
+            for def in rw_reg.definitions {
+                if !readonly_mcp_tools.by_qualified_name.contains_key(&def.name) {
+                    readonly_mcp_tools.definitions.push(def);
+                }
+            }
+            for (k, v) in rw_reg.by_qualified_name {
+                readonly_mcp_tools.by_qualified_name.entry(k).or_insert(v);
+            }
+        }
+    }
+
+    let known_secret_literals = Arc::new(crate::credentials::collect_known_secret_literals(state));
+    let tool_suite = {
+        let suite = ToolSuite::new_with_http_client(
+            workspace_roots.to_vec(),
+            scheduled_permission_policy(
+                schedule.allow_web_tools,
+                allow_readonly_connectors,
+                effective_policy,
+            ),
+            InterruptGate::new(),
+            state.web_http_client.clone(),
+        )
+        .with_headless_deny_approvals(true)
+        .with_eol_cache(Arc::clone(&state.eol_cache))
+        .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
+        .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);
+        suite
+            .set_turn_origin(seri_tools::TurnOrigin::Scheduled)
+            .await;
+        if schedule.allow_web_tools {
+            suite.with_web_search_config(resolve_web_search_config(state))
+        } else {
+            suite
+        }
+    };
+    let executor = ScheduledConnectorToolExecutor {
+        inner: ScheduledToolExecutor::new(tool_suite, schedule.allow_web_tools),
+        state: state.clone(),
+        schedule_id: schedule.id.clone(),
+        schedule_name: schedule.name.clone(),
+        project_id: schedule.project_id.clone(),
+        dry_run_preview,
+        readonly_connector_tools,
+        staged_write_connector_accounts,
+        readonly_mcp_tools,
+        staged_write_mcp_servers,
+        known_secret_literals: Arc::clone(&known_secret_literals),
+    };
+    (executor, known_secret_literals)
+}
+
 async fn run_scheduled_reflex_inner(
     state: &AppState,
     schedule: &ScheduleRecord,
     run_cancel: CancellationToken,
+    dry_run_preview: bool,
 ) -> RunOutcome {
     let Some(reflex_id) = schedule
         .reflex_id
@@ -1423,11 +1632,48 @@ async fn run_scheduled_reflex_inner(
         };
     };
 
+    let project = match state.db.get_project(&schedule.project_id) {
+        Ok(Some(proj)) => proj,
+        Ok(None) => {
+            return RunOutcome::Failed {
+                error: format!("Project '{}' not found.", schedule.project_id),
+            };
+        }
+        Err(err) => {
+            return RunOutcome::Failed {
+                error: err.to_string(),
+            };
+        }
+    };
+    let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let effective_policy = match resolve_effective_policy(&state.db, &schedule.project_id) {
+        Ok(policy) => policy,
+        Err(error) => return RunOutcome::Failed { error },
+    };
+    let mut effective_extensions = state
+        .plugins
+        .resolve_effective_extensions(&state.db, &schedule.project_id, &workspace_roots)
+        .unwrap_or_default();
+    crate::extensions::merge_user_mcp_servers(state, &mut effective_extensions.mcp_servers);
+
+    let (scheduled_executor, known_secret_literals) = build_scheduled_connector_executor(
+        state,
+        schedule,
+        &workspace_roots,
+        &effective_extensions,
+        &effective_policy,
+        dry_run_preview,
+        &run_cancel,
+    )
+    .await;
+
     match crate::reflex::run_reflex_scheduled_impl(
         state,
         reflex_id,
         schedule.max_duration_seconds,
-        run_cancel,
+        schedule.reflex_params.clone(),
+        Some(Arc::new(scheduled_executor) as Arc<dyn ToolExecutor>),
+        run_cancel.clone(),
     )
     .await
     {
@@ -1453,12 +1699,42 @@ async fn run_scheduled_reflex_inner(
                 })
                 .count();
             match run.status {
-                ReflexRunStatus::Succeeded | ReflexRunStatus::Healed => RunOutcome::Ok {
-                    summary: format!(
+                ReflexRunStatus::Succeeded | ReflexRunStatus::Healed => {
+                    let mut raw_summary = format!(
                         "Reflex \"{reflex_name}\" completed ({passed_steps}/{total_steps} steps, {} tokens).",
                         run.total_tokens
-                    ),
-                },
+                    );
+                    if let Some(last_out) = run
+                        .step_results
+                        .iter()
+                        .rev()
+                        .find(|s| !s.output_preview.trim().is_empty())
+                    {
+                        raw_summary.push_str("\n\n");
+                        raw_summary.push_str(last_out.output_preview.trim());
+                    }
+                    let (was_quiet, summary, delivery_receipts) = deliver_automation_result(
+                        state,
+                        schedule,
+                        &raw_summary,
+                        &known_secret_literals,
+                        dry_run_preview,
+                        run_cancel,
+                    )
+                    .await;
+                    let dedupe_hash = Some(blake3::hash(summary.as_bytes()).to_hex().to_string());
+                    RunOutcome::OkWithTelemetry {
+                        summary,
+                        telemetry: RunTelemetry {
+                            input_tokens: u64::from(run.total_tokens),
+                            output_tokens: 0,
+                            cost_usd: 0.0,
+                            dedupe_hash,
+                            delivery_receipts,
+                            was_quiet,
+                        },
+                    }
+                }
                 ReflexRunStatus::Cancelled => RunOutcome::Failed {
                     error: format!("Scheduled Reflex \"{reflex_name}\" was cancelled."),
                 },
@@ -1668,193 +1944,16 @@ async fn run_scheduled_turn_inner(
         Ok(policy) => policy,
         Err(error) => return RunOutcome::Failed { error },
     };
-    let hook_runner = Arc::new(HookRunner::with_shared_cache(
-        state.db.clone(),
-        schedule.project_id.clone(),
-        workspace_roots.clone(),
-        effective_extensions.hook_dirs.clone(),
-        state.hook_cache.clone(),
-    ));
-    let allow_readonly_connectors = effective_policy.connector_read != CategoryAction::Deny;
-    let mut ro_connector_accounts: Vec<String> = Vec::new();
-    let mut rw_connector_accounts: Vec<String> = Vec::new();
-    let mut staged_write_connector_accounts = std::collections::HashSet::new();
-    let mut ro_mcp_names = std::collections::HashSet::new();
-    let mut rw_mcp_names = std::collections::HashSet::new();
-    let mut staged_write_mcp_servers = std::collections::HashSet::new();
-
-    for grant in &schedule.capability_grants {
-        match grant {
-            AutomationCapabilityGrant::ConnectorAccount {
-                account_id,
-                read_only,
-                ..
-            } => {
-                if *read_only {
-                    ro_connector_accounts.push(account_id.clone());
-                } else {
-                    rw_connector_accounts.push(account_id.clone());
-                    staged_write_connector_accounts.insert(account_id.clone());
-                }
-            }
-            AutomationCapabilityGrant::McpServer {
-                server_name,
-                read_only,
-            } => {
-                if *read_only {
-                    ro_mcp_names.insert(server_name.clone());
-                } else {
-                    rw_mcp_names.insert(server_name.clone());
-                    staged_write_mcp_servers.insert(server_name.clone());
-                }
-            }
-        }
-    }
-
-    let discovery_env = seri_connectors::ConnectorDiscoveryEnv {
-        registry: &state.connectors_registry,
-        db: &state.db,
-        secrets: &state.secrets,
-        oauth: &state.oauth,
-        mcp: &state.mcp,
-        http: state.provider_client.http_client(),
-        allow_http_loopback: cfg!(debug_assertions),
-    };
-    let mut readonly_connector_tools = if !allow_readonly_connectors {
-        seri_connectors::ProjectConnectorTools::default()
-    } else if !ro_connector_accounts.is_empty() || !rw_connector_accounts.is_empty() {
-        let mut combined = seri_connectors::ProjectConnectorTools::default();
-        if !ro_connector_accounts.is_empty() {
-            let ro = seri_connectors::discover_connector_tools_for_accounts(
-                &discovery_env,
-                &ro_connector_accounts,
-                true,
-            )
-            .await;
-            combined.definitions.extend(ro.definitions);
-            combined.by_name.extend(ro.by_name);
-        }
-        if !rw_connector_accounts.is_empty() {
-            let rw = seri_connectors::discover_connector_tools_for_accounts(
-                &discovery_env,
-                &rw_connector_accounts,
-                false,
-            )
-            .await;
-            for def in rw.definitions {
-                if !combined.by_name.contains_key(&def.name) {
-                    combined.definitions.push(def);
-                }
-            }
-            for (k, v) in rw.by_name {
-                combined.by_name.entry(k).or_insert(v);
-            }
-        }
-        combined
-    } else if schedule.capability_grants.is_empty() {
-        seri_connectors::discover_project_connector_tools(&discovery_env, &schedule.project_id)
-            .await
-    } else {
-        seri_connectors::ProjectConnectorTools::default()
-    };
-    readonly_connector_tools
-        .definitions
-        .retain(|d| readonly_connector_tools.by_name.contains_key(&d.name));
-
-    let mut readonly_mcp_tools = McpToolRegistry::default();
-    if effective_policy.mcp != CategoryAction::Deny
-        && (!ro_mcp_names.is_empty() || !rw_mcp_names.is_empty())
-    {
-        if !ro_mcp_names.is_empty() {
-            let scoped_ro: Vec<_> = effective_extensions
-                .mcp_servers
-                .iter()
-                .filter(|spec| ro_mcp_names.contains(&spec.name))
-                .cloned()
-                .collect();
-            let ro_reg = discover_turn_mcp_tools(
-                &state.mcp,
-                &state.db,
-                &scoped_ro,
-                Some(&McpToolScopeFilter {
-                    server_name: None,
-                    read_only_only: true,
-                }),
-                &cancel,
-            )
-            .await;
-            readonly_mcp_tools.definitions.extend(ro_reg.definitions);
-            readonly_mcp_tools
-                .by_qualified_name
-                .extend(ro_reg.by_qualified_name);
-        }
-        if !rw_mcp_names.is_empty() {
-            let scoped_rw: Vec<_> = effective_extensions
-                .mcp_servers
-                .iter()
-                .filter(|spec| rw_mcp_names.contains(&spec.name))
-                .cloned()
-                .collect();
-            let rw_reg = discover_turn_mcp_tools(
-                &state.mcp,
-                &state.db,
-                &scoped_rw,
-                Some(&McpToolScopeFilter {
-                    server_name: None,
-                    read_only_only: false,
-                }),
-                &cancel,
-            )
-            .await;
-            for def in rw_reg.definitions {
-                if !readonly_mcp_tools.by_qualified_name.contains_key(&def.name) {
-                    readonly_mcp_tools.definitions.push(def);
-                }
-            }
-            for (k, v) in rw_reg.by_qualified_name {
-                readonly_mcp_tools.by_qualified_name.entry(k).or_insert(v);
-            }
-        }
-    }
-
-    let known_secret_literals = Arc::new(crate::credentials::collect_known_secret_literals(state));
-    let tool_suite = {
-        let suite = ToolSuite::new_with_http_client(
-            workspace_roots,
-            scheduled_permission_policy(
-                schedule.allow_web_tools,
-                allow_readonly_connectors,
-                &effective_policy,
-            ),
-            InterruptGate::new(),
-            state.web_http_client.clone(),
-        )
-        .with_headless_deny_approvals(true)
-        .with_eol_cache(Arc::clone(&state.eol_cache))
-        .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
-        .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);
-        suite
-            .set_turn_origin(seri_tools::TurnOrigin::Scheduled)
-            .await;
-        if schedule.allow_web_tools {
-            suite.with_web_search_config(resolve_web_search_config(state))
-        } else {
-            suite
-        }
-    };
-    let scheduled_tools = ScheduledConnectorToolExecutor {
-        inner: ScheduledToolExecutor::new(tool_suite, schedule.allow_web_tools),
-        state: state.clone(),
-        schedule_id: schedule.id.clone(),
-        schedule_name: schedule.name.clone(),
-        project_id: schedule.project_id.clone(),
+    let (scheduled_tools, known_secret_literals) = build_scheduled_connector_executor(
+        state,
+        schedule,
+        &workspace_roots,
+        &effective_extensions,
+        &effective_policy,
         dry_run_preview,
-        readonly_connector_tools,
-        staged_write_connector_accounts,
-        readonly_mcp_tools,
-        staged_write_mcp_servers,
-        known_secret_literals: Arc::clone(&known_secret_literals),
-    };
+        &cancel,
+    )
+    .await;
 
     let streamer = ProviderModelStreamer::new(state.provider_client.clone(), target.adapter);
     let summarizer =
@@ -1944,6 +2043,162 @@ pub async fn run_schedule_now_impl(
 pub type ScheduledRunFinishedCallback =
     Arc<dyn Fn(&AppHandle, &ScheduleRecord, &ScheduleRunRecord) + Send + Sync>;
 
+fn has_no_required_args(schema: &serde_json::Value) -> bool {
+    schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| arr.is_empty())
+        .unwrap_or(true)
+}
+
+/// Polls integration sub-threads that configured `watch_interval_mins` using 0-token diff cursors.
+/// Unchanged polls only refresh `digest_updated_at_ms` without spending LLM tokens or bumping unread badges.
+pub(crate) async fn poll_due_integration_watchers(
+    state: &AppState,
+    cancel: &CancellationToken,
+) -> usize {
+    let now = now_ms();
+    let due = match state.db.list_due_integration_watchers(now) {
+        Ok(list) => list,
+        Err(_) => return 0,
+    };
+    if due.is_empty() {
+        return 0;
+    }
+
+    let known_literals = crate::credentials::collect_known_secret_literals(state);
+    let discovery_env = seri_connectors::ConnectorDiscoveryEnv {
+        registry: &state.connectors_registry,
+        db: &state.db,
+        secrets: &state.secrets,
+        oauth: &state.oauth,
+        mcp: &state.mcp,
+        http: state.provider_client.http_client(),
+        allow_http_loopback: cfg!(debug_assertions),
+    };
+
+    let mut updated_count = 0usize;
+    for watcher in due {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let Some(account_id) = watcher.account_id.as_deref() else {
+            let _ = state
+                .db
+                .touch_integration_thread_checked(&watcher.session_id, now);
+            continue;
+        };
+
+        let tools = seri_connectors::discover_connector_tools_for_accounts(
+            &discovery_env,
+            &[account_id.to_string()],
+            true,
+        )
+        .await;
+        let candidate = tools.by_name.values().find(|entry| {
+            entry.spec.read_only
+                && has_no_required_args(&entry.spec.input_schema)
+                && (entry.spec.name.contains("list")
+                    || entry.spec.name.contains("recent")
+                    || entry.spec.name.contains("status")
+                    || entry.spec.name.contains("issue")
+                    || entry.spec.name.contains("search"))
+        });
+        let Some(entry) = candidate else {
+            let _ = state
+                .db
+                .touch_integration_thread_checked(&watcher.session_id, now);
+            continue;
+        };
+        let Some(connector) = state.connectors_registry.get(&entry.account.connector_id) else {
+            let _ = state
+                .db
+                .touch_integration_thread_checked(&watcher.session_id, now);
+            continue;
+        };
+        let Some(adapter) = connector.as_tools() else {
+            let _ = state
+                .db
+                .touch_integration_thread_checked(&watcher.session_id, now);
+            continue;
+        };
+
+        let conn_ctx = crate::connectors::build_connector_context(state, entry.account.clone());
+        let call_cancel = cancel.child_token();
+        let res = tokio::time::timeout(
+            WATCHER_TOOL_TIMEOUT,
+            adapter.call_tool(
+                &conn_ctx,
+                &entry.spec.name,
+                serde_json::json!({}),
+                call_cancel.clone(),
+            ),
+        )
+        .await;
+        let Ok(Ok(tool_res)) = res else {
+            call_cancel.cancel();
+            let _ = state
+                .db
+                .touch_integration_thread_checked(&watcher.session_id, now);
+            continue;
+        };
+        if tool_res.is_error {
+            let _ = state
+                .db
+                .touch_integration_thread_checked(&watcher.session_id, now);
+            continue;
+        }
+
+        let clean_text =
+            seri_storage::redact::redact_outbound_egress(&tool_res.text, &known_literals).text;
+        let new_hash = blake3::hash(clean_text.as_bytes()).to_hex().to_string();
+        let cursor_key = format!("watcher:{}", watcher.session_id);
+        let prev_hash = state
+            .db
+            .get_connector_cursor(account_id, &cursor_key)
+            .ok()
+            .flatten();
+
+        if prev_hash.as_deref() == Some(new_hash.as_str()) {
+            let _ = state
+                .db
+                .touch_integration_thread_checked(&watcher.session_id, now);
+            continue;
+        }
+
+        let _ = state
+            .db
+            .set_connector_cursor(account_id, &cursor_key, &new_hash);
+        let first_line = clean_text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("Updated activity detected");
+        let is_first_baseline = prev_hash.is_none();
+        let digest = format!("{}: {}", entry.spec.name, first_line);
+        let _ = state.db.update_integration_thread_digest(
+            &watcher.session_id,
+            &digest,
+            !is_first_baseline,
+        );
+        if !is_first_baseline {
+            state.emit_ui_event(
+                "session-state-changed",
+                &serde_json::json!({
+                    "sessionId": watcher.session_id,
+                    "projectId": watcher.project_id,
+                    "agentState": "idle",
+                    "unreadMailCount": 0,
+                    "updatedAtMs": now,
+                }),
+            );
+        }
+        updated_count += 1;
+    }
+
+    updated_count
+}
+
 pub fn spawn_scheduler_loop(
     app: AppHandle,
     cancel: CancellationToken,
@@ -1960,6 +2215,7 @@ pub fn spawn_scheduler_loop(
 
         let mut last_tick_ms = boot_now;
         let mut last_prune_ms = boot_now;
+        let mut last_watcher_poll_ms = 0i64;
         let mut interval = tokio::time::interval(SCHEDULER_TICK_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval.tick().await;
@@ -1994,6 +2250,16 @@ pub fn spawn_scheduler_loop(
                             _ = cancel.cancelled() => break,
                             _ = tokio::time::sleep(POST_WAKE_GRACE_DELAY) => {}
                         }
+                    }
+
+                    if tick_now.saturating_sub(last_watcher_poll_ms) >= WATCHER_POLL_INTERVAL_MS {
+                        last_watcher_poll_ms = tick_now;
+                        let watcher_app = app.clone();
+                        let watcher_cancel = cancel.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = watcher_app.state::<AppState>();
+                            let _ = poll_due_integration_watchers(&state, &watcher_cancel).await;
+                        });
                     }
 
                     let claim_now = now_ms();
@@ -2631,5 +2897,106 @@ mod tests {
             Err(err) => err,
         };
         assert!(err.contains("never silently fall back to a metered API key"));
+    }
+
+    #[test]
+    fn schedule_persists_reflex_params_and_lists_due_integration_watchers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = seri_storage::Database::open(&dir.path().join("seri.db")).unwrap();
+        let project = db
+            .create_project(CreateProjectInput {
+                name: "Watchers".to_string(),
+                roots: vec![],
+            })
+            .unwrap();
+        let reflex = db
+            .save_reflex(seri_storage::models::SaveReflexInput {
+                id: None,
+                project_id: project.id.clone(),
+                name: "Branch Audit".to_string(),
+                description: "Audits target branch".to_string(),
+                source_session_id: None,
+                params: vec![seri_storage::models::ReflexParam {
+                    name: "branch".to_string(),
+                    label: "Target git branch".to_string(),
+                    default_value: "dev".to_string(),
+                    required: false,
+                }],
+                steps: vec![seri_storage::models::ReflexStep {
+                    id: "step-1".to_string(),
+                    label: "Check README".to_string(),
+                    tool_name: "read_file".to_string(),
+                    arguments_json: r#"{"path":"README.md"}"#.to_string(),
+                    assertions: vec![],
+                    continue_on_error: false,
+                }],
+                allow_self_heal: false,
+            })
+            .unwrap();
+        let mut params = std::collections::BTreeMap::new();
+        params.insert("branch".to_string(), "main".to_string());
+        let sched = db
+            .create_schedule(CreateScheduleInput {
+                project_id: project.id.clone(),
+                name: "Branch Reflex".to_string(),
+                prompt: String::new(),
+                target_kind: ScheduleTargetKind::Reflex,
+                reflex_id: Some(reflex.id.clone()),
+                reflex_params: Some(params.clone()),
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(sched.reflex_params, params);
+        let reloaded = db.get_schedule(&sched.id).unwrap().unwrap();
+        assert_eq!(
+            reloaded.reflex_params.get("branch").map(String::as_str),
+            Some("main")
+        );
+
+        let parent = db
+            .create_session(seri_storage::models::CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Parent".to_string()),
+            })
+            .unwrap();
+        let watched = db
+            .create_integration_thread_session(seri_storage::models::CreateIntegrationThreadInput {
+                project_id: project.id.clone(),
+                parent_session_id: Some(parent.id.clone()),
+                title: Some("Linear Watch".to_string()),
+                connector_id: "linear".to_string(),
+                account_id: None,
+                kind: seri_storage::models::IntegrationThreadKind::McpThread,
+                scope_label: "Linear Watch".to_string(),
+                scoped_tools_only: true,
+                read_only: true,
+                watch_interval_mins: Some(15),
+                model_provider: None,
+                model_id: None,
+                credential_kind: None,
+                credential_id: None,
+                reasoning_effort: None,
+            })
+            .unwrap();
+        let now = now_ms();
+        let due = db.list_due_integration_watchers(now).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].session_id, watched.id);
+
+        db.touch_integration_thread_checked(&watched.id, now)
+            .unwrap();
+        assert!(db
+            .list_due_integration_watchers(now + 60_000)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db.list_due_integration_watchers(now + 15 * 60_000 + 1)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }
