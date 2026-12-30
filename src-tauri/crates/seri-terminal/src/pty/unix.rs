@@ -1,4 +1,4 @@
-use std::ffi::{CStr, OsString};
+use std::ffi::CStr;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -476,6 +476,7 @@ fn query_process_cwd(pid: u32) -> Option<PathBuf> {
     if bytes.is_empty() {
         return None;
     }
+    use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
     Some(PathBuf::from(OsString::from_vec(bytes.to_vec())))
 }
