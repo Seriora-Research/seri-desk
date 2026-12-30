@@ -639,6 +639,8 @@ export type AuthFlowSpec = AuthFlowSpec_Serialize | AuthFlowSpec_Deserialize;
 export type AuthFlowSpec_Deserialize = 
 /**  Zero-config OAuth 2.1 PKCE using CIMD with automatic RFC 7591 DCR fallback. */
 { kind: "mcp-oauth"; mcpEndpointUrl: string; readonlyEndpointUrl?: string | null; fallbackScopes: string[]; scopesSummary: string[] } | 
+/**  Zero-auth public remote MCP server (1-click instant connect, no login required). */
+{ kind: "public-mcp"; mcpEndpointUrl: string; scopesSummary: string[] } | 
 /**  Standard OAuth 2.0 + PKCE with loopback callback. */
 { kind: "oauth-pkce"; authorizeUrl: string; tokenUrl: string; clientId?: string | null; scopes: string[]; scopesSummary: string[] } | 
 /**  RFC 8628 Device Authorization Flow (no client_secret, no loopback port). */
@@ -653,6 +655,8 @@ export type AuthFlowSpec_Deserialize =
 export type AuthFlowSpec_Serialize = 
 /**  Zero-config OAuth 2.1 PKCE using CIMD with automatic RFC 7591 DCR fallback. */
 { kind: "mcp-oauth"; mcpEndpointUrl: string; readonlyEndpointUrl: string | null; fallbackScopes: string[]; scopesSummary: string[] } | 
+/**  Zero-auth public remote MCP server (1-click instant connect, no login required). */
+{ kind: "public-mcp"; mcpEndpointUrl: string; scopesSummary: string[] } | 
 /**  Standard OAuth 2.0 + PKCE with loopback callback. */
 { kind: "oauth-pkce"; authorizeUrl: string; tokenUrl: string; clientId: string | null; scopes: string[]; scopesSummary: string[] } | 
 /**  RFC 8628 Device Authorization Flow (no client_secret, no loopback port). */

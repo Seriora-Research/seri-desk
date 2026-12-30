@@ -611,6 +611,91 @@ where
         return Ok(ConnectorAccountView::from(final_account));
     }
 
+    if let AuthFlowSpec::PublicMcp {
+        mcp_endpoint_url, ..
+    } = &mode.flow
+    {
+        let cfg = McpConnectorAccountConfig {
+            mcp_url: mcp_endpoint_url.clone(),
+            read_only: input.read_only,
+            oauth: None,
+            auth_header_name: None,
+            auth_header_prefix: None,
+        };
+        let config_json = serde_json::to_string(&cfg).map_err(|err| err.to_string())?;
+        let label = input
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| desc.display_name.clone());
+
+        let secret_id = format!(
+            "public-{}-{}",
+            input.connector_id,
+            &Uuid::new_v4().simple().to_string()[..12]
+        );
+        let account = state
+            .db
+            .create_connector_account(CreateConnectorAccountInput {
+                id: None,
+                connector_id: input.connector_id.clone(),
+                label,
+                auth_kind: "public-mcp".to_string(),
+                secret_id,
+                masked_hint: Some("Public MCP".to_string()),
+                external_identity_json: "{}".to_string(),
+                config_json,
+                enabled: true,
+                status: ConnectorStatus::Connected.as_str().to_string(),
+            })
+            .map_err(|err| err.to_string())?;
+
+        if mode.unlocked_capabilities.tools {
+            create_default_tool_binding(state, &account, input.project_id.as_deref());
+        }
+
+        let ctx = build_connector_context(state, account.clone());
+        let final_account = match connector
+            .verify_account(&ctx, CancellationToken::new())
+            .await
+        {
+            Ok(identity) => {
+                let id_json = serde_json::to_string(&identity).unwrap_or_else(|_| "{}".to_string());
+                state
+                    .db
+                    .update_connector_account(
+                        &account.id,
+                        UpdateConnectorAccountInput {
+                            external_identity_json: Some(id_json),
+                            status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                            last_error: Some(None),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap_or(account)
+            }
+            Err(_) => account,
+        };
+
+        emit_status_changed(
+            state,
+            &final_account.id,
+            &final_account.connector_id,
+            ConnectorStatus::Connected,
+            None,
+        );
+        emit_auth_progress(
+            state,
+            &ConnectorAuthProgressEvent::Completed {
+                connector_id: final_account.connector_id.clone(),
+                account_id: final_account.id.clone(),
+            },
+        );
+        return Ok(ConnectorAccountView::from(final_account));
+    }
+
     let (mcp_endpoint_url, fallback_scopes) = match &mode.flow {
         AuthFlowSpec::McpOAuth {
             mcp_endpoint_url,
@@ -1117,11 +1202,13 @@ pub async fn delete_connector_account_impl(
         .delete_connector_account(account_id)
         .map_err(|err| err.to_string())?;
     if let Some(acc) = existing {
-        if let Ok(key) = SecretKey::connector_credential(&acc.secret_id) {
-            let _ = state.secrets.delete(&key);
-        }
-        if let Ok(key) = SecretKey::mcp_oauth_token(&acc.secret_id) {
-            let _ = state.secrets.delete(&key);
+        if acc.auth_kind != "public-mcp" {
+            if let Ok(key) = SecretKey::connector_credential(&acc.secret_id) {
+                let _ = state.secrets.delete(&key);
+            }
+            if let Ok(key) = SecretKey::mcp_oauth_token(&acc.secret_id) {
+                let _ = state.secrets.delete(&key);
+            }
         }
         state
             .mcp
