@@ -40,7 +40,11 @@ use crate::automation::{
     approve_hooks_dir_impl, cancel_schedule_run_impl, create_schedule_impl, delete_schedule_impl,
     list_project_hooks_impl, list_schedule_runs_impl, list_schedules_impl, pause_schedule_impl,
     promote_automation_session_impl, resume_schedule_impl, revoke_hooks_dir_impl,
-    run_schedule_now_impl, update_schedule_impl,
+    run_schedule_now_impl, run_schedule_preview_impl, update_schedule_impl,
+};
+use crate::automation_catalog::{
+    draft_automation_from_prompt_impl, list_automation_capabilities_impl,
+    AutomationCapabilitiesCatalog, AutomationDraft, AutomationPreviewResult,
 };
 use crate::chat::{
     apply_session_worktree_impl, attach_session_image_impl, cancel_turn_impl,
@@ -2002,6 +2006,40 @@ pub async fn promote_automation_session(
         promote_automation_session_impl(&state, &session_id)
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_automation_capabilities(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<AutomationCapabilitiesCatalog, String> {
+    run_blocking(&state, move |state| {
+        list_automation_capabilities_impl(&state, project_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn draft_automation_from_prompt(
+    state: State<'_, AppState>,
+    natural_language: String,
+    active_project_id: Option<String>,
+) -> Result<AutomationDraft, String> {
+    run_blocking(&state, move |state| {
+        draft_automation_from_prompt_impl(&state, &natural_language, active_project_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_schedule_preview(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AutomationPreviewResult, String> {
+    run_schedule_preview_impl(&state, &id).await
 }
 
 #[tauri::command]

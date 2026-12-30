@@ -12,6 +12,7 @@ const MAX_CONCURRENT_ARTIFACT_READS: usize = 16;
 pub mod acp;
 pub mod arena;
 pub mod automation;
+pub mod automation_catalog;
 pub mod chat;
 pub mod commands;
 pub mod connectors;
@@ -148,8 +149,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::pause_schedule,
             commands::resume_schedule,
             commands::run_schedule_now,
+            commands::run_schedule_preview,
             commands::cancel_schedule_run,
             commands::promote_automation_session,
+            commands::list_automation_capabilities,
+            commands::draft_automation_from_prompt,
             commands::list_schedule_runs,
             commands::list_project_hooks,
             commands::approve_hooks_dir,
@@ -437,6 +441,14 @@ pub fn run() {
                         run.status,
                         ScheduleRunStatus::Ok | ScheduleRunStatus::Skipped
                     );
+                    if !failed
+                        && !automation_catalog::should_send_desktop_notification(
+                            schedule,
+                            run.was_quiet,
+                        )
+                    {
+                        return;
+                    }
                     let (title, body) = match run.status {
                         ScheduleRunStatus::Ok => (
                             format!("Automation finished: {}", schedule.name),

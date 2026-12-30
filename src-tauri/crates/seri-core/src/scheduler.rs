@@ -7,9 +7,9 @@ use cron::Schedule as CronSchedule;
 use serde_json::Value;
 use seri_providers::ToolDefinition;
 use seri_storage::models::{
-    CreateScheduleInput, NewScheduleRunInput, ScheduleCadenceKind, ScheduleMisfirePolicy,
-    SchedulePhase, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus, ScheduleRunTriggerReason,
-    ScheduleRuntimeState, UpdateScheduleInput, UpdateScheduleRunInput,
+    CreateScheduleInput, NewScheduleRunInput, ScheduleCadenceKind, ScheduleDeliveryReceipt,
+    ScheduleMisfirePolicy, SchedulePhase, ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus,
+    ScheduleRunTriggerReason, ScheduleRuntimeState, UpdateScheduleInput, UpdateScheduleRunInput,
 };
 use seri_storage::Database;
 use tokio_util::sync::CancellationToken;
@@ -73,6 +73,8 @@ pub struct RunTelemetry {
     pub output_tokens: u64,
     pub cost_usd: f64,
     pub dedupe_hash: Option<String>,
+    pub delivery_receipts: Vec<ScheduleDeliveryReceipt>,
+    pub was_quiet: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -516,6 +518,8 @@ pub fn reconcile_missed_schedules(db: &Database, now_ms: i64) -> Result<(usize, 
             cost_usd: 0.0,
             slot_scheduled_at_ms: Some(next_run),
             dedupe_hash: None,
+            delivery_receipts: Vec::new(),
+            was_quiet: false,
         });
 
         db.update_schedule_runtime_state(
@@ -761,6 +765,8 @@ fn record_ok_outcome(
             output_tokens: Some(telemetry.output_tokens),
             cost_usd: Some(telemetry.cost_usd),
             dedupe_hash: telemetry.dedupe_hash.map(Some),
+            delivery_receipts: Some(telemetry.delivery_receipts),
+            was_quiet: Some(telemetry.was_quiet),
         },
     )?;
 

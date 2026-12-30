@@ -4865,6 +4865,22 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         cadenceValue,
         timezone: input.timezone?.trim() || "UTC",
         allowWebTools: targetKind === "reflex" ? false : input.allowWebTools,
+        capabilityGrants: (input.capabilityGrants ?? []).map((g) => ({
+          ...g,
+          readOnly: g.readOnly ?? true,
+        })),
+        deliveryTargets: (input.deliveryTargets ?? []).map((t) =>
+          t.kind === "seri-inbox"
+            ? { kind: "seri-inbox" as const, desktopNotification: t.desktopNotification ?? true }
+            : {
+                kind: "connector-channel" as const,
+                accountId: t.accountId,
+                connectorId: t.connectorId,
+                targetChatId: t.targetChatId ?? null,
+                targetLabel: t.targetLabel ?? null,
+              },
+        ),
+        notifyOnlyOnActionable: input.notifyOnlyOnActionable ?? false,
         retentionDays: input.retentionDays ?? 30,
         maxDurationSeconds: input.maxDurationSeconds ?? 300,
         misfirePolicy: input.misfirePolicy ?? defaultMisfirePolicy,
@@ -4911,6 +4927,26 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         timezone: input.timezone != null ? input.timezone.trim() : existing.timezone,
         allowWebTools:
           nextTargetKind === "reflex" ? false : (input.allowWebTools ?? existing.allowWebTools),
+        capabilityGrants: input.capabilityGrants
+          ? input.capabilityGrants.map((g) => ({ ...g, readOnly: g.readOnly ?? true }))
+          : existing.capabilityGrants,
+        deliveryTargets: input.deliveryTargets
+          ? input.deliveryTargets.map((t) =>
+              t.kind === "seri-inbox"
+                ? {
+                    kind: "seri-inbox" as const,
+                    desktopNotification: t.desktopNotification ?? true,
+                  }
+                : {
+                    kind: "connector-channel" as const,
+                    accountId: t.accountId,
+                    connectorId: t.connectorId,
+                    targetChatId: t.targetChatId ?? null,
+                    targetLabel: t.targetLabel ?? null,
+                  },
+            )
+          : existing.deliveryTargets,
+        notifyOnlyOnActionable: input.notifyOnlyOnActionable ?? existing.notifyOnlyOnActionable,
         retentionDays: input.retentionDays ?? existing.retentionDays,
         maxDurationSeconds: input.maxDurationSeconds ?? existing.maxDurationSeconds,
         misfirePolicy: input.misfirePolicy ?? existing.misfirePolicy,
@@ -5014,6 +5050,16 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             costUsd: 0,
             slotScheduledAtMs: null,
             dedupeHash: null,
+            deliveryReceipts: [
+              {
+                targetLabel: "Seri Inbox",
+                connectorId: null,
+                delivered: true,
+                skippedQuiet: false,
+                error: null,
+              },
+            ],
+            wasQuiet: false,
             createdAtMs: nextTimestamp(),
           };
       const prev = scheduleRunsById.get(id) ?? [];
@@ -5024,6 +5070,147 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         updatedAtMs: nextTimestamp(),
       });
       return { ...run };
+    },
+    async runSchedulePreview(id) {
+      const existing = schedulesMap.get(id);
+      if (!existing) {
+        throw new Error(`Schedule '${id}' not found.`);
+      }
+      return {
+        scheduleId: existing.id,
+        status: "ok",
+        summary: `Preview result for "${existing.name}".`,
+        error: null,
+        wasQuiet: false,
+        wouldDeliverTo:
+          existing.deliveryTargets.length > 0
+            ? existing.deliveryTargets.map((t) =>
+                t.kind === "seri-inbox"
+                  ? "Seri Inbox"
+                  : `${t.connectorId} (${t.targetLabel ?? "Direct Message"})`,
+              )
+            : ["Seri Inbox"],
+        sessionId: null,
+      };
+    },
+    async listAutomationCapabilities(projectId) {
+      const pid = projectId?.trim() || GENERAL_PROJECT_ID;
+      const allAccounts = Array.from(connectorAccounts.values());
+      const integrations = connectorDescriptors.map((desc) => {
+        const accounts = allAccounts
+          .filter((a) => a.connectorId === desc.id)
+          .map((a) => ({
+            accountId: a.id,
+            label: a.label,
+            status: a.status,
+            enabled: a.enabled,
+            pairedOwnerChatId: a.status === "connected" ? "owner-dm-preview" : null,
+          }));
+        return {
+          connectorId: desc.id,
+          displayName: desc.displayName,
+          category: desc.category,
+          summary: desc.tagline,
+          supportsReadTools: desc.capabilities.tools,
+          supportsDelivery: desc.capabilities.chatChannel,
+          accounts,
+        };
+      });
+      const userList = Array.from(userMcpServers.values());
+      const userNames = new Set(userList.map((s) => s.name));
+      const projectList = (mcpServersByProject.get(pid) ?? []).filter(
+        (s) => !userNames.has(s.name),
+      );
+      const mcpServers = [...userList, ...projectList].map((s) => ({
+        serverName: s.name,
+        transport: s.transportKind,
+        source: s.source,
+        approved: s.transportKind === "http" ? true : s.approvedStdio,
+        enabled: s.enabled,
+      }));
+      return { projectId: pid, integrations, mcpServers };
+    },
+    async draftAutomationFromPrompt(naturalLanguage, activeProjectId) {
+      const text = naturalLanguage.trim();
+      const lower = text.toLowerCase();
+      const isHourly = lower.includes("hour") || lower.includes("hora");
+      const isWeekdays = lower.includes("weekday") || lower.includes("lunes a viernes");
+      const allowWebTools =
+        lower.includes("web") ||
+        lower.includes("news") ||
+        lower.includes("noticias") ||
+        lower.includes("search") ||
+        lower.includes("busca");
+      const notifyOnlyOnActionable =
+        lower.includes("fail") ||
+        lower.includes("error") ||
+        lower.includes("alert") ||
+        lower.includes("si hay");
+      const deliveryTargets: ScheduleRecord_Serialize["deliveryTargets"] = [
+        { kind: "seri-inbox", desktopNotification: true },
+      ];
+      const capabilityGrants: ScheduleRecord_Serialize["capabilityGrants"] = [];
+      const missingConnections: Array<{ connectorId: string; displayName: string; role: string }> =
+        [];
+      const allAccounts = Array.from(connectorAccounts.values());
+      for (const desc of connectorDescriptors) {
+        const matched =
+          lower.includes(desc.id.toLowerCase()) ||
+          lower.includes(desc.displayName.toLowerCase()) ||
+          (desc.id === "whatsapp" && lower.includes("wsp"));
+        if (!matched) continue;
+        const activeAcc = allAccounts.find((a) => a.connectorId === desc.id && a.enabled);
+        if (desc.capabilities.chatChannel) {
+          if (activeAcc) {
+            deliveryTargets.push({
+              kind: "connector-channel",
+              accountId: activeAcc.id,
+              connectorId: desc.id,
+              targetChatId: "owner-dm-preview",
+              targetLabel: activeAcc.label,
+            });
+          } else {
+            missingConnections.push({
+              connectorId: desc.id,
+              displayName: desc.displayName,
+              role: "delivery",
+            });
+          }
+        } else if (desc.capabilities.tools) {
+          if (activeAcc) {
+            capabilityGrants.push({
+              kind: "connector-account",
+              accountId: activeAcc.id,
+              connectorId: desc.id,
+              readOnly: true,
+            });
+          } else {
+            missingConnections.push({
+              connectorId: desc.id,
+              displayName: desc.displayName,
+              role: "read",
+            });
+          }
+        }
+      }
+      return {
+        projectId: activeProjectId?.trim() || GENERAL_PROJECT_ID,
+        name: text.split(/\s+/).slice(0, 6).join(" ") || "New automation",
+        prompt: text,
+        cadenceKind: isHourly ? "interval" : "cron",
+        cadenceValue: isHourly ? "3600" : isWeekdays ? "0 9 * * 1-5" : "0 9 * * *",
+        timezone: "local",
+        humanSchedule: isHourly
+          ? "Every hour"
+          : isWeekdays
+            ? "Weekdays at 9:00 AM"
+            : "Every day at 9:00 AM",
+        allowWebTools,
+        capabilityGrants,
+        deliveryTargets,
+        notifyOnlyOnActionable,
+        missingConnections,
+      };
     },
     async cancelScheduleRun() {
       return false;

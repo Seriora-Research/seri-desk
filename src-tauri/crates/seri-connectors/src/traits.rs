@@ -230,6 +230,19 @@ pub trait ChannelAdapter: Send + Sync {
         inbound_tx: mpsc::Sender<InboundEvent>,
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<Arc<dyn ChannelSession>, ConnectorError>>;
+
+    /// Stateless proactive message delivery (used by deterministic Automation `DeliverySink`).
+    /// Connectors that support outbound messaging implement this once; the scheduler never
+    /// hardcodes connector IDs.
+    fn send_proactive<'a>(
+        &'a self,
+        _ctx: &'a ConnectorContext,
+        _target: &'a OutboundTarget,
+        _msg: OutboundMessage,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<SentMessageReceipt, ConnectorError>> {
+        Box::pin(async { Err(ConnectorError::Unsupported("proactive_delivery")) })
+    }
 }
 
 /// Per-account active channel connection handle owned by `ChatBridgeSupervisor`.
