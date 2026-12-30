@@ -5051,7 +5051,7 @@ dependencies = [
 
 [[package]]
 name = "seri-connectors"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5079,7 +5079,7 @@ dependencies = [
 
 [[package]]
 name = "seri-core"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "cron",
@@ -5102,7 +5102,7 @@ dependencies = [
 
 [[package]]
 name = "seri-desk"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5139,7 +5139,7 @@ dependencies = [
 
 [[package]]
 name = "seri-extensions"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -5166,7 +5166,7 @@ dependencies = [
 
 [[package]]
 name = "seri-providers"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "futures-core",
@@ -5189,7 +5189,7 @@ dependencies = [
 
 [[package]]
 name = "seri-storage"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "getrandom 0.3.4",
  "keyring",
@@ -5210,7 +5210,7 @@ dependencies = [
 
 [[package]]
 name = "seri-tools"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5243,7 +5243,7 @@ dependencies = [
 
 [[package]]
 name = "seri-voice"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "candle-core",
