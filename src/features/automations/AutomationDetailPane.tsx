@@ -417,7 +417,11 @@ export function AutomationDetailPane({ schedule }: AutomationDetailPaneProps) {
           <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--ds-border-color)] pt-3">
             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11px] text-[var(--ds-text-secondary)]">
               <Shield className="h-3 w-3 text-[var(--ds-status-green-mid)]" strokeWidth={1.7} />
-              <span>Read-only safe mode</span>
+              <span>
+                {schedule.capabilityGrants.some((g) => !g.readOnly)
+                  ? "Staged writes → Review Inbox"
+                  : "Read-only safe mode"}
+              </span>
             </span>
 
             {schedule.allowWebTools && (

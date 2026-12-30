@@ -212,4 +212,67 @@ describe("Automations Hub — non-technical UI, Magic builder, Templates, /sched
       expect(screen.getByTestId("automation-detail-pane")).toHaveTextContent("MCP: company-crm");
     });
   });
+
+  it("renders staged Automation Action proposals in Review Inbox with Approve & Execute", async () => {
+    const client = createPreviewClient({
+      pendingReviews: [
+        {
+          proposal: {
+            id: "rev-conn-1",
+            kind: "connector-action",
+            scope: "automation:sched-1",
+            projectId: GENERAL_PROJECT_ID,
+            targetPath: "connector-action:sched-1:connector_linear_create_issue",
+            title: "Linear Triage: create_issue (linear)",
+            proposedContent: JSON.stringify(
+              {
+                kind: "connector-account",
+                scheduleId: "sched-1",
+                scheduleName: "Linear Triage",
+                accountId: "acc-lin-1",
+                connectorId: "linear",
+                serverName: null,
+                toolName: "create_issue",
+                qualifiedToolName: "connector_linear_create_issue",
+                toolFingerprint: null,
+                arguments: { title: "Follow up on flaky CI" },
+                expiresAtMs: Date.now() + 3_600_000,
+              },
+              null,
+              2,
+            ),
+            baseSha256: null,
+            status: "pending",
+            createdAtMs: Date.now(),
+            resolvedAtMs: null,
+          },
+          currentContent: "",
+          diff: {
+            path: "linear/create_issue",
+            added: 5,
+            removed: 0,
+            hunks: [],
+          },
+          staleOnDisk: false,
+        },
+      ],
+    });
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("sidebar-review-pill-btn"));
+    const modal = await screen.findByTestId("settings-modal");
+    const actionCard = await within(modal).findByTestId("review-connector-action-rev-conn-1");
+    expect(actionCard).toHaveTextContent("linear");
+    expect(actionCard).toHaveTextContent("create_issue");
+    expect(actionCard).toHaveTextContent("from Linear Triage");
+    expect(actionCard).toHaveTextContent("Follow up on flaky CI");
+
+    const approveBtn = within(modal).getByTestId("review-approve-rev-conn-1");
+    expect(approveBtn).toHaveTextContent("Approve & Execute");
+    fireEvent.click(approveBtn);
+    await waitFor(() => {
+      expect(within(modal).queryByTestId("review-proposal-rev-conn-1")).not.toBeInTheDocument();
+    });
+  });
 });

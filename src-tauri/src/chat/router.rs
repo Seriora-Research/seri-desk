@@ -177,6 +177,7 @@ pub(crate) struct RegisteredMcpTool {
     pub(crate) spec: McpServerSpec,
     pub(crate) original_name: String,
     pub(crate) fingerprint: String,
+    pub(crate) read_only: bool,
 }
 
 #[derive(Default)]
@@ -299,12 +300,15 @@ pub(crate) async fn discover_turn_mcp_tools(
             if registry.by_qualified_name.contains_key(&qualified) {
                 continue;
             }
+            let read_only =
+                seri_connectors::infer_tool_read_only(&tool.name, tool.read_only_hint, false);
             registry.by_qualified_name.insert(
                 qualified,
                 RegisteredMcpTool {
                     spec: spec.clone(),
                     original_name: tool.name,
                     fingerprint: tool.fingerprint,
+                    read_only,
                 },
             );
             registry.definitions.push(def);

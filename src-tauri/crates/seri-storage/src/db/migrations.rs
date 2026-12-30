@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 24;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 25;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -882,6 +882,37 @@ ALTER TABLE schedule_runs ADD COLUMN delivery_receipts_json TEXT NOT NULL DEFAUL
 ALTER TABLE schedule_runs ADD COLUMN was_quiet INTEGER NOT NULL DEFAULT 0;
 "#;
 
+pub(super) const MIGRATION_V25_SQL: &str = r#"
+CREATE TABLE review_proposals_v25 (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'skill', 'policy', 'reflex-patch', 'connector-action')),
+    scope TEXT NOT NULL,
+    project_id TEXT,
+    target_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    proposed_content TEXT NOT NULL,
+    base_sha256 TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+    created_at_ms INTEGER NOT NULL,
+    resolved_at_ms INTEGER
+);
+
+INSERT INTO review_proposals_v25 (
+    id, kind, scope, project_id, target_path, title, proposed_content,
+    base_sha256, status, created_at_ms, resolved_at_ms
+)
+SELECT
+    id, kind, scope, project_id, target_path, title, proposed_content,
+    base_sha256, status, created_at_ms, resolved_at_ms
+FROM review_proposals;
+
+DROP TABLE review_proposals;
+ALTER TABLE review_proposals_v25 RENAME TO review_proposals;
+
+CREATE INDEX IF NOT EXISTS idx_review_proposals_status
+    ON review_proposals(status, created_at_ms DESC);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1093,6 +1124,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V24_SQL)?;
         tx.pragma_update(None, "user_version", 24i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 25 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V25_SQL)?;
+        tx.pragma_update(None, "user_version", 25i64)?;
         tx.commit()?;
         migrated = true;
     }

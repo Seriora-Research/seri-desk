@@ -83,9 +83,11 @@ pub use policy::{
     PolicyRule, PolicyStore, PolicyVerificationSummary, POLICY_CHAR_CAP, POLICY_MAX_RULES,
 };
 pub use review::{
-    approve_proposal, format_reflex_steps_canonical, hash_file_on_disk, list_pending_views,
-    normalize_lf, parse_reflex_target_id, read_file_normalized, reflex_target_path,
-    reject_proposal, sha256_hex, ReviewInbox, ReviewProposalView, REFLEX_TARGET_PREFIX,
+    approve_proposal, connector_action_target_path, format_reflex_steps_canonical,
+    hash_file_on_disk, list_pending_views, normalize_lf, parse_reflex_target_id,
+    read_file_normalized, reflex_target_path, reject_proposal, sha256_hex, ReviewInbox,
+    ReviewProposalView, StagedConnectorActionPayload, CONNECTOR_ACTION_TARGET_PREFIX,
+    CONNECTOR_ACTION_TTL_MS, REFLEX_TARGET_PREFIX,
 };
 pub use rules::{
     discover_rules, normalize_posix_relative_path, parse_rule_mdc, render_always_rules_tier,
