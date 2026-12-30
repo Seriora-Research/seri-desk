@@ -3,6 +3,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectorDescriptor_Serialize, McpServerStatusView } from "../../bindings/tauri";
 import { Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
+import { catalogModelKey, formatProviderBadge } from "../arena/arenaModels";
+import { SearchableModelPicker } from "../arena/SearchableModelPicker";
+import { getAvailableCatalogModels, getVisibleCatalogModels } from "../chat/chatModels";
 import {
   ConnectorIcon,
   CUSTOM_MCP_CONNECTOR_PREFIX,
@@ -53,9 +56,65 @@ export function AttachIntegrationModal() {
   const accounts = useAppSelector((s) => s.connectorAccounts);
   const connectorsLoading = useAppSelector((s) => s.connectorsLoading);
   const mcpServers = useAppSelector((s) => s.mcpServers);
+  const catalogModels = useAppSelector((s) => s.catalogModels);
+  const modelVisibility = useAppSelector((s) => s.modelVisibility);
+  const providerStatuses = useAppSelector((s) => s.providerStatuses);
+  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
+  const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
+  const selectedModel = useAppSelector((s) => s.selectedModel);
+  const selectedEffort = useAppSelector((s) => s.selectedEffort);
   const closeModal = useAppSelector((s) => s.closeAttachIntegrationModal);
   const attachIntegrationThread = useAppSelector((s) => s.attachIntegrationThread);
-  const openSettings = useAppSelector((s) => s.openSettings);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
+
+  const availableModels = useMemo(() => {
+    const avail = getAvailableCatalogModels(
+      catalogModels,
+      providerStatuses,
+      subscriptionsOverview,
+      credentialAccounts,
+      localDiscoveries,
+    );
+    const visible = getVisibleCatalogModels(avail, modelVisibility);
+    return visible.length > 0 ? visible : avail;
+  }, [
+    catalogModels,
+    credentialAccounts,
+    localDiscoveries,
+    modelVisibility,
+    providerStatuses,
+    subscriptionsOverview,
+  ]);
+
+  const inheritedRouteSubtitle = useMemo(() => {
+    if (parentSession?.modelProvider && parentSession.modelId) {
+      const exact = availableModels.find(
+        (m) =>
+          m.providerId === parentSession.modelProvider &&
+          m.modelId === parentSession.modelId &&
+          (!parentSession.credentialKind || m.credentialKind === parentSession.credentialKind) &&
+          (!parentSession.credentialId || m.credentialId === parentSession.credentialId),
+      );
+      if (exact) {
+        return `${exact.displayName || exact.modelId} · ${formatProviderBadge(exact)}`;
+      }
+      return `${parentSession.modelId} (${parentSession.modelProvider})`;
+    }
+    if (selectedModel) {
+      const active = availableModels.find(
+        (m) =>
+          m.providerId === selectedModel.providerId &&
+          m.modelId === selectedModel.modelId &&
+          m.credentialKind === selectedModel.credentialKind &&
+          (m.credentialId ?? null) === (selectedModel.credentialId ?? null),
+      );
+      if (active) {
+        return `Current · ${active.displayName || active.modelId} · ${formatProviderBadge(active)}`;
+      }
+    }
+    return "Uses the parent conversation's model & account";
+  }, [availableModels, parentSession, selectedModel]);
 
   const bridges = useMemo(
     () => descriptors.filter((d) => d.capabilities.chatChannel),
@@ -99,6 +158,7 @@ export function AttachIntegrationModal() {
   const [scopeLabel, setScopeLabel] = useState<string>("");
   const [scopedToolsOnly, setScopedToolsOnly] = useState<boolean>(true);
   const [readOnly, setReadOnly] = useState<boolean>(false);
+  const [chosenModelKey, setChosenModelKey] = useState<string>("");
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [userPicked, setUserPicked] = useState<boolean>(false);
   const lastOpenedParentRef = useRef<string | null>(null);
@@ -123,6 +183,7 @@ export function AttachIntegrationModal() {
         setScopedToolsOnly(!(desc?.capabilities.chatChannel ?? false));
       }
       setReadOnly(false);
+      setChosenModelKey("");
       setSubmitting(false);
       return;
     }
@@ -173,9 +234,28 @@ export function AttachIntegrationModal() {
     setScopedToolsOnly(true);
   };
 
+  const chosenModel = chosenModelKey
+    ? availableModels.find((m) => catalogModelKey(m) === chosenModelKey)
+    : undefined;
+
   const handleAttach = async () => {
     if ((!pickedDesc && !pickedMcpServer) || submitting) return;
     setSubmitting(true);
+    const routeOverride = chosenModel
+      ? {
+          modelProvider: chosenModel.providerId,
+          modelId: chosenModel.modelId,
+          credentialKind: chosenModel.credentialKind,
+          credentialId: chosenModel.credentialId ?? null,
+          reasoningEffort: selectedEffort ?? null,
+        }
+      : {
+          modelProvider: null,
+          modelId: null,
+          credentialKind: null,
+          credentialId: null,
+          reasoningEffort: null,
+        };
     try {
       if (pickedMcpServer) {
         await attachIntegrationThread({
@@ -186,6 +266,7 @@ export function AttachIntegrationModal() {
           scopedToolsOnly,
           readOnly,
           watchIntervalMins: null,
+          ...routeOverride,
         });
       } else if (pickedDesc) {
         await attachIntegrationThread({
@@ -196,6 +277,7 @@ export function AttachIntegrationModal() {
           scopedToolsOnly: isBridge ? false : scopedToolsOnly,
           readOnly: isBridge ? false : readOnly,
           watchIntervalMins: null,
+          ...routeOverride,
         });
       }
     } finally {
@@ -205,12 +287,12 @@ export function AttachIntegrationModal() {
 
   const handleOpenSettingsIntegrations = () => {
     closeModal();
-    openSettings("integrations");
+    openIntegrations({ tab: "catalog", connectorId: pickedDesc?.id ?? null });
   };
 
   const handleOpenSettingsExtensions = () => {
     closeModal();
-    openSettings("extensions", "plugins");
+    openIntegrations({ tab: "installed", openAddMcp: sortedMcpServers.length === 0 });
   };
 
   const renderConnectorButton = (desc: ConnectorDescriptor_Serialize) => {
@@ -412,7 +494,7 @@ export function AttachIntegrationModal() {
                       Custom MCP Servers
                     </span>
                     <span className="text-[10.5px] text-[var(--ds-text-muted)]/80">
-                      · From Extensions &amp; Tools
+                      · From Integrations
                     </span>
                   </div>
                   {sortedMcpServers.length > 0 && (
@@ -458,7 +540,8 @@ export function AttachIntegrationModal() {
                           No custom MCP servers added yet
                         </div>
                         <div className="truncate text-[10.5px] text-[var(--ds-text-muted)]">
-                          Install stdio or HTTP MCP servers in Settings to attach them as sub-chats.
+                          Install stdio or HTTP MCP servers in Integrations to attach them as
+                          sub-chats.
                         </div>
                       </div>
                     </div>
@@ -528,6 +611,25 @@ export function AttachIntegrationModal() {
                 </button>
               </div>
 
+              {availableModels.length > 0 && (
+                <div className="flex items-center gap-2 pt-0.5">
+                  <SearchableModelPicker
+                    models={availableModels}
+                    value={chosenModelKey}
+                    onChange={setChosenModelKey}
+                    prefixLabel="Model"
+                    placement="top"
+                    triggerClassName="h-8 bg-[var(--ds-bg-canvas)] py-1"
+                    allowAutoOption={{
+                      label: parentSession ? "Inherit from parent" : "Active model",
+                      subtitle: inheritedRouteSubtitle,
+                    }}
+                    ariaLabel="Pin model and subscription account for sub-chat"
+                    testId="attach-integration-model-picker"
+                  />
+                </div>
+              )}
+
               {!isBridge && (
                 <div className="flex flex-wrap items-center gap-4 pt-0.5 text-[11.5px] text-[var(--ds-text-secondary)]">
                   <label className="inline-flex cursor-pointer items-center gap-1.5">
@@ -558,8 +660,8 @@ export function AttachIntegrationModal() {
               {pickedDesc && !pickedAccount && (
                 <div className="flex items-center justify-between gap-2 rounded-[7px] bg-[var(--ds-bg-canvas)] px-2.5 py-1.5 text-[11px] text-[var(--ds-text-muted)]">
                   <span>
-                    {pickedDesc.displayName} is not connected yet — connect credentials in Settings
-                    to activate live calls.
+                    {pickedDesc.displayName} is not connected yet — connect credentials in
+                    Integrations to activate live calls.
                   </span>
                   <button
                     type="button"
@@ -577,8 +679,8 @@ export function AttachIntegrationModal() {
                 <div className="flex items-center justify-between gap-2 rounded-[7px] bg-[var(--ds-bg-canvas)] px-2.5 py-1.5 text-[11px] text-[var(--ds-text-muted)]">
                   <span>
                     {customMcpDisabled
-                      ? `${pickedMcpServer.name} is disabled in Extensions & Tools — enable it before running tools.`
-                      : `${pickedMcpServer.name} needs one-time stdio approval in Extensions & Tools before its tools can run.`}
+                      ? `${pickedMcpServer.name} is disabled in Integrations — enable it before running tools.`
+                      : `${pickedMcpServer.name} needs one-time stdio approval in Integrations before its tools can run.`}
                   </span>
                   <button
                     type="button"

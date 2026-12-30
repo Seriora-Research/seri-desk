@@ -20,7 +20,7 @@ import type {
 import { Badge, Button, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
-import { ConnectorIcon } from "./ConnectorIcon";
+import { ConnectorIcon, getConnectorBrandTheme } from "./ConnectorIcon";
 
 interface SetupFlowRunnerProps {
   descriptor: ConnectorDescriptor_Serialize;
@@ -202,10 +202,13 @@ export function SetupFlowRunner({ descriptor, onBack, onConnected }: SetupFlowRu
           </button>
           <span className="text-[var(--ds-text-muted)]">/</span>
           <div className="flex items-center gap-2">
-            <span className="ds-border flex h-6 w-6 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
-              <ConnectorIcon iconKey={descriptor.iconKey} className="h-3.5 w-3.5" />
+            <span
+              className="flex h-7 w-7 items-center justify-center rounded-[7px]"
+              style={{ backgroundColor: getConnectorBrandTheme(descriptor.iconKey).tint }}
+            >
+              <ConnectorIcon iconKey={descriptor.iconKey} variant="brand" className="h-4 w-4" />
             </span>
-            <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
+            <span className="text-[14px] font-medium text-[var(--ds-text-primary)]">
               Connect {descriptor.displayName}
             </span>
           </div>
@@ -227,7 +230,7 @@ export function SetupFlowRunner({ descriptor, onBack, onConnected }: SetupFlowRu
         <div
           role="tablist"
           aria-label="Connection methods"
-          className="inline-flex flex-wrap gap-1 rounded-[8px] bg-[var(--ds-bg-canvas)] p-1 ds-border"
+          className="inline-flex flex-wrap gap-1 rounded-[8px] bg-[var(--ds-bg-recessed)] p-1"
         >
           {descriptor.authModes.map((mode) => {
             const active = mode.id === activeMode?.id;
@@ -257,7 +260,7 @@ export function SetupFlowRunner({ descriptor, onBack, onConnected }: SetupFlowRu
       )}
 
       {activeMode && (
-        <div className="ds-border space-y-4 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4">
+        <div className="space-y-4 rounded-[14px] bg-[var(--ds-bg-elevated)] p-5">
           <div className="space-y-1">
             <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">
               {activeMode.label}
@@ -462,7 +465,7 @@ export function SetupFlowRunner({ descriptor, onBack, onConnected }: SetupFlowRu
                         href={action.url}
                         target="_blank"
                         rel="noreferrer"
-                        className="ds-border inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+                        className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                         {action.label}

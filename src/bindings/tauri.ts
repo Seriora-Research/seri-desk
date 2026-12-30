@@ -556,6 +556,11 @@ export type AttachIntegrationThreadInput_Deserialize = {
 	scopedToolsOnly?: boolean | null,
 	readOnly?: boolean,
 	watchIntervalMins?: number | null,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: CredentialKind | null,
+	credentialId?: string | null,
+	reasoningEffort?: ReasoningEffort | null,
 };
 
 export type AttachIntegrationThreadInput_Serialize = {
@@ -566,6 +571,11 @@ export type AttachIntegrationThreadInput_Serialize = {
 	scopedToolsOnly: boolean | null,
 	readOnly: boolean,
 	watchIntervalMins: number | null,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: CredentialKind | null,
+	credentialId: string | null,
+	reasoningEffort: ReasoningEffort | null,
 };
 
 export type AttachedImageView = {

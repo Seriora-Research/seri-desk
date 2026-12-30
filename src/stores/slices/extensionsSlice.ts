@@ -916,7 +916,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
         const promoted = await client.promoteAutomationSession(sessionId);
         const sessions = await client.listSessions(promoted.projectId).catch(() => null);
         set((state) => ({
-          activeWorkspaceView: "chat",
+          activeMainView: "chat",
           activeProjectId: promoted.projectId,
           sessionsByProject: sessions
             ? { ...state.sessionsByProject, [promoted.projectId]: sessions }
@@ -957,8 +957,8 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       return client.draftAutomationFromPrompt(naturalLanguage, pid);
     },
 
-    setActiveWorkspaceView(view) {
-      set({ activeWorkspaceView: view });
+    setActiveMainView(view) {
+      set({ activeMainView: view });
     },
 
     openAutomationsHub(scheduleId) {
@@ -978,7 +978,8 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
               }
             : state.seenAutomationRunAtById;
         return {
-          activeWorkspaceView: "automations",
+          activeMainView: "automations",
+          settingsOpen: false,
           selectedAutomationId: targetId,
           seenAutomationRunAtById: nextSeen,
         };
@@ -1048,7 +1049,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
           ? state.schedules.map((s) => (s.id === schedule.id ? schedule : s))
           : [schedule, ...state.schedules];
         const viewingThis =
-          state.activeWorkspaceView === "automations" && state.selectedAutomationId === schedule.id;
+          state.activeMainView === "automations" && state.selectedAutomationId === schedule.id;
         const nextSeen =
           viewingThis && schedule.lastRunAtMs != null
             ? { ...state.seenAutomationRunAtById, [schedule.id]: schedule.lastRunAtMs }
@@ -1066,7 +1067,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       set((state) => {
         const prev = state.scheduleRunsById[scheduleId] ?? [];
         const viewingThis =
-          state.activeWorkspaceView === "automations" && state.selectedAutomationId === scheduleId;
+          state.activeMainView === "automations" && state.selectedAutomationId === scheduleId;
         const runTs = run.finishedAtMs ?? run.startedAtMs;
         const nextSeen = viewingThis
           ? { ...state.seenAutomationRunAtById, [scheduleId]: runTs }
