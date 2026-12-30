@@ -39,6 +39,8 @@ function hasTauriWindow(): boolean {
 }
 
 export const ChatHeader = memo(function ChatHeader() {
+  const activeMainView = useAppSelector((s) => s.activeMainView);
+  const closeIntegrations = useAppSelector((s) => s.closeIntegrations);
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -507,6 +509,7 @@ export const ChatHeader = memo(function ChatHeader() {
     }
   };
 
+  const isIntegrationsView = activeMainView === "integrations";
   const splitCandidate = projectSessions.find((s) => s.id !== activeSessionId) ?? null;
 
   const estimatedTokens = transcript?.estimatedWindowTokens ?? 0;
@@ -577,115 +580,135 @@ export const ChatHeader = memo(function ChatHeader() {
 
       {/* Center breadcrumb + draggable window handle */}
       <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-4">
-        <span
-          data-testid={activeSession ? "workspace-project-name" : undefined}
-          className="shrink-0 truncate text-[12px] font-medium text-[var(--ds-text-muted)]"
-        >
-          {activeProject?.name ?? "General"}
-        </span>
-
-        {activeSession && (
+        {isIntegrationsView ? (
           <>
-            {integrationParent && (
-              <>
-                <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
-                <button
-                  type="button"
-                  data-testid="breadcrumb-parent-session"
-                  title={`Back to ${integrationParent.title}`}
-                  onClick={() =>
-                    void selectSession(integrationParent.id, integrationParent.projectId)
-                  }
-                  className="ds-focus-ring max-w-[180px] truncate rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-                >
-                  {integrationParent.title}
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              data-testid="integrations-back-to-chat-btn"
+              onClick={closeIntegrations}
+              className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <ArrowLeft className="h-3 w-3" strokeWidth={1.7} />
+              <span>Chat</span>
+            </button>
             <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
-            {editingTitle ? (
-              <input
-                ref={titleInputRef}
-                type="text"
-                value={titleDraft}
-                data-testid="session-title-input"
-                aria-label="Session title"
-                onChange={(event) => setTitleDraft(event.target.value)}
-                onBlur={() => void commitTitleEdit()}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void commitTitleEdit();
-                  } else if (event.key === "Escape") {
-                    setEditingTitle(false);
-                  }
-                }}
-                className="ds-input h-6 w-56 max-w-full px-2 text-[12px]"
-              />
-            ) : (
-              <button
-                type="button"
-                data-testid="active-session-title"
-                title="Click to rename conversation"
-                onClick={startTitleEdit}
-                className="ds-focus-ring flex min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-[12px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
-              >
-                {activeIntegrationMeta ? (
-                  <ConnectorIcon
-                    iconKey={activeIntegrationMeta.connectorId}
-                    variant="brand"
-                    className="h-3.5 w-3.5 shrink-0"
+            <span className="shrink-0 truncate text-[12px] font-medium text-[var(--ds-text-primary)]">
+              Integrations
+            </span>
+          </>
+        ) : (
+          <>
+            <span
+              data-testid={activeSession ? "workspace-project-name" : undefined}
+              className="shrink-0 truncate text-[12px] font-medium text-[var(--ds-text-muted)]"
+            >
+              {activeProject?.name ?? "General"}
+            </span>
+
+            {activeSession && (
+              <>
+                {integrationParent && (
+                  <>
+                    <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
+                    <button
+                      type="button"
+                      data-testid="breadcrumb-parent-session"
+                      title={`Back to ${integrationParent.title}`}
+                      onClick={() =>
+                        void selectSession(integrationParent.id, integrationParent.projectId)
+                      }
+                      className="ds-focus-ring max-w-[180px] truncate rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                    >
+                      {integrationParent.title}
+                    </button>
+                  </>
+                )}
+                <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
+                {editingTitle ? (
+                  <input
+                    ref={titleInputRef}
+                    type="text"
+                    value={titleDraft}
+                    data-testid="session-title-input"
+                    aria-label="Session title"
+                    onChange={(event) => setTitleDraft(event.target.value)}
+                    onBlur={() => void commitTitleEdit()}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void commitTitleEdit();
+                      } else if (event.key === "Escape") {
+                        setEditingTitle(false);
+                      }
+                    }}
+                    className="ds-input h-6 w-56 max-w-full px-2 text-[12px]"
                   />
                 ) : (
-                  activeSession.parentSessionId && (
-                    <GitFork
-                      className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-                      strokeWidth={1.5}
-                      aria-label="Forked session"
-                    />
-                  )
-                )}
-                {activeSession.agentName && (
-                  <span
-                    data-testid="active-session-handle"
-                    className="shrink-0 font-mono text-[11px] text-[var(--ds-accent)]"
+                  <button
+                    type="button"
+                    data-testid="active-session-title"
+                    title="Click to rename conversation"
+                    onClick={startTitleEdit}
+                    className="ds-focus-ring flex min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-[12px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
                   >
-                    @{activeSession.agentName}
+                    {activeIntegrationMeta ? (
+                      <ConnectorIcon
+                        iconKey={activeIntegrationMeta.connectorId}
+                        variant="brand"
+                        className="h-3.5 w-3.5 shrink-0"
+                      />
+                    ) : (
+                      activeSession.parentSessionId && (
+                        <GitFork
+                          className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+                          strokeWidth={1.5}
+                          aria-label="Forked session"
+                        />
+                      )
+                    )}
+                    {activeSession.agentName && (
+                      <span
+                        data-testid="active-session-handle"
+                        className="shrink-0 font-mono text-[11px] text-[var(--ds-accent)]"
+                      >
+                        @{activeSession.agentName}
+                      </span>
+                    )}
+                    <span className="truncate">{activeSession.title}</span>
+                  </button>
+                )}
+                {activeIntegrationMeta && (
+                  <span
+                    data-testid="header-integration-badge"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
+                  >
+                    {activeIntegrationMeta.kind === "bridge" && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-green-mid)]"
+                      />
+                    )}
+                    <span>
+                      {activeIntegrationMeta.kind === "bridge"
+                        ? "Live"
+                        : activeIntegrationMeta.readOnly
+                          ? "MCP · RO"
+                          : "MCP"}
+                    </span>
                   </span>
                 )}
-                <span className="truncate">{activeSession.title}</span>
-              </button>
-            )}
-            {activeIntegrationMeta && (
-              <span
-                data-testid="header-integration-badge"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
-              >
-                {activeIntegrationMeta.kind === "bridge" && (
+                {(activeSession.runtimeKind === "acp" ||
+                  selectedModel?.providerId === "antigravity-acp") && (
                   <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-green-mid)]"
-                  />
+                    data-testid="session-acp-badge"
+                    title="Powered by Google Antigravity official ACP runtime"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
+                    ACP
+                  </span>
                 )}
-                <span>
-                  {activeIntegrationMeta.kind === "bridge"
-                    ? "Live"
-                    : activeIntegrationMeta.readOnly
-                      ? "MCP · RO"
-                      : "MCP"}
-                </span>
-              </span>
-            )}
-            {(activeSession.runtimeKind === "acp" ||
-              selectedModel?.providerId === "antigravity-acp") && (
-              <span
-                data-testid="session-acp-badge"
-                title="Powered by Google Antigravity official ACP runtime"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
-                ACP
-              </span>
+              </>
             )}
           </>
         )}
@@ -695,28 +718,29 @@ export const ChatHeader = memo(function ChatHeader() {
 
       {/* Right cluster: session controls + native window buttons */}
       <div className="flex shrink-0 items-center gap-0.5">
-        {rootIntegrationParent ? (
-          !rootIntegrationParent.title.startsWith("Swarm · ") && (
-            <ConnectedThreadsPopover
-              parentSession={rootIntegrationParent}
-              activeSessionId={activeSessionId}
-              attachedChildren={attachedIntegrationChildren}
-              onSelectSession={selectSession}
-              onAttachIntegration={openAttachIntegrationModal}
-            />
-          )
-        ) : (
-          <button
-            type="button"
-            data-testid="connected-threads-attach-pill"
-            title="Start a conversation with an integration sub-thread"
-            onClick={() => openAttachIntegrationModal(NEW_CONVERSATION_PARENT_SENTINEL)}
-            className="ds-focus-ring mr-1.5 inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          >
-            <Plus className="h-3 w-3" strokeWidth={1.8} />
-            <span>Integrations</span>
-          </button>
-        )}
+        {!isIntegrationsView &&
+          (rootIntegrationParent ? (
+            !rootIntegrationParent.title.startsWith("Swarm · ") && (
+              <ConnectedThreadsPopover
+                parentSession={rootIntegrationParent}
+                activeSessionId={activeSessionId}
+                attachedChildren={attachedIntegrationChildren}
+                onSelectSession={selectSession}
+                onAttachIntegration={openAttachIntegrationModal}
+              />
+            )
+          ) : (
+            <button
+              type="button"
+              data-testid="connected-threads-attach-pill"
+              title="Start a conversation with an integration sub-thread"
+              onClick={() => openAttachIntegrationModal(NEW_CONVERSATION_PARENT_SENTINEL)}
+              className="ds-focus-ring mr-1.5 inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <Plus className="h-3 w-3" strokeWidth={1.8} />
+              <span>Integrations</span>
+            </button>
+          ))}
         <BridgesHeaderPill />
         {wakeLockActive &&
           (isStreaming ||
@@ -1014,7 +1038,7 @@ export const ChatHeader = memo(function ChatHeader() {
             )}
           </div>
         )}
-        {activeSession ? (
+        {!isIntegrationsView && activeSession ? (
           <>
             {activeBrowserUrl !== null && (
               <div

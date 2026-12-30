@@ -391,11 +391,12 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
       expect(within(modal).getByText("qwen2.5-coder:14b")).toBeInTheDocument();
     });
 
-    expect(within(modal).getByText("Online · 14 ms")).toBeInTheDocument();
-    expect(within(modal).getByText("Local · $0")).toBeInTheDocument();
-    expect(within(modal).getByText("32k ctx")).toBeInTheDocument();
-    expect(within(modal).getByText("Tools")).toBeInTheDocument();
-    expect(within(modal).queryByText("Vision")).not.toBeInTheDocument();
+    const localSection = within(modal).getByTestId("local-models-settings");
+    expect(within(localSection).getByText("Online · 14 ms")).toBeInTheDocument();
+    expect(within(localSection).getByText("Local · $0")).toBeInTheDocument();
+    expect(within(localSection).getByText("32k ctx")).toBeInTheDocument();
+    expect(within(localSection).getByText("Tools")).toBeInTheDocument();
+    expect(within(localSection).queryByText("Vision")).not.toBeInTheDocument();
 
     fireEvent.click(
       within(modal).getByRole("button", { name: "Override metadata for qwen2.5-coder:14b" }),

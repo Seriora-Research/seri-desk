@@ -1,0 +1,297 @@
+import { Loader2, MoreVertical, Plus } from "lucide-react";
+import { useMemo } from "react";
+import type {
+  ConnectorAccountView_Serialize,
+  ConnectorCategory,
+  ConnectorDescriptor_Serialize,
+} from "../../bindings/tauri";
+import { ConnectorIcon, getConnectorBrandTheme } from "../connectors/ConnectorIcon";
+import { McpRegistryBrowser } from "../settings/McpRegistryBrowser";
+import { IntegrationsBanner } from "./IntegrationsBanner";
+
+export type CatalogShelfFilter = "all" | "bridges" | "dev" | "productivity" | "mcp-registry";
+
+interface ShelfSpec {
+  id: Exclude<CatalogShelfFilter, "all" | "mcp-registry"> | "more";
+  title: string;
+  description: string;
+  categories: readonly ConnectorCategory[];
+}
+
+const BUILTIN_SHELVES: readonly ShelfSpec[] = [
+  {
+    id: "bridges",
+    title: "Chat Bridges",
+    description:
+      "Talk to Seri from Telegram, Slack, Discord, or WhatsApp with live 2-way sync and owner pairing.",
+    categories: ["messaging", "team-chat"],
+  },
+  {
+    id: "dev",
+    title: "Developer & Cloud",
+    description:
+      "Repositories, deployments, error tracking, databases, edge workers, and product analytics.",
+    categories: ["dev-ops"],
+  },
+  {
+    id: "productivity",
+    title: "Productivity & Knowledge",
+    description:
+      "Issues, docs, email, calendars, and design files connected directly to scoped sub-chats.",
+    categories: ["productivity", "issue-tracking", "knowledge"],
+  },
+];
+
+const KNOWN_CATEGORIES = new Set<ConnectorCategory>(BUILTIN_SHELVES.flatMap((s) => s.categories));
+
+interface IntegrationsCatalogTabProps {
+  descriptors: readonly ConnectorDescriptor_Serialize[];
+  accounts: readonly ConnectorAccountView_Serialize[];
+  customMcpCount: number;
+  loading: boolean;
+  query: string;
+  shelfFilter: CatalogShelfFilter;
+  onSelectShelfFilter: (filter: CatalogShelfFilter) => void;
+  onConnectConnector: (connectorId: string) => void;
+  onConfigureAccount: (accountId: string) => void;
+  onAddCustomMcp: () => void;
+  onRegistryInstalled: () => void;
+}
+
+export function IntegrationsCatalogTab({
+  descriptors,
+  accounts,
+  customMcpCount,
+  loading,
+  query,
+  shelfFilter,
+  onSelectShelfFilter,
+  onConnectConnector,
+  onConfigureAccount,
+  onAddCustomMcp,
+  onRegistryInstalled,
+}: IntegrationsCatalogTabProps) {
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const accountsByConnector = useMemo(() => {
+    const map = new Map<string, ConnectorAccountView_Serialize[]>();
+    for (const acc of accounts) {
+      const list = map.get(acc.connectorId);
+      if (list) list.push(acc);
+      else map.set(acc.connectorId, [acc]);
+    }
+    return map;
+  }, [accounts]);
+
+  const matchingDescriptors = useMemo(() => {
+    if (!normalizedQuery) return descriptors;
+    return descriptors.filter(
+      (d) =>
+        d.displayName.toLowerCase().includes(normalizedQuery) ||
+        d.tagline.toLowerCase().includes(normalizedQuery) ||
+        d.id.toLowerCase().includes(normalizedQuery) ||
+        d.category.toLowerCase().includes(normalizedQuery),
+    );
+  }, [descriptors, normalizedQuery]);
+
+  const renderedShelves = useMemo(() => {
+    const shelves: Array<{
+      id: string;
+      title: string;
+      description: string;
+      items: ConnectorDescriptor_Serialize[];
+    }> = [];
+
+    for (const spec of BUILTIN_SHELVES) {
+      if (shelfFilter !== "all" && shelfFilter !== spec.id) continue;
+      const items = matchingDescriptors.filter((d) => spec.categories.includes(d.category));
+      if (items.length > 0) {
+        shelves.push({
+          id: spec.id,
+          title: spec.title,
+          description: spec.description,
+          items,
+        });
+      }
+    }
+
+    if (shelfFilter === "all") {
+      const extra = matchingDescriptors.filter((d) => !KNOWN_CATEGORIES.has(d.category));
+      if (extra.length > 0) {
+        shelves.push({
+          id: "more",
+          title: "More Integrations",
+          description: "Additional built-in tools available in Seri.",
+          items: extra,
+        });
+      }
+    }
+
+    return shelves;
+  }, [matchingDescriptors, shelfFilter]);
+
+  const showBanner = normalizedQuery.length === 0 && shelfFilter === "all";
+  const showRegistry = shelfFilter === "all" || shelfFilter === "mcp-registry";
+
+  return (
+    <div data-testid="integrations-catalog-tab" className="space-y-9">
+      {showBanner && (
+        <IntegrationsBanner
+          connectedCount={accounts.length}
+          customMcpCount={customMcpCount}
+          onExploreBridges={() => onSelectShelfFilter("bridges")}
+          onAddCustomMcp={onAddCustomMcp}
+        />
+      )}
+
+      {loading && descriptors.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 py-12 text-[12.5px] text-[var(--ds-text-muted)]">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          <span>Loading integrations…</span>
+        </div>
+      ) : (
+        <>
+          {renderedShelves.map((shelf) => (
+            <section
+              key={shelf.id}
+              data-testid={`integrations-shelf-${shelf.id}`}
+              className="space-y-3"
+            >
+              <div className="space-y-0.5 px-1">
+                <h3 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
+                  {shelf.title}
+                </h3>
+                <p className="text-[12px] text-[var(--ds-text-muted)]">{shelf.description}</p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-x-8 gap-y-1 md:grid-cols-2">
+                {shelf.items.map((desc) => {
+                  const linkedAccounts = accountsByConnector.get(desc.id) ?? [];
+                  const primaryAccount = linkedAccounts[0] ?? null;
+                  const connectedCount = linkedAccounts.length;
+                  const theme = getConnectorBrandTheme(desc.iconKey);
+
+                  return (
+                    <div
+                      key={desc.id}
+                      data-testid={`connector-card-${desc.id}`}
+                      className="group flex items-center justify-between gap-3 rounded-[11px] px-2.5 py-2.5 transition-colors hover:bg-[var(--ds-bg-hover)]/70"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (primaryAccount) {
+                            onConfigureAccount(primaryAccount.id);
+                          } else {
+                            onConnectConnector(desc.id);
+                          }
+                        }}
+                        className="ds-focus-ring flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 rounded-[8px] text-left"
+                      >
+                        <span
+                          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px]"
+                          style={{ backgroundColor: theme.tint }}
+                        >
+                          <ConnectorIcon
+                            iconKey={desc.iconKey}
+                            variant="brand"
+                            className="h-5 w-5"
+                          />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-[13.5px] font-medium tracking-[-0.015em] text-[var(--ds-text-primary)]">
+                              {desc.displayName}
+                            </span>
+                            {connectedCount > 0 && (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-success-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ds-success-text)]">
+                                <span
+                                  aria-hidden="true"
+                                  className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-green-mid)]"
+                                />
+                                <span>
+                                  {connectedCount === 1 ? "Connected" : `${connectedCount} linked`}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 line-clamp-1 text-[12px] text-[var(--ds-text-muted)]">
+                            {desc.tagline}
+                          </p>
+                        </div>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          data-testid={`connector-connect-btn-${desc.id}`}
+                          aria-label={
+                            connectedCount > 0
+                              ? `Add another ${desc.displayName} account`
+                              : `Connect ${desc.displayName}`
+                          }
+                          title={connectedCount > 0 ? "Add another account" : "Connect"}
+                          onClick={() => onConnectConnector(desc.id)}
+                          className={`ds-focus-ring inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)] ${
+                            connectedCount > 0 ? "opacity-55 group-hover:opacity-100" : ""
+                          }`}
+                        >
+                          <Plus className="h-4 w-4" strokeWidth={1.75} />
+                        </button>
+                        {primaryAccount && (
+                          <button
+                            type="button"
+                            data-testid={`connector-manage-btn-${desc.id}`}
+                            aria-label={`Configure ${desc.displayName}`}
+                            title={`Configure ${desc.displayName}`}
+                            onClick={() => onConfigureAccount(primaryAccount.id)}
+                            className="ds-focus-ring inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)]"
+                          >
+                            <MoreVertical className="h-4 w-4" strokeWidth={1.75} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+
+          {!showRegistry && renderedShelves.length === 0 && (
+            <div className="rounded-[12px] bg-[var(--ds-bg-recessed)]/60 py-10 text-center text-[12.5px] text-[var(--ds-text-muted)]">
+              No built-in integrations match "{query}".
+            </div>
+          )}
+
+          {showRegistry && (
+            <section data-testid="integrations-shelf-mcp-registry" className="space-y-3 pt-1">
+              <div className="space-y-0.5 px-1">
+                <h3 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
+                  Community MCP Registry
+                </h3>
+                <p className="text-[12px] text-[var(--ds-text-muted)]">
+                  Discover and install remote HTTP or local stdio MCP servers directly from the
+                  official registry.
+                </p>
+              </div>
+              <McpRegistryBrowser
+                catalogStyle
+                externalQuery={query}
+                hideSearchBar
+                onInstalled={onRegistryInstalled}
+                onOpenManagedConnector={onConnectConnector}
+              />
+            </section>
+          )}
+        </>
+      )}
+
+      <footer className="pt-4 text-[11.5px] leading-relaxed text-[var(--ds-text-muted)]">
+        All integrations run locally inside Seri Desktop. API keys, OAuth tokens, and custom MCP
+        headers are stored only in your operating system Keychain and never routed through a hosted
+        Seri service.
+      </footer>
+    </div>
+  );
+}
