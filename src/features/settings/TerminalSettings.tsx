@@ -171,7 +171,7 @@ export function TerminalSettings() {
         </div>
       )}
 
-      <section className="divide-y divide-[var(--ds-border-color)]">
+      <section className="divide-y divide-[var(--ds-border-color)] rounded-[12px] bg-[var(--ds-bg-surface)] px-4">
         <div className="flex items-center justify-between gap-4 py-3">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
@@ -196,7 +196,7 @@ export function TerminalSettings() {
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                 effectiveConfig.enabled ? "translate-x-[16px]" : "translate-x-[2px]"
               }`}
             />
@@ -264,7 +264,7 @@ export function TerminalSettings() {
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                 effectiveConfig.loadUserProfileForAgent ? "translate-x-[16px]" : "translate-x-[2px]"
               }`}
             />
@@ -299,7 +299,7 @@ export function TerminalSettings() {
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                 effectiveConfig.osContainmentEnabled ? "translate-x-[16px]" : "translate-x-[2px]"
               }`}
             />
@@ -332,7 +332,7 @@ export function TerminalSettings() {
             >
               <span
                 aria-hidden="true"
-                className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+                className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                   effectiveConfig.allowWslForAgent ? "translate-x-[16px]" : "translate-x-[2px]"
                 }`}
               />
@@ -365,7 +365,7 @@ export function TerminalSettings() {
         </div>
 
         {customEditing ? (
-          <div className="flex flex-col gap-2 rounded-[10px] bg-[var(--ds-bg-recessed)] p-3">
+          <div className="flex flex-col gap-2 rounded-[12px] bg-[var(--ds-bg-surface)] p-3.5">
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <Input
                 value={customLabel}
@@ -431,7 +431,7 @@ export function TerminalSettings() {
           </div>
         ) : (
           effectiveConfig.customShell && (
-            <div className="flex items-center justify-between rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-[12px]">
+            <div className="flex items-center justify-between rounded-[12px] bg-[var(--ds-bg-surface)] px-3.5 py-2.5 text-[12px]">
               <div className="min-w-0">
                 <div className="font-medium text-[var(--ds-text-primary)]">
                   {effectiveConfig.customShell.label || "Custom Shell"}
@@ -453,7 +453,7 @@ export function TerminalSettings() {
         </h4>
         <div
           data-testid="terminal-detected-shells-list"
-          className="flex flex-col gap-1.5 rounded-[10px] bg-[var(--ds-bg-recessed)] p-2"
+          className="flex flex-col gap-1.5 rounded-[12px] bg-[var(--ds-bg-surface)] p-2"
         >
           {terminalShells.length === 0 ? (
             <div className="px-2 py-3 text-center text-[12px] text-[var(--ds-text-muted)]">
@@ -464,7 +464,7 @@ export function TerminalSettings() {
               <div
                 key={shell.id}
                 data-testid={`terminal-detected-shell-${shell.id}`}
-                className="flex items-center justify-between gap-3 rounded-[7px] bg-[var(--ds-bg-elevated)] px-3 py-2"
+                className="flex items-center justify-between gap-3 rounded-[8px] bg-[var(--ds-bg-elevated)] px-3 py-2"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   <Terminal
