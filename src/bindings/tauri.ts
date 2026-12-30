@@ -2962,7 +2962,7 @@ export type RestorePlanEntry = {
 	reason: string,
 };
 
-export type ReviewProposalKind = "memory" | "skill" | "policy" | "reflex-patch";
+export type ReviewProposalKind = "memory" | "skill" | "policy" | "reflex-patch" | "connector-action";
 
 export type ReviewProposalRecord = ReviewProposalRecord_Serialize | ReviewProposalRecord_Deserialize;
 

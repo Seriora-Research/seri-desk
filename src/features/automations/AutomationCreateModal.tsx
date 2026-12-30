@@ -110,6 +110,7 @@ export function AutomationCreateModal() {
   const [timezone, setTimezone] = useState("local");
   const [customTimezone, setCustomTimezone] = useState("");
   const [allowWebTools, setAllowWebTools] = useState(false);
+  const [proposeWritesForApproval, setProposeWritesForApproval] = useState(false);
   const [notifyOnlyOnActionable, setNotifyOnlyOnActionable] = useState(false);
   const [misfirePolicy, setMisfirePolicy] = useState<ScheduleMisfirePolicy>("catch-up-once");
   const [maxDurationSeconds, setMaxDurationSeconds] = useState(300);
@@ -158,6 +159,7 @@ export function AutomationCreateModal() {
         setCustomTimezone(editingSchedule.timezone);
       }
       setAllowWebTools(editingSchedule.allowWebTools);
+      setProposeWritesForApproval(editingSchedule.capabilityGrants.some((g) => !g.readOnly));
       setNotifyOnlyOnActionable(editingSchedule.notifyOnlyOnActionable);
       setMisfirePolicy(editingSchedule.misfirePolicy);
       setMaxDurationSeconds(editingSchedule.maxDurationSeconds);
@@ -197,6 +199,7 @@ export function AutomationCreateModal() {
     setTimezone("local");
     setCustomTimezone("");
     setAllowWebTools(false);
+    setProposeWritesForApproval(false);
     setNotifyOnlyOnActionable(false);
     setMisfirePolicy("catch-up-once");
     setMaxDurationSeconds(300);
@@ -436,7 +439,7 @@ export function AutomationCreateModal() {
                 kind: "connector-account" as const,
                 accountId,
                 connectorId: info.connectorId,
-                readOnly: true,
+                readOnly: !proposeWritesForApproval,
               }
             : null;
         })
@@ -444,7 +447,7 @@ export function AutomationCreateModal() {
       ...selectedMcpServers.map((serverName) => ({
         kind: "mcp-server" as const,
         serverName,
-        readOnly: true,
+        readOnly: !proposeWritesForApproval,
       })),
     ];
 
@@ -1424,6 +1427,20 @@ export function AutomationCreateModal() {
                       className="h-8 font-mono text-[12px]"
                     />
                   </div>
+
+                  <label className="flex cursor-pointer items-start gap-2 text-[12px] text-[var(--ds-text-secondary)] sm:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={proposeWritesForApproval}
+                      data-testid="automation-staged-writes-checkbox"
+                      onChange={(e) => setProposeWritesForApproval(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded accent-[var(--ds-accent)]"
+                    />
+                    <span>
+                      Allow proposing write actions for connected apps &amp; MCPs (staged in Review
+                      Inbox for 1-click approval — never executed automatically)
+                    </span>
+                  </label>
 
                   <div className="flex flex-col gap-1 sm:col-span-2">
                     <span className="text-[11px] text-[var(--ds-text-muted)]">Execution mode</span>

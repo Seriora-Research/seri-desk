@@ -791,6 +791,7 @@ pub enum ReviewProposalKind {
     Skill,
     Policy,
     ReflexPatch,
+    ConnectorAction,
 }
 
 impl ReviewProposalKind {
@@ -800,6 +801,7 @@ impl ReviewProposalKind {
             Self::Skill => "skill",
             Self::Policy => "policy",
             Self::ReflexPatch => "reflex-patch",
+            Self::ConnectorAction => "connector-action",
         }
     }
 
@@ -809,6 +811,7 @@ impl ReviewProposalKind {
             "skill" => Some(Self::Skill),
             "policy" => Some(Self::Policy),
             "reflex-patch" => Some(Self::ReflexPatch),
+            "connector-action" => Some(Self::ConnectorAction),
             _ => None,
         }
     }

@@ -8,18 +8,21 @@ use seri_extensions::{
     approve_mcp_server, count_policy_rules, download_github_tarball, is_server_approved,
     parse_github_plugin_source, preview_evolve_run, redact_mcp_text,
     requires_explicit_server_approval, run_evolver_pass_with_progress,
-    run_memory_consolidation_pass, sync_server_trust, ArchivistApprovalMode, ArchivistConfig,
-    ArchivistDirectMemoryWrite, ArchivistModelContext, ArchivistTrigger, EffectiveExtensions,
-    McpServerSpec, McpToolDescriptor, McpTransportConfig, MemoryScope, PluginSummary,
-    PolicyEvolvePreview, PolicyEvolveProgress, PolicyEvolveReport, PolicyRegressionStatus,
-    PolicyVerificationSummary, ReviewProposalView, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP,
-    POLICY_MAX_RULES, PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
+    run_memory_consolidation_pass, scan_for_injection, sync_server_trust, verify_tool_fingerprint,
+    ArchivistApprovalMode, ArchivistConfig, ArchivistDirectMemoryWrite, ArchivistModelContext,
+    ArchivistTrigger, EffectiveExtensions, McpServerSpec, McpToolDescriptor, McpTransportConfig,
+    MemoryScope, PluginSummary, PolicyEvolvePreview, PolicyEvolveProgress, PolicyEvolveReport,
+    PolicyRegressionStatus, PolicyVerificationSummary, ReviewProposalView,
+    StagedConnectorActionPayload, GLOBAL_MEMORY_CAP, POLICY_CHAR_CAP, POLICY_MAX_RULES,
+    PROJECT_MEMORY_CAP, USER_MEMORY_CAP,
 };
 use seri_providers::{
     classify_model_tier, CredentialKind, ModelTier, StallConfig, StreamRequest,
     TurnExecutionOptions,
 };
-use seri_storage::models::{PlanRecord, PlanStatus, PolicyVersionRecord};
+use seri_storage::models::{
+    PlanRecord, PlanStatus, PolicyVersionRecord, ReviewProposalKind, ReviewProposalStatus,
+};
 use seri_storage::redact::redact_text;
 use seri_storage::secrets::SecretKey;
 use specta_typescript::Number;
@@ -224,7 +227,7 @@ pub(crate) fn list_pending_reviews_impl(
         .map_err(|err| err.to_string())
 }
 
-pub(crate) fn approve_review_proposal_impl(
+pub(crate) async fn approve_review_proposal_impl(
     state: &AppState,
     id: &str,
     edited_content: Option<String>,
@@ -234,6 +237,17 @@ pub(crate) fn approve_review_proposal_impl(
     if trimmed_id.is_empty() {
         return Err("Review proposal ID cannot be empty.".to_string());
     }
+
+    let proposal = state
+        .db
+        .get_review_proposal(trimmed_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Review proposal '{trimmed_id}' not found."))?;
+
+    if proposal.kind == ReviewProposalKind::ConnectorAction {
+        return approve_staged_connector_action(state, &proposal, edited_content).await;
+    }
+
     state
         .review_inbox()
         .approve(
@@ -242,6 +256,187 @@ pub(crate) fn approve_review_proposal_impl(
             expected_base_sha256.as_deref(),
         )
         .map_err(|err| err.to_string())
+}
+
+async fn approve_staged_connector_action(
+    state: &AppState,
+    proposal: &seri_storage::models::ReviewProposalRecord,
+    edited_content: Option<String>,
+) -> Result<(), String> {
+    if proposal.status != ReviewProposalStatus::Pending {
+        return Err(format!(
+            "Review proposal '{}' is already {}.",
+            proposal.id,
+            proposal.status.as_str()
+        ));
+    }
+
+    let raw = edited_content
+        .as_deref()
+        .unwrap_or(&proposal.proposed_content);
+    scan_for_injection(raw).map_err(|hit| format!("Blocked by injection guard: {}", hit.reason))?;
+
+    let payload: StagedConnectorActionPayload = serde_json::from_str(raw)
+        .map_err(|err| format!("Invalid staged connector action payload: {err}"))?;
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    if payload.expires_at_ms < now_ms {
+        return Err(
+            "This staged automation action expired (>24h old). Reject it and let the automation run again."
+                .to_string(),
+        );
+    }
+
+    let known_literals = crate::credentials::collect_known_secret_literals(state);
+    if seri_storage::redact::contains_outbound_secret(&payload.arguments, &known_literals) {
+        return Err(
+            "Outbound DLP blocked executing this staged action: arguments contain a secret or credential."
+                .to_string(),
+        );
+    }
+
+    let timeout = std::time::Duration::from_secs(30);
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    match payload.kind.as_str() {
+        "connector-account" => {
+            let account_id = payload
+                .account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Staged connector action is missing accountId.".to_string())?;
+            let account = state
+                .db
+                .get_connector_account(account_id)
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| format!("Connected account '{account_id}' no longer exists."))?;
+            if !account.enabled {
+                return Err(format!(
+                    "Connected account '{}' is currently disabled.",
+                    account.label
+                ));
+            }
+            let connector = state
+                .connectors_registry
+                .get(&account.connector_id)
+                .ok_or_else(|| format!("Connector '{}' not found.", account.connector_id))?;
+            let adapter = connector.as_tools().ok_or_else(|| {
+                format!(
+                    "Connector '{}' does not support tools.",
+                    account.connector_id
+                )
+            })?;
+            let conn_ctx = crate::connectors::build_connector_context(state, account);
+            let res = tokio::time::timeout(
+                timeout,
+                adapter.call_tool(
+                    &conn_ctx,
+                    &payload.tool_name,
+                    payload.arguments.clone(),
+                    cancel,
+                ),
+            )
+            .await
+            .map_err(|_| format!("Staged action '{}' timed out after 30s.", payload.tool_name))?
+            .map_err(|err| {
+                seri_storage::redact::redact_outbound_egress(&err.to_string(), &known_literals).text
+            })?;
+            if res.is_error {
+                return Err(seri_storage::redact::redact_outbound_egress(
+                    &res.text,
+                    &known_literals,
+                )
+                .text);
+            }
+        }
+        "mcp-server" => {
+            let server_name = payload
+                .server_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Staged MCP action is missing serverName.".to_string())?;
+            let project_id = proposal
+                .project_id
+                .as_deref()
+                .unwrap_or(seri_storage::models::GENERAL_PROJECT_ID);
+            let workspace_roots: Vec<PathBuf> = state
+                .db
+                .get_project(project_id)
+                .ok()
+                .flatten()
+                .map(|p| p.roots.into_iter().map(PathBuf::from).collect())
+                .unwrap_or_default();
+            let mut effective = state
+                .plugins
+                .resolve_effective_extensions(&state.db, project_id, &workspace_roots)
+                .unwrap_or_default();
+            merge_user_mcp_servers(state, &mut effective.mcp_servers);
+            let spec = effective
+                .mcp_servers
+                .into_iter()
+                .find(|s| s.name == server_name)
+                .ok_or_else(|| format!("MCP server '{server_name}' is no longer configured."))?;
+            if !is_server_approved(&state.db, &spec).map_err(|err| err.to_string())? {
+                return Err(format!(
+                    "MCP server '{server_name}' requires approval in Settings -> Extensions before executing."
+                ));
+            }
+            if let Some(ref fp) = payload.tool_fingerprint {
+                if !verify_tool_fingerprint(&state.db, &spec, &payload.qualified_tool_name, fp)
+                    .map_err(|err| err.to_string())?
+                {
+                    return Err(format!(
+                        "Tool '{}' schema changed since this action was staged; refresh MCP tools and retry.",
+                        payload.tool_name
+                    ));
+                }
+            }
+            let res = tokio::time::timeout(
+                timeout,
+                state.mcp.call_tool(
+                    &state.db,
+                    &spec,
+                    &payload.tool_name,
+                    payload.arguments.clone(),
+                ),
+            )
+            .await
+            .map_err(|_| {
+                format!(
+                    "Staged MCP action '{}' timed out after 30s.",
+                    payload.tool_name
+                )
+            })?
+            .map_err(|err| {
+                seri_storage::redact::redact_outbound_egress(
+                    &redact_mcp_text(&err.to_string()),
+                    &known_literals,
+                )
+                .text
+            })?;
+            if res.is_error {
+                return Err(seri_storage::redact::redact_outbound_egress(
+                    &redact_mcp_text(&res.text),
+                    &known_literals,
+                )
+                .text);
+            }
+        }
+        other => {
+            return Err(format!("Unknown staged action kind '{other}'."));
+        }
+    }
+
+    state
+        .db
+        .resolve_review_proposal(&proposal.id, ReviewProposalStatus::Approved)
+        .map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 pub(crate) fn reject_review_proposal_impl(state: &AppState, id: &str) -> Result<(), String> {
@@ -1678,8 +1873,8 @@ mod tests {
         (dir, state)
     }
 
-    #[test]
-    fn review_inbox_ipc_approves_rejects_and_detects_toctou_conflict() {
+    #[tokio::test]
+    async fn review_inbox_ipc_approves_rejects_and_detects_toctou_conflict() {
         let (_dir, state) = test_state();
 
         let mem_path = state.memories.path_for(&MemoryScope::Global).unwrap();
@@ -1733,6 +1928,7 @@ mod tests {
         assert!(stale_item.stale_on_disk);
 
         let err = approve_review_proposal_impl(&state, &p_approve.id, None, base_sha.clone())
+            .await
             .unwrap_err();
         assert!(err.to_lowercase().contains("changed on disk") || err.contains("conflict"));
 
@@ -1744,6 +1940,7 @@ mod tests {
             Some("- [2026-04-01] Edited externally\n- [2026-04-02] Merged fact".to_string()),
             fresh_sha,
         )
+        .await
         .unwrap();
         assert!(fs::read_to_string(&mem_path)
             .unwrap()
@@ -1751,6 +1948,52 @@ mod tests {
 
         // Rejecting removes from pending list.
         reject_review_proposal_impl(&state, &p_reject.id).unwrap();
+        assert!(list_pending_reviews_impl(&state).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn connector_action_review_proposal_enforces_expiry_dlp_and_reject() {
+        let (_dir, state) = test_state();
+
+        let expired_payload = StagedConnectorActionPayload {
+            kind: "connector-account".to_string(),
+            schedule_id: "sched-1".to_string(),
+            schedule_name: "Linear Triage".to_string(),
+            account_id: Some("acc-missing".to_string()),
+            connector_id: Some("linear".to_string()),
+            server_name: None,
+            tool_name: "create_issue".to_string(),
+            qualified_tool_name: "connector_linear_create_issue".to_string(),
+            tool_fingerprint: None,
+            arguments: serde_json::json!({ "title": "Fix flaky CI" }),
+            expires_at_ms: 1_000,
+        };
+        let staged = state
+            .review_inbox()
+            .stage(NewReviewProposalInput {
+                kind: ReviewProposalKind::ConnectorAction,
+                scope: "automation:sched-1".to_string(),
+                project_id: None,
+                target_path: "connector-action:sched-1:connector_linear_create_issue".to_string(),
+                title: "Linear Triage: create_issue (linear)".to_string(),
+                proposed_content: serde_json::to_string_pretty(&expired_payload).unwrap(),
+                base_sha256: None,
+            })
+            .unwrap();
+
+        let views = list_pending_reviews_impl(&state).unwrap();
+        let view = views.iter().find(|v| v.proposal.id == staged.id).unwrap();
+        assert!(
+            view.stale_on_disk,
+            "expired staged action should surface as stale"
+        );
+
+        let err = approve_review_proposal_impl(&state, &staged.id, None, None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("expired"));
+
+        reject_review_proposal_impl(&state, &staged.id).unwrap();
         assert!(list_pending_reviews_impl(&state).unwrap().is_empty());
     }
 

@@ -14,17 +14,19 @@ use seri_core::{
     ScheduledToolExecutor, ToolExecutor, TurnConfig, TurnContext, DEFAULT_WAKE_JUMP_THRESHOLD_MS,
 };
 use seri_extensions::{
-    discover_hook_dirs, normalize_dir_key, redact_mcp_text, render_always_rules_tier,
-    scan_for_injection, strip_invisible_unicode, verify_tool_fingerprint, HookRunner,
-    HooksTrustManager, HooksTrustStatusView,
+    connector_action_target_path, discover_hook_dirs, normalize_dir_key, redact_mcp_text,
+    render_always_rules_tier, scan_for_injection, strip_invisible_unicode, verify_tool_fingerprint,
+    HookRunner, HooksTrustManager, HooksTrustStatusView, StagedConnectorActionPayload,
+    CONNECTOR_ACTION_TTL_MS,
 };
 use seri_providers::{
     CatalogService, ChatMessage, ContentPart, CredentialKind, MessageRole, ProviderRegistry,
     ReasoningEffort, StallConfig, StreamRequest, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
-    AutomationCapabilityGrant, CreateScheduleInput, CredentialAccountKind, ReflexRunStatus,
-    ScheduleRecord, ScheduleRunRecord, ScheduleTargetKind, SessionSummary, UpdateScheduleInput,
+    AutomationCapabilityGrant, CreateScheduleInput, CredentialAccountKind, NewReviewProposalInput,
+    ReflexRunStatus, ReviewProposalKind, ScheduleRecord, ScheduleRunRecord, ScheduleTargetKind,
+    SessionSummary, UpdateScheduleInput,
 };
 use seri_tools::{
     CategoryAction, PermissionMode, PermissionPolicy, PostToolHook, PreToolHook, ToolSuite,
@@ -703,25 +705,97 @@ fn scheduled_permission_policy(
 struct ScheduledConnectorToolExecutor {
     inner: ScheduledToolExecutor<ToolSuite>,
     state: AppState,
+    schedule_id: String,
+    schedule_name: String,
+    project_id: String,
+    dry_run_preview: bool,
     readonly_connector_tools: seri_connectors::ProjectConnectorTools,
+    staged_write_connector_accounts: std::collections::HashSet<String>,
     readonly_mcp_tools: McpToolRegistry,
+    staged_write_mcp_servers: std::collections::HashSet<String>,
     known_secret_literals: Arc<Vec<String>>,
+}
+
+impl ScheduledConnectorToolExecutor {
+    fn stage_mutating_action(
+        &self,
+        payload: StagedConnectorActionPayload,
+        title: String,
+    ) -> seri_core::ToolExecutionOutcome {
+        if self.dry_run_preview {
+            return seri_core::ToolExecutionOutcome::Ok {
+                output_preview: format!("Preview staged: {}", payload.tool_name),
+                output: format!(
+                    "Preview mode: would stage mutating action '{}' for 1-click human approval in Review Inbox (not staged during preview).",
+                    payload.tool_name
+                ),
+            };
+        }
+        let Ok(proposed_content) = serde_json::to_string_pretty(&payload) else {
+            return seri_core::ToolExecutionOutcome::Error {
+                message: "Failed serializing staged connector action payload.".to_string(),
+            };
+        };
+        let target_path =
+            connector_action_target_path(&self.schedule_id, &payload.qualified_tool_name);
+        match self.state.review_inbox().stage(NewReviewProposalInput {
+            kind: ReviewProposalKind::ConnectorAction,
+            scope: format!("automation:{}", self.schedule_id),
+            project_id: Some(self.project_id.clone()),
+            target_path,
+            title,
+            proposed_content,
+            base_sha256: None,
+        }) {
+            Ok(proposal) => seri_core::ToolExecutionOutcome::Ok {
+                output_preview: format!("Staged for approval: {}", payload.tool_name),
+                output: format!(
+                    "Staged mutating action '{}' for human approval in Review Inbox (proposal ID: {}). Do NOT retry this call; mention in your summary that this action is awaiting 1-click approval.",
+                    payload.tool_name, proposal.id
+                ),
+            },
+            Err(err) => seri_core::ToolExecutionOutcome::Denied {
+                kind: seri_core::DenialKind::Blocked,
+                reason: format!("Could not stage action '{}' for approval: {err}", payload.tool_name),
+                is_destructive: false,
+                withhold_arguments: true,
+            },
+        }
+    }
 }
 
 impl ToolExecutor for ScheduledConnectorToolExecutor {
     fn definitions(&self) -> Vec<seri_providers::ToolDefinition> {
         let mut defs = self.inner.definitions();
         for def in &self.readonly_connector_tools.definitions {
-            if self
-                .readonly_connector_tools
-                .by_name
-                .get(&def.name)
-                .is_some_and(|t| t.spec.read_only)
-            {
-                defs.push(def.clone());
+            if let Some(entry) = self.readonly_connector_tools.by_name.get(&def.name) {
+                if entry.spec.read_only {
+                    defs.push(def.clone());
+                } else if self
+                    .staged_write_connector_accounts
+                    .contains(&entry.account.id)
+                {
+                    let mut staged_def = def.clone();
+                    staged_def.description.push_str(
+                        " [Staged: requires 1-click human approval in Review Inbox before execution]",
+                    );
+                    defs.push(staged_def);
+                }
             }
         }
-        defs.extend(self.readonly_mcp_tools.definitions.iter().cloned());
+        for def in &self.readonly_mcp_tools.definitions {
+            if let Some(entry) = self.readonly_mcp_tools.by_qualified_name.get(&def.name) {
+                if entry.read_only {
+                    defs.push(def.clone());
+                } else if self.staged_write_mcp_servers.contains(&entry.spec.name) {
+                    let mut staged_def = def.clone();
+                    staged_def.description.push_str(
+                        " [Staged: requires 1-click human approval in Review Inbox before execution]",
+                    );
+                    defs.push(staged_def);
+                }
+            }
+        }
         defs
     }
 
@@ -736,7 +810,11 @@ impl ToolExecutor for ScheduledConnectorToolExecutor {
                 .by_name
                 .get(name)
                 .is_some_and(|t| t.spec.read_only)
-            || self.readonly_mcp_tools.by_qualified_name.contains_key(name)
+            || self
+                .readonly_mcp_tools
+                .by_qualified_name
+                .get(name)
+                .is_some_and(|t| t.read_only)
     }
 
     fn execute<'a>(
@@ -750,15 +828,61 @@ impl ToolExecutor for ScheduledConnectorToolExecutor {
     > {
         if let Some(entry) = self.readonly_connector_tools.by_name.get(name) {
             if !entry.spec.read_only {
+                if !self
+                    .staged_write_connector_accounts
+                    .contains(&entry.account.id)
+                {
+                    return Box::pin(async move {
+                        seri_core::ToolExecutionOutcome::Denied {
+                            kind: seri_core::DenialKind::Blocked,
+                            reason: format!(
+                                "Scheduled automation cannot invoke mutating connector tool '{name}'."
+                            ),
+                            is_destructive: false,
+                            withhold_arguments: false,
+                        }
+                    });
+                }
+                let entry = entry.clone();
+                let args = arguments.clone();
+                let known_literals = Arc::clone(&self.known_secret_literals);
                 return Box::pin(async move {
-                    seri_core::ToolExecutionOutcome::Denied {
-                        kind: seri_core::DenialKind::Blocked,
-                        reason: format!(
-                            "Scheduled automation cannot invoke mutating connector tool '{name}'."
-                        ),
-                        is_destructive: false,
-                        withhold_arguments: false,
+                    if let Some(veto) = self
+                        .inner
+                        .inner()
+                        .run_pre_tool_hook(&ctx, name, &args, &cancel)
+                        .await
+                    {
+                        return veto;
                     }
+                    if seri_storage::redact::contains_outbound_secret(&args, &known_literals) {
+                        return seri_core::ToolExecutionOutcome::Denied {
+                            kind: seri_core::DenialKind::Containment,
+                            reason: format!(
+                                "Outbound DLP blocked staging connector call '{name}': arguments contain a secret or credential."
+                            ),
+                            is_destructive: false,
+                            withhold_arguments: true,
+                        };
+                    }
+                    let payload = StagedConnectorActionPayload {
+                        kind: "connector-account".to_string(),
+                        schedule_id: self.schedule_id.clone(),
+                        schedule_name: self.schedule_name.clone(),
+                        account_id: Some(entry.account.id.clone()),
+                        connector_id: Some(entry.account.connector_id.clone()),
+                        server_name: None,
+                        tool_name: entry.spec.name.clone(),
+                        qualified_tool_name: name.to_string(),
+                        tool_fingerprint: None,
+                        arguments: args,
+                        expires_at_ms: now_ms().saturating_add(CONNECTOR_ACTION_TTL_MS),
+                    };
+                    let title = format!(
+                        "{}: {} ({})",
+                        self.schedule_name, entry.spec.name, entry.account.connector_id
+                    );
+                    self.stage_mutating_action(payload, title)
                 });
             }
             let entry = entry.clone();
@@ -910,6 +1034,36 @@ impl ToolExecutor for ScheduledConnectorToolExecutor {
                         is_destructive: false,
                         withhold_arguments: true,
                     };
+                }
+                if !entry.read_only {
+                    if !self.staged_write_mcp_servers.contains(&entry.spec.name) {
+                        return seri_core::ToolExecutionOutcome::Denied {
+                            kind: seri_core::DenialKind::Blocked,
+                            reason: format!(
+                                "Scheduled automation cannot invoke mutating MCP tool '{name}'."
+                            ),
+                            is_destructive: false,
+                            withhold_arguments: false,
+                        };
+                    }
+                    let payload = StagedConnectorActionPayload {
+                        kind: "mcp-server".to_string(),
+                        schedule_id: self.schedule_id.clone(),
+                        schedule_name: self.schedule_name.clone(),
+                        account_id: None,
+                        connector_id: None,
+                        server_name: Some(entry.spec.name.clone()),
+                        tool_name: entry.original_name.clone(),
+                        qualified_tool_name: name.to_string(),
+                        tool_fingerprint: Some(entry.fingerprint.clone()),
+                        arguments: args,
+                        expires_at_ms: now_ms().saturating_add(CONNECTOR_ACTION_TTL_MS),
+                    };
+                    let title = format!(
+                        "{}: {} (MCP: {})",
+                        self.schedule_name, entry.original_name, entry.spec.name
+                    );
+                    return self.stage_mutating_action(payload, title);
                 }
                 let outcome = match tokio::time::timeout(
                     SCHEDULED_CONNECTOR_TOOL_TIMEOUT,
@@ -1522,24 +1676,40 @@ async fn run_scheduled_turn_inner(
         state.hook_cache.clone(),
     ));
     let allow_readonly_connectors = effective_policy.connector_read != CategoryAction::Deny;
-    let granted_connector_accounts: Vec<String> = schedule
-        .capability_grants
-        .iter()
-        .filter_map(|g| match g {
-            AutomationCapabilityGrant::ConnectorAccount { account_id, .. } => {
-                Some(account_id.clone())
+    let mut ro_connector_accounts: Vec<String> = Vec::new();
+    let mut rw_connector_accounts: Vec<String> = Vec::new();
+    let mut staged_write_connector_accounts = std::collections::HashSet::new();
+    let mut ro_mcp_names = std::collections::HashSet::new();
+    let mut rw_mcp_names = std::collections::HashSet::new();
+    let mut staged_write_mcp_servers = std::collections::HashSet::new();
+
+    for grant in &schedule.capability_grants {
+        match grant {
+            AutomationCapabilityGrant::ConnectorAccount {
+                account_id,
+                read_only,
+                ..
+            } => {
+                if *read_only {
+                    ro_connector_accounts.push(account_id.clone());
+                } else {
+                    rw_connector_accounts.push(account_id.clone());
+                    staged_write_connector_accounts.insert(account_id.clone());
+                }
             }
-            _ => None,
-        })
-        .collect();
-    let granted_mcp_names: std::collections::HashSet<String> = schedule
-        .capability_grants
-        .iter()
-        .filter_map(|g| match g {
-            AutomationCapabilityGrant::McpServer { server_name, .. } => Some(server_name.clone()),
-            _ => None,
-        })
-        .collect();
+            AutomationCapabilityGrant::McpServer {
+                server_name,
+                read_only,
+            } => {
+                if *read_only {
+                    ro_mcp_names.insert(server_name.clone());
+                } else {
+                    rw_mcp_names.insert(server_name.clone());
+                    staged_write_mcp_servers.insert(server_name.clone());
+                }
+            }
+        }
+    }
 
     let discovery_env = seri_connectors::ConnectorDiscoveryEnv {
         registry: &state.connectors_registry,
@@ -1550,43 +1720,102 @@ async fn run_scheduled_turn_inner(
         http: state.provider_client.http_client(),
         allow_http_loopback: cfg!(debug_assertions),
     };
-    let readonly_connector_tools = if !allow_readonly_connectors {
+    let mut readonly_connector_tools = if !allow_readonly_connectors {
         seri_connectors::ProjectConnectorTools::default()
-    } else if !granted_connector_accounts.is_empty() {
-        seri_connectors::discover_connector_tools_for_accounts(
-            &discovery_env,
-            &granted_connector_accounts,
-            true,
-        )
-        .await
+    } else if !ro_connector_accounts.is_empty() || !rw_connector_accounts.is_empty() {
+        let mut combined = seri_connectors::ProjectConnectorTools::default();
+        if !ro_connector_accounts.is_empty() {
+            let ro = seri_connectors::discover_connector_tools_for_accounts(
+                &discovery_env,
+                &ro_connector_accounts,
+                true,
+            )
+            .await;
+            combined.definitions.extend(ro.definitions);
+            combined.by_name.extend(ro.by_name);
+        }
+        if !rw_connector_accounts.is_empty() {
+            let rw = seri_connectors::discover_connector_tools_for_accounts(
+                &discovery_env,
+                &rw_connector_accounts,
+                false,
+            )
+            .await;
+            for def in rw.definitions {
+                if !combined.by_name.contains_key(&def.name) {
+                    combined.definitions.push(def);
+                }
+            }
+            for (k, v) in rw.by_name {
+                combined.by_name.entry(k).or_insert(v);
+            }
+        }
+        combined
     } else if schedule.capability_grants.is_empty() {
         seri_connectors::discover_project_connector_tools(&discovery_env, &schedule.project_id)
             .await
     } else {
         seri_connectors::ProjectConnectorTools::default()
     };
+    readonly_connector_tools
+        .definitions
+        .retain(|d| readonly_connector_tools.by_name.contains_key(&d.name));
 
-    let readonly_mcp_tools =
-        if effective_policy.mcp != CategoryAction::Deny && !granted_mcp_names.is_empty() {
-            let scoped_specs: Vec<_> = effective_extensions
+    let mut readonly_mcp_tools = McpToolRegistry::default();
+    if effective_policy.mcp != CategoryAction::Deny
+        && (!ro_mcp_names.is_empty() || !rw_mcp_names.is_empty())
+    {
+        if !ro_mcp_names.is_empty() {
+            let scoped_ro: Vec<_> = effective_extensions
                 .mcp_servers
-                .into_iter()
-                .filter(|spec| granted_mcp_names.contains(&spec.name))
+                .iter()
+                .filter(|spec| ro_mcp_names.contains(&spec.name))
+                .cloned()
                 .collect();
-            discover_turn_mcp_tools(
+            let ro_reg = discover_turn_mcp_tools(
                 &state.mcp,
                 &state.db,
-                &scoped_specs,
+                &scoped_ro,
                 Some(&McpToolScopeFilter {
                     server_name: None,
                     read_only_only: true,
                 }),
                 &cancel,
             )
-            .await
-        } else {
-            McpToolRegistry::default()
-        };
+            .await;
+            readonly_mcp_tools.definitions.extend(ro_reg.definitions);
+            readonly_mcp_tools
+                .by_qualified_name
+                .extend(ro_reg.by_qualified_name);
+        }
+        if !rw_mcp_names.is_empty() {
+            let scoped_rw: Vec<_> = effective_extensions
+                .mcp_servers
+                .iter()
+                .filter(|spec| rw_mcp_names.contains(&spec.name))
+                .cloned()
+                .collect();
+            let rw_reg = discover_turn_mcp_tools(
+                &state.mcp,
+                &state.db,
+                &scoped_rw,
+                Some(&McpToolScopeFilter {
+                    server_name: None,
+                    read_only_only: false,
+                }),
+                &cancel,
+            )
+            .await;
+            for def in rw_reg.definitions {
+                if !readonly_mcp_tools.by_qualified_name.contains_key(&def.name) {
+                    readonly_mcp_tools.definitions.push(def);
+                }
+            }
+            for (k, v) in rw_reg.by_qualified_name {
+                readonly_mcp_tools.by_qualified_name.entry(k).or_insert(v);
+            }
+        }
+    }
 
     let known_secret_literals = Arc::new(crate::credentials::collect_known_secret_literals(state));
     let tool_suite = {
@@ -1616,8 +1845,14 @@ async fn run_scheduled_turn_inner(
     let scheduled_tools = ScheduledConnectorToolExecutor {
         inner: ScheduledToolExecutor::new(tool_suite, schedule.allow_web_tools),
         state: state.clone(),
+        schedule_id: schedule.id.clone(),
+        schedule_name: schedule.name.clone(),
+        project_id: schedule.project_id.clone(),
+        dry_run_preview,
         readonly_connector_tools,
+        staged_write_connector_accounts,
         readonly_mcp_tools,
+        staged_write_mcp_servers,
         known_secret_literals: Arc::clone(&known_secret_literals),
     };
 

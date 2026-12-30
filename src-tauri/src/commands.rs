@@ -1599,10 +1599,7 @@ pub async fn approve_review_proposal(
     edited_content: Option<String>,
     expected_base_sha256: Option<String>,
 ) -> Result<(), String> {
-    run_blocking(&state, move |state| {
-        approve_review_proposal_impl(&state, &id, edited_content, expected_base_sha256)
-    })
-    .await
+    approve_review_proposal_impl(&state, &id, edited_content, expected_base_sha256).await
 }
 
 #[tauri::command]
