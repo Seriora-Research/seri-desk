@@ -402,8 +402,16 @@ fn translate_discord_message(
                     .any(|u| u.get("id").and_then(|v| v.as_str()) == Some(uid))
             })
     });
+    let replied_to_bot = bot_user_id.is_some_and(|uid| {
+        data.get("referenced_message")
+            .and_then(|m| m.get("author"))
+            .and_then(|a| a.get("id"))
+            .and_then(|v| v.as_str())
+            == Some(uid)
+    });
     let mentions_bot = is_dm
         || mentioned_in_array
+        || replied_to_bot
         || bot_user_id.is_some_and(|uid| {
             raw_content.contains(&format!("<@{uid}>"))
                 || raw_content.contains(&format!("<@!{uid}>"))
@@ -804,11 +812,12 @@ impl ToolAdapter for DiscordConnector {
                                 .filter(|b| b.kind == ConnectorBindingKind::Channel && b.enabled)
                                 .find_map(|b| {
                                     BridgeRoutingPolicy::from_json(&b.routing_policy_json)
-                                        .owner_dm_chat_id
+                                        .default_chat_id()
+                                        .map(ToOwned::to_owned)
                                 })
                                 .ok_or_else(|| {
                                     ConnectorError::InvalidInput(
-                                        "No channel_id specified and no paired owner DM configured."
+                                        "No channel_id specified and no paired DM or channel configured."
                                             .to_string(),
                                     )
                                 })?
@@ -1565,5 +1574,29 @@ mod tests {
         session.shutdown().await;
         ws_server.abort();
         http_server.abort();
+    }
+
+    #[test]
+    fn discord_reply_to_bot_sets_mentions_bot_and_guild_message_is_non_dm() {
+        let reply_payload = json!({
+            "id": "msg-2",
+            "channel_id": "guild-chan-1",
+            "guild_id": "guild-99",
+            "content": "Hola",
+            "author": { "id": "owner-7", "username": "lio", "bot": false },
+            "mentions": [],
+            "referenced_message": {
+                "id": "msg-1",
+                "author": { "id": "999001", "username": "seri_bot", "bot": true }
+            }
+        });
+        let Some(InboundEvent::Message(env)) =
+            translate_discord_message("acc-1", "discord", Some("999001"), &reply_payload)
+        else {
+            panic!("expected inbound message");
+        };
+        assert!(!env.is_direct_message);
+        assert!(env.mentions_bot);
+        assert_eq!(env.text, "Hola");
     }
 }

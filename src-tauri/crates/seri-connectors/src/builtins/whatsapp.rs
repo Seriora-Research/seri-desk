@@ -327,7 +327,9 @@ impl ToolAdapter for WhatsAppConnector {
                         .into_iter()
                         .filter(|b| b.kind == ConnectorBindingKind::Channel && b.enabled)
                         .find_map(|b| {
-                            BridgeRoutingPolicy::from_json(&b.routing_policy_json).owner_dm_chat_id
+                            BridgeRoutingPolicy::from_json(&b.routing_policy_json)
+                                .default_chat_id()
+                                .map(ToOwned::to_owned)
                         })
                         .ok_or_else(|| {
                             ConnectorError::InvalidInput(

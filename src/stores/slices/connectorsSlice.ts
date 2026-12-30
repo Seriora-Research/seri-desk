@@ -123,6 +123,23 @@ export const createConnectorsSlice: SliceCreator<ConnectorsSlice> = ({
           : [...state.connectorBindings, saved],
       };
     });
+    const refreshProjectIds = new Set<string>();
+    const activePid = get().activeProjectId;
+    if (activePid) refreshProjectIds.add(activePid);
+    if (saved.projectId) refreshProjectIds.add(saved.projectId);
+    for (const pid of refreshProjectIds) {
+      void client
+        .listSessions(pid)
+        .then((list) => {
+          set((state) => ({
+            sessionsByProject: {
+              ...state.sessionsByProject,
+              [pid]: list,
+            },
+          }));
+        })
+        .catch(() => {});
+    }
     return saved;
   },
 

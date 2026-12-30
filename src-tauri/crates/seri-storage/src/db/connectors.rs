@@ -12,7 +12,8 @@ use crate::models::{
 use crate::redact::redact_text;
 
 use super::projects::{
-    get_project_tx, get_session_tx, map_session_row, LIST_CHILD_INTEGRATION_SESSIONS_SQL,
+    get_project_tx, get_session_tx, map_session_row, FIND_UNLINKED_BRIDGE_SESSION_SQL,
+    LIST_CHILD_INTEGRATION_SESSIONS_SQL,
 };
 use super::{now_ms, Database};
 
@@ -741,6 +742,46 @@ impl Database {
         let mut stmt = conn.prepare_cached(LIST_CHILD_INTEGRATION_SESSIONS_SQL)?;
         let rows = stmt.query_map(params![parent_session_id], map_session_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn find_unlinked_bridge_session(
+        &self,
+        account_id: &str,
+        connector_id: &str,
+        preferred_project_id: &str,
+        preferred_parent_id: Option<&str>,
+        unused_only: bool,
+    ) -> Result<Option<SessionSummary>, StorageError> {
+        let conn = self.read_lock()?;
+        conn.query_row(
+            FIND_UNLINKED_BRIDGE_SESSION_SQL,
+            params![
+                connector_id,
+                account_id,
+                preferred_project_id,
+                preferred_parent_id,
+                i64::from(unused_only),
+            ],
+            map_session_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn set_integration_thread_account_id(
+        &self,
+        session_id: &str,
+        account_id: &str,
+    ) -> Result<bool, StorageError> {
+        let now = now_ms();
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE session_integration_threads
+             SET account_id = ?2, updated_at_ms = ?3
+             WHERE session_id = ?1",
+            params![session_id, account_id, now],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn update_integration_thread(
