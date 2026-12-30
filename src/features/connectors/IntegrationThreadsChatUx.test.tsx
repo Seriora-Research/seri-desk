@@ -212,4 +212,82 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     expect(parent).toBeDefined();
     expect(store.getState().activeSessionId).toBe(child?.id);
   });
+
+  it("shows empty Custom MCP prompt when none configured, and attaches custom MCP servers cleanly with scoped read-only labels", async () => {
+    const client = createPreviewClient();
+    const project = await client.createProject({
+      name: "Billing App",
+      roots: ["/workspace/billing"],
+    });
+    const parent = await client.createSession({
+      projectId: project.id,
+      title: "DB Perf Audit",
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId(`session-item-${parent.id}`));
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(parent.id);
+    });
+
+    // With 0 custom MCP servers, modal shows a quiet Add MCP row inside Custom MCP Servers section.
+    fireEvent.click(screen.getByTestId("empty-attach-integration-btn"));
+    const modalEmpty = await screen.findByTestId("attach-integration-modal");
+    expect(within(modalEmpty).getByTestId("attach-custom-mcp-empty")).toBeInTheDocument();
+    expect(within(modalEmpty).getByTestId("attach-open-extensions-btn")).toBeInTheDocument();
+
+    // Register a custom HTTP MCP server and reopen modal.
+    await act(async () => {
+      store.getState().closeAttachIntegrationModal();
+      await store.getState().saveUserMcpServer(project.id, {
+        name: "postgres-prod",
+        transportKind: "http",
+        url: "https://mcp.internal/postgres",
+        command: null,
+        args: [],
+        headers: [],
+        env: [],
+        sourceLabel: "user",
+      });
+    });
+
+    fireEvent.click(screen.getByTestId("empty-attach-integration-btn"));
+    const modal = await screen.findByTestId("attach-integration-modal");
+    const mcpOption = await within(modal).findByTestId("attach-mcp-option-postgres-prod");
+    fireEvent.click(mcpOption);
+
+    fireEvent.change(within(modal).getByTestId("attach-integration-scope-input"), {
+      target: { value: "Prod Replica" },
+    });
+    fireEvent.click(within(modal).getByTestId("attach-integration-readonly-toggle"));
+    fireEvent.click(within(modal).getByTestId("attach-integration-confirm-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("attach-integration-modal")).not.toBeInTheDocument();
+    });
+
+    const child = Object.values(store.getState().sessionsById).find(
+      (s) =>
+        s.parentSessionId === parent.id && s.integrationThread?.connectorId === "mcp:postgres-prod",
+    );
+    expect(child).toBeDefined();
+    expect(child?.title).toBe("Prod Replica");
+    expect(child?.integrationThread?.scopedToolsOnly).toBe(true);
+    expect(child?.integrationThread?.readOnly).toBe(true);
+
+    // Header badge & Composer rail show clean display name (never raw "mcp:postgres-prod").
+    expect(await screen.findByTestId("header-integration-badge")).toHaveTextContent("MCP · RO");
+    const scopeToggle = screen.getByTestId("composer-scope-toggle");
+    expect(scopeToggle).toHaveTextContent("Scoped · postgres-prod");
+    expect(scopeToggle.textContent).not.toContain("mcp:");
+
+    // ConnectedThreadsPopover renders clean server name and RO tag.
+    fireEvent.click(screen.getByTestId("connected-threads-pill"));
+    const popover = await screen.findByTestId("connected-threads-popover");
+    expect(popover).toHaveTextContent("Prod Replica");
+    expect(popover).toHaveTextContent("postgres-prod");
+    expect(popover.textContent).not.toContain("mcp:postgres-prod");
+  });
 });

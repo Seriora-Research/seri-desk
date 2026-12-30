@@ -7077,6 +7077,55 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       }
       const rootParentId =
         parent.integrationThread != null ? (parent.parentSessionId ?? parent.id) : parent.id;
+      if (input.connectorId.startsWith("mcp:")) {
+        const serverName = input.connectorId.slice(4).trim();
+        const projectServers = mcpServersByProject.get(parent.projectId) ?? [];
+        const matched =
+          userMcpServers.get(serverName) ?? projectServers.find((s) => s.name === serverName);
+        if (!matched) {
+          throw new Error(`Unknown MCP server '${serverName}'.`);
+        }
+        const scopeLabel = input.scopeLabel?.trim() || matched.name;
+        const now = nextTimestamp();
+        const created: SessionSummary_Serialize = {
+          id: nextId("sess"),
+          projectId: parent.projectId,
+          parentSessionId: rootParentId,
+          forkFromSeq: null,
+          title: scopeLabel,
+          modelProvider: parent.modelProvider,
+          modelId: parent.modelId,
+          credentialKind: parent.credentialKind,
+          credentialId: parent.credentialId,
+          reasoningEffort: parent.reasoningEffort,
+          agentName: null,
+          systemPromptOverride: null,
+          workspaceMode: "inherit",
+          worktreePath: null,
+          worktreeBranch: null,
+          agentState: "idle",
+          unreadMailCount: 0,
+          runtimeKind: "native",
+          acpAgentId: null,
+          acpSessionId: null,
+          integrationThread: {
+            connectorId: `mcp:${matched.name}`,
+            accountId: null,
+            kind: "mcp-thread",
+            scopeLabel,
+            scopedToolsOnly: input.scopedToolsOnly ?? true,
+            readOnly: input.readOnly ?? false,
+            watchIntervalMins: input.watchIntervalMins ?? null,
+            unreadCount: 0,
+            digestSummary: "",
+            digestUpdatedAtMs: 0,
+          },
+          createdAtMs: now,
+          updatedAtMs: now,
+        };
+        sessions.set(created.id, created);
+        return { ...created };
+      }
       const desc = connectorDescriptors.find((d) => d.id === input.connectorId);
       if (!desc) {
         throw new Error(`Unknown connector '${input.connectorId}'.`);

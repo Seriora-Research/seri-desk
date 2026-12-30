@@ -45,7 +45,7 @@ import {
   useAppSelector,
 } from "../../stores/appStore";
 import { NEW_CONVERSATION_PARENT_SENTINEL } from "../../stores/slices/connectorsSlice";
-import { ConnectorIcon } from "../connectors/ConnectorIcon";
+import { ConnectorIcon, formatIntegrationDisplayName } from "../connectors/ConnectorIcon";
 import { ComposerVoiceBar, ComposerVoiceErrorBar } from "./ComposerVoiceBar";
 import { MAX_IMAGE_BYTES, type SelectedModel } from "./chatModels";
 import { ModelSwitcher } from "./ModelSwitcher";
@@ -1496,10 +1496,7 @@ export const ChatComposer = memo(function ChatComposer() {
   }, [activeIntegrationMeta, activeSession, projectSessions]);
   const activeConnectorDisplayName = useMemo(() => {
     if (!activeIntegrationMeta) return "";
-    return (
-      connectorDescriptors.find((d) => d.id === activeIntegrationMeta.connectorId)?.displayName ??
-      activeIntegrationMeta.connectorId
-    );
+    return formatIntegrationDisplayName(activeIntegrationMeta.connectorId, connectorDescriptors);
   }, [activeIntegrationMeta, connectorDescriptors]);
 
   const [attachments, setAttachments] = useState<AttachedImageView[]>([]);

@@ -181,18 +181,33 @@ pub(super) struct McpToolRegistry {
     pub(super) by_qualified_name: HashMap<String, RegisteredMcpTool>,
 }
 
+#[derive(Default, Clone, Debug)]
+pub(super) struct McpToolScopeFilter {
+    pub(super) server_name: Option<String>,
+    pub(super) read_only_only: bool,
+}
+
 pub(super) async fn discover_turn_mcp_tools(
     mcp: &McpClient,
     db: &Database,
     specs: &[McpServerSpec],
+    scope: Option<&McpToolScopeFilter>,
     cancel: &CancellationToken,
 ) -> McpToolRegistry {
     if specs.is_empty() || cancel.is_cancelled() {
         return McpToolRegistry::default();
     }
 
+    let server_filter = scope.and_then(|s| s.server_name.as_deref());
+    let read_only_only = scope.is_some_and(|s| s.read_only_only);
+
     let mut join_set = tokio::task::JoinSet::new();
     for (idx, spec) in specs.iter().cloned().enumerate() {
+        if let Some(target_server) = server_filter {
+            if spec.name != target_server {
+                continue;
+            }
+        }
         match is_server_approved(db, &spec) {
             Ok(true) => {}
             Ok(false) => continue,
@@ -264,8 +279,18 @@ pub(super) async fn discover_turn_mcp_tools(
 
     let mut registry = McpToolRegistry::default();
     for (_, spec, tools) in discovered_by_server {
-        let defs = mcp_tools_to_definitions(&tools);
-        for (tool, def) in tools.into_iter().zip(defs) {
+        let filtered_tools: Vec<McpToolDescriptor> = if read_only_only {
+            tools
+                .into_iter()
+                .filter(|tool| {
+                    seri_connectors::infer_tool_read_only(&tool.name, tool.read_only_hint, false)
+                })
+                .collect()
+        } else {
+            tools
+        };
+        let defs = mcp_tools_to_definitions(&filtered_tools);
+        for (tool, def) in filtered_tools.into_iter().zip(defs) {
             let qualified = def.name.clone();
             if registry.by_qualified_name.contains_key(&qualified) {
                 continue;

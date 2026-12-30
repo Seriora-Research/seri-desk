@@ -131,6 +131,9 @@ export const createConnectorsSlice: SliceCreator<ConnectorsSlice> = ({
     if (get().connectorDescriptors.length === 0 && !get().connectorsLoading) {
       void get().loadConnectorsOverview();
     }
+    if (!get().mcpLoading) {
+      void get().loadPluginsAndMcp(get().activeProjectId);
+    }
   },
 
   closeAttachIntegrationModal() {
