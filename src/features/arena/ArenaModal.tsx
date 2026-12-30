@@ -188,7 +188,7 @@ export function ArenaModal() {
         className="flex max-h-[85vh] flex-col overflow-hidden bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
       >
         {/* Minimalist header */}
-        <div className="flex items-center justify-between border-b border-[var(--ds-border-color)] px-6 pt-5 pb-3.5">
+        <div className="flex items-center justify-between px-6 pt-5 pb-3">
           <div className="flex items-center gap-3">
             <div className="flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
               <Swords className="h-4 w-4" strokeWidth={1.7} />
@@ -346,7 +346,7 @@ export function ArenaModal() {
                     <span
                       className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform duration-150 ${
                         autoGraft
-                          ? "translate-x-[18px] bg-white"
+                          ? "translate-x-[18px] bg-[var(--ds-on-accent)]"
                           : "ds-border-small translate-x-[3px] bg-[var(--ds-bg-elevated)]"
                       }`}
                     />
@@ -439,7 +439,7 @@ export function ArenaModal() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-6 py-3.5">
+        <div className="flex flex-wrap items-center justify-end gap-2 bg-[var(--ds-bg-surface)] px-6 py-3.5">
           <div className="flex items-center gap-2">
             <Button
               data-testid="arena-save-defaults-btn"

@@ -30,6 +30,31 @@ const BUILTIN_CONNECTOR_LABELS: Readonly<Record<string, string>> = {
   cloudflare: "Cloudflare",
   posthog: "PostHog",
   atlassian: "Atlassian",
+  stripe: "Stripe",
+  hubspot: "HubSpot",
+  intercom: "Intercom",
+  canva: "Canva",
+  asana: "Asana",
+  zapier: "Zapier",
+  airtable: "Airtable",
+  clickup: "ClickUp",
+  monday: "monday.com",
+  todoist: "Todoist",
+  calendly: "Calendly",
+  granola: "Granola",
+  dropbox: "Dropbox",
+  box: "Box",
+  miro: "Miro",
+  neon: "Neon",
+  netlify: "Netlify",
+  render: "Render",
+  gitlab: "GitLab",
+  webflow: "Webflow",
+  datadog: "Datadog",
+  honeycomb: "Honeycomb",
+  context7: "Context7",
+  firecrawl: "Firecrawl",
+  exa: "Exa",
 };
 
 export function formatIntegrationDisplayName(
@@ -63,66 +88,46 @@ const CUSTOM_MCP_BRAND_THEME: ConnectorBrandTheme = {
 };
 
 export const CONNECTOR_BRAND_THEMES: Readonly<Record<string, ConnectorBrandTheme>> = {
-  telegram: {
-    fg: "#38BDF8",
-    tint: "rgba(56, 189, 248, 0.14)",
-  },
-  slack: {
-    fg: "#E879F9",
-    tint: "rgba(232, 121, 249, 0.14)",
-  },
-  discord: {
-    fg: "#818CF8",
-    tint: "rgba(129, 140, 248, 0.14)",
-  },
-  whatsapp: {
-    fg: "#4ADE80",
-    tint: "rgba(74, 222, 128, 0.14)",
-  },
-  linear: {
-    fg: "#818CF8",
-    tint: "rgba(129, 140, 248, 0.14)",
-  },
-  github: {
-    fg: "var(--ds-text-primary)",
-    tint: "var(--ds-bg-hover)",
-  },
-  sentry: {
-    fg: "#C084FC",
-    tint: "rgba(192, 132, 252, 0.14)",
-  },
-  supabase: {
-    fg: "#34D399",
-    tint: "rgba(52, 211, 153, 0.14)",
-  },
-  "google-workspace": {
-    fg: "#F87171",
-    tint: "rgba(248, 113, 113, 0.14)",
-  },
-  vercel: {
-    fg: "var(--ds-text-primary)",
-    tint: "var(--ds-bg-hover)",
-  },
-  notion: {
-    fg: "var(--ds-text-primary)",
-    tint: "var(--ds-bg-hover)",
-  },
-  figma: {
-    fg: "#FB7185",
-    tint: "rgba(251, 113, 133, 0.14)",
-  },
-  cloudflare: {
-    fg: "#FB923C",
-    tint: "rgba(251, 146, 60, 0.14)",
-  },
-  posthog: {
-    fg: "#60A5FA",
-    tint: "rgba(96, 165, 250, 0.14)",
-  },
-  atlassian: {
-    fg: "#60A5FA",
-    tint: "rgba(96, 165, 250, 0.14)",
-  },
+  telegram: { fg: "#38BDF8", tint: "rgba(56, 189, 248, 0.14)" },
+  slack: { fg: "#E879F9", tint: "rgba(232, 121, 249, 0.14)" },
+  discord: { fg: "#818CF8", tint: "rgba(129, 140, 248, 0.14)" },
+  whatsapp: { fg: "#4ADE80", tint: "rgba(74, 222, 128, 0.14)" },
+  linear: { fg: "#818CF8", tint: "rgba(129, 140, 248, 0.14)" },
+  github: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  sentry: { fg: "#C084FC", tint: "rgba(192, 132, 252, 0.14)" },
+  supabase: { fg: "#34D399", tint: "rgba(52, 211, 153, 0.14)" },
+  "google-workspace": { fg: "#F87171", tint: "rgba(248, 113, 113, 0.14)" },
+  vercel: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  notion: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  figma: { fg: "#FB7185", tint: "rgba(251, 113, 133, 0.14)" },
+  cloudflare: { fg: "#FB923C", tint: "rgba(251, 146, 60, 0.14)" },
+  posthog: { fg: "#60A5FA", tint: "rgba(96, 165, 250, 0.14)" },
+  atlassian: { fg: "#60A5FA", tint: "rgba(96, 165, 250, 0.14)" },
+  stripe: { fg: "#818CF8", tint: "rgba(99, 91, 255, 0.16)" },
+  hubspot: { fg: "#FB923C", tint: "rgba(255, 122, 89, 0.15)" },
+  intercom: { fg: "#60A5FA", tint: "rgba(59, 130, 246, 0.15)" },
+  canva: { fg: "#22D3EE", tint: "rgba(34, 211, 238, 0.14)" },
+  asana: { fg: "#FB7185", tint: "rgba(240, 106, 106, 0.15)" },
+  zapier: { fg: "#F97316", tint: "rgba(249, 115, 22, 0.15)" },
+  airtable: { fg: "#FBBF24", tint: "rgba(251, 191, 36, 0.14)" },
+  clickup: { fg: "#A78BFA", tint: "rgba(167, 139, 250, 0.15)" },
+  monday: { fg: "#F43F5E", tint: "rgba(244, 63, 94, 0.14)" },
+  todoist: { fg: "#F87171", tint: "rgba(228, 67, 50, 0.15)" },
+  calendly: { fg: "#38BDF8", tint: "rgba(0, 107, 255, 0.15)" },
+  granola: { fg: "#4ADE80", tint: "rgba(74, 222, 128, 0.14)" },
+  dropbox: { fg: "#60A5FA", tint: "rgba(0, 97, 255, 0.15)" },
+  box: { fg: "#38BDF8", tint: "rgba(0, 97, 213, 0.15)" },
+  miro: { fg: "#FACC15", tint: "rgba(250, 204, 21, 0.15)" },
+  neon: { fg: "#34D399", tint: "rgba(0, 229, 153, 0.14)" },
+  netlify: { fg: "#2DD4BF", tint: "rgba(45, 212, 191, 0.14)" },
+  render: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  gitlab: { fg: "#FB923C", tint: "rgba(252, 109, 38, 0.15)" },
+  webflow: { fg: "#60A5FA", tint: "rgba(20, 110, 245, 0.15)" },
+  datadog: { fg: "#C084FC", tint: "rgba(168, 85, 247, 0.15)" },
+  honeycomb: { fg: "#FBBF24", tint: "rgba(245, 158, 11, 0.15)" },
+  context7: { fg: "#34D399", tint: "rgba(52, 211, 153, 0.14)" },
+  firecrawl: { fg: "#FB923C", tint: "rgba(251, 146, 60, 0.15)" },
+  exa: { fg: "#818CF8", tint: "rgba(99, 102, 241, 0.15)" },
 };
 
 export function getConnectorBrandTheme(iconKey: string): ConnectorBrandTheme {
@@ -306,6 +311,311 @@ function renderBrandSvg(iconKey: string, className: string) {
       return (
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
           <path d="M8.5 11.4c-.4-.5-1.1-.4-1.4.2L3 19.5c-.2.5.1 1 .7 1h5.6c.4 0 .7-.2.8-.6 1.2-2.7.5-6.6-1.6-8.5Zm4.1-7.8c-1.8 2.8-2 6.5-.4 9.7l3.2 6.6c.2.4.5.6.9.6h5c.5 0 .9-.6.6-1L13.9 3.6c-.3-.6-1-.6-1.3 0Z" />
+        </svg>
+      );
+    case "stripe":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M13.3 9.7c-1.6-.6-2.4-1-2.4-1.7 0-.6.5-1 1.5-1 1.3 0 2.7.5 3.8 1.1l.9-3.1A8.8 8.8 0 0 0 12.6 4C9.2 4 7 5.8 7 8.4c0 2.6 1.9 3.7 4.4 4.6 1.7.6 2.3 1.1 2.3 1.8 0 .7-.6 1.2-1.8 1.2-1.4 0-3-.6-4.3-1.4l-.9 3.2c1.2.7 3 1.2 4.9 1.2 3.6 0 6-1.7 6-4.5 0-2.6-1.7-3.8-4.3-4.8Z" />
+        </svg>
+      );
+    case "hubspot":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="13.5" cy="12" r="3.8" />
+          <circle cx="13.5" cy="4.5" r="1.5" fill="currentColor" />
+          <circle cx="6" cy="17.5" r="1.8" fill="currentColor" />
+          <circle cx="19.5" cy="16.5" r="1.3" fill="currentColor" />
+          <path d="M13.5 6v2.2M10.4 14.3 7.4 16.4M16.8 14l1.7 1.4" />
+        </svg>
+      );
+    case "intercom":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="3.5" y="3.5" width="17" height="17" rx="4" />
+          <path d="M8 8.5v4.5M10.7 7.5v6M13.3 7.5v6M16 8.5v4.5M7.5 16c1.5 1.3 7.5 1.3 9 0" />
+        </svg>
+      );
+    case "canva":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="9" />
+          <path d="M15.3 9.2a4.3 4.3 0 1 0 .2 5.6" />
+        </svg>
+      );
+    case "asana":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <circle cx="12" cy="7" r="3.4" />
+          <circle cx="6.8" cy="16.2" r="3.4" />
+          <circle cx="17.2" cy="16.2" r="3.4" />
+        </svg>
+      );
+    case "zapier":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 3.5v17M3.5 12h17M6 6l12 12M18 6 6 18" />
+        </svg>
+      );
+    case "airtable":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M12 3.5 3.5 7.4 12 11.2l8.5-3.8L12 3.5Zm-9 6v7.6l8 3.4v-7.5L3 9.5Zm18 0-8 3.5v7.5l8-3.4V9.5Z" />
+        </svg>
+      );
+    case "clickup":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="m5.5 11.5 6.5-6 6.5 6" />
+          <path d="M5.5 16.2c2.2 2.4 10.8 2.4 13 0" />
+        </svg>
+      );
+    case "monday":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <rect x="4" y="8" width="4" height="10" rx="2" transform="rotate(-22 6 13)" />
+          <rect x="10.2" y="8" width="4" height="10" rx="2" transform="rotate(-22 12.2 13)" />
+          <circle cx="18.5" cy="15.8" r="2.4" />
+        </svg>
+      );
+    case "todoist":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="3.5" y="3.5" width="17" height="17" rx="3.5" />
+          <path d="m7 9.5 3.2 2 6.8-4.2M7 14l3.2 2 6.8-4.2" />
+        </svg>
+      );
+    case "calendly":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="3.5" y="4.5" width="17" height="16" rx="3" />
+          <path d="M8 2.8v3.4M16 2.8v3.4M3.5 9.5h17" />
+          <path d="M14.2 13a2.6 2.6 0 1 0 0 3.6" />
+        </svg>
+      );
+    case "granola":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M5 12a7 7 0 0 1 14 0v4.5a3.5 3.5 0 0 1-3.5 3.5h-7A3.5 3.5 0 0 1 5 16.5V12Z" />
+          <path d="M9 12.5h6M9 15.8h4" />
+        </svg>
+      );
+    case "dropbox":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M7.5 3.5 2 7l5.5 3.5L12 7 7.5 3.5Zm9 0L12 7l4.5 3.5L22 7l-5.5-3.5ZM2 14l5.5 3.5L12 14l-4.5-3.5L2 14Zm14.5-3.5L12 14l4.5 3.5L22 14l-5.5-3.5ZM12 15.4 7.5 18.8 12 21.5l4.5-2.7L12 15.4Z" />
+        </svg>
+      );
+    case "box":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z" />
+          <path d="M4 7.5 12 12l8-4.5M12 12v9" />
+        </svg>
+      );
+    case "miro":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M4 19V5h3.2l2.3 5.2L11.8 5H15l2.2 5.2L19.4 5H21v14h-3v-7.2L15.8 19h-2.4l-2.2-7.2L9 19H6.8L4 19Z" />
+        </svg>
+      );
+    case "neon":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="4" y="4" width="16" height="16" rx="3.5" />
+          <path d="M8.5 16V8l7 8V8" />
+        </svg>
+      );
+    case "netlify":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 3 21 12l-9 9-9-9 9-9Z" />
+          <path d="m8 12 4-4 4 4-4 4-4-4Z" />
+        </svg>
+      );
+    case "render":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M12 3a9 9 0 1 0 9 9h-6a3 3 0 0 1-3 3v6a9 9 0 0 1 0-18Z" />
+        </svg>
+      );
+    case "gitlab":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="m21.6 13.3-1.1-3.4-2.2-6.7c-.2-.5-.9-.5-1.1 0L15 9.9H9L6.8 3.2c-.2-.5-.9-.5-1.1 0L3.5 9.9l-1.1 3.4c-.2.5 0 1.1.4 1.4L12 21.3l9.2-6.6c.4-.3.6-.9.4-1.4Z" />
+        </svg>
+      );
+    case "webflow":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M21 6.5 16.8 18h-3.6l-1.8-5.4L9.2 18H5.6L2.5 6.5h3.4l1.7 6.8 2.4-6.8h3.1l1.8 6.8 2.5-6.8H21Z" />
+        </svg>
+      );
+    case "datadog":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M3.5 13h3.2l2.3-5.5 3.6 9 2.4-5.5h5.5" />
+          <rect x="3.5" y="4" width="17" height="16" rx="3" />
+        </svg>
+      );
+    case "honeycomb":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="m12 3.5 4.2 2.4v4.8L12 13.1 7.8 10.7V5.9L12 3.5Z" />
+          <path d="m7.8 10.7 4.2 2.4v4.8l-4.2 2.4-4.2-2.4v-4.8l4.2-2.4Z" />
+          <path d="m16.2 10.7 4.2 2.4v4.8l-4.2 2.4-4.2-2.4v-4.8l4.2-2.4Z" />
+        </svg>
+      );
+    case "context7":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="3.5" y="4" width="17" height="16" rx="3" />
+          <path d="M8 9h8l-4.2 7" />
+        </svg>
+      );
+    case "firecrawl":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M12.6 2.8c.4 3.1-1.9 4.7-2.8 6.4-.8 1.5-.2 2.9.8 3.6-.1-1.2.6-2.3 1.7-2.8.2 2 1.8 2.9 1.8 5a4.6 4.6 0 0 1-4.6 4.7c-2.8 0-5-2.1-5-5.1 0-3.3 2.5-6.4 4.3-8.6.9-1.1 2.2-2.3 3.8-3.2Zm3.9 5.5c1.6 1.6 3 4 3 6.6A7.3 7.3 0 0 1 12 22a7.5 7.5 0 0 1-7.5-7.4c0-1.1.2-2.2.6-3.1-.1 2.5 1.4 4.8 4 5.4a3.2 3.2 0 0 0 4-3.1c0-1.7-1.2-2.9-1.2-4.6 0-1 .3-1.8.8-2.5 1.3.4 2.7 1 3.8 1.6Z" />
+        </svg>
+      );
+    case "exa":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="11" cy="11" r="6.5" />
+          <path d="m16 16 4.5 4.5M8.5 11h5M11 8.5v5" />
         </svg>
       );
     default:

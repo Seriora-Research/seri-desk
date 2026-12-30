@@ -241,6 +241,7 @@ struct ManagedTerminal {
     shell_id: String,
     shell_label: String,
     shell_family: ShellFamily,
+    supports_osc133: bool,
     initial_cwd: PathBuf,
     command: Option<String>,
     worker_label: Option<String>,
@@ -319,6 +320,8 @@ impl ManagedTerminal {
             stopped: guard.stopped,
             alt_screen: guard.emulator.alt_screen(),
             shell_phase: guard.emulator.shell_phase(),
+            supports_osc133: self.supports_osc133,
+            has_output: guard.emulator.total_output_bytes() > 0,
             os_info: &os_info,
             last_visible_line: &last_line,
             quiet_duration: quiet,
@@ -593,6 +596,7 @@ impl TerminalManager {
             shell_id: profile.id,
             shell_label: profile.label,
             shell_family: profile.family,
+            supports_osc133: profile.supports_osc133,
             initial_cwd: req.working_dir,
             command: req.command,
             worker_label: req.worker_label,
@@ -955,6 +959,9 @@ impl TerminalManager {
                 lease_epoch: next_epoch,
             };
             guard.exec_cancel = CancellationToken::new();
+            guard.activity = TerminalActivityState::Running {
+                foreground_process: None,
+            };
             guard.emulator.note_dispatched_command(command.to_string());
             (next_epoch, guard.exec_cancel.clone())
         };

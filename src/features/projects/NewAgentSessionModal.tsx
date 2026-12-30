@@ -233,11 +233,11 @@ export function NewAgentSessionModal() {
             data-testid="new-agent-worktree-toggle"
             onClick={() => setWorktreeEnabled((prev) => !prev)}
             className={`ds-focus-ring relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-35 ${
-              worktreeEnabled ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-border-strong)]"
+              worktreeEnabled ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-active)]"
             }`}
           >
             <span
-              className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+              className={`inline-block h-3.5 w-3.5 rounded-full bg-[var(--ds-on-accent)] transition-transform ${
                 worktreeEnabled ? "translate-x-[18px]" : "translate-x-[3px]"
               }`}
             />

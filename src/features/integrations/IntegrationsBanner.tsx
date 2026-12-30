@@ -46,10 +46,10 @@ export function IntegrationsBanner({
     <section
       data-testid="integrations-featured-banner"
       aria-label="Seri Local-First Integrations"
-      className="relative overflow-hidden rounded-[16px] bg-[var(--ds-bg-elevated)] px-6 py-6 sm:px-7 sm:py-7"
+      className="relative overflow-hidden rounded-[16px] bg-[var(--ds-bg-surface)] px-6 py-6 sm:px-7 sm:py-7"
       style={{
         backgroundImage:
-          "radial-gradient(65% 120% at 88% 15%, rgba(20, 184, 166, 0.11) 0%, rgba(99, 102, 241, 0.06) 45%, transparent 78%)",
+          "radial-gradient(65% 120% at 88% 15%, rgba(228, 96, 48, 0.09) 0%, rgba(216, 166, 87, 0.045) 48%, transparent 78%)",
       }}
     >
       <div className="relative z-10 flex flex-col justify-between gap-6 md:flex-row md:items-center">

@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 license = "MIT"
 authors = ["Seriora Research"]
@@ -84,6 +84,8 @@ tauri-build.workspace = true
 [dependencies]
 base64.workspace = true
 blake3.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-core = { path = "crates/seri-core" }
@@ -116,7 +118,6 @@ libc = "0.2"
 windows-sys = { version = "0.59", features = ["Win32_System_Power"] }
 
 [dev-dependencies]
-futures-util.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
 

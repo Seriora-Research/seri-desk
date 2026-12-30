@@ -136,17 +136,17 @@ export function ConfirmDialog({
               {confirmLabel}
             </Button>
           ) : (
-            <button
+            <Button
               ref={confirmButtonRef}
-              type="button"
+              variant="danger-solid"
+              size="md"
               data-testid="confirm-dialog-confirm"
               aria-label={confirmAriaLabel}
               disabled={isBusy}
               onClick={() => void handleConfirm()}
-              className="ds-focus-ring inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-[6px] bg-[var(--ds-status-red)] px-3 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-45"
             >
               {confirmLabel}
-            </button>
+            </Button>
           )}
         </div>
       </div>

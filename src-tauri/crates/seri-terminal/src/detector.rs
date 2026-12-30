@@ -49,6 +49,8 @@ pub struct ClassifierInput<'a> {
     pub stopped: bool,
     pub alt_screen: bool,
     pub shell_phase: ShellIntegrationPhase,
+    pub supports_osc133: bool,
+    pub has_output: bool,
     pub os_info: &'a OsForegroundInfo,
     pub last_visible_line: &'a str,
     pub quiet_duration: Duration,
@@ -84,11 +86,18 @@ pub fn classify_activity(input: &ClassifierInput<'_>) -> TerminalActivityState {
         return TerminalActivityState::PromptReady;
     }
 
-    // Signal 2: OS foreground process introspection for shells without OSC 133 (cmd.exe, sh, WSL).
+    // Signal 2: OS foreground process introspection fallback for shells without OSC 133
+    // (cmd.exe, sh, WSL) or when an OSC 133 shell fails to emit its prompt marker after startup.
+    let min_startup_for_fallback = if input.supports_osc133 {
+        Duration::from_secs(5)
+    } else {
+        Duration::from_millis(350)
+    };
     if input.kind == TerminalKind::Shell
+        && input.has_output
         && input.os_info.foreground_pid.is_none()
         && input.shell_phase != ShellIntegrationPhase::Executing
-        && input.since_start >= Duration::from_millis(350)
+        && input.since_start >= min_startup_for_fallback
         && input.quiet_duration >= Duration::from_millis(200)
     {
         return TerminalActivityState::PromptReady;
@@ -136,7 +145,8 @@ pub fn classify_activity(input: &ClassifierInput<'_>) -> TerminalActivityState {
 
     if input.kind == TerminalKind::Shell
         && input.os_info.foreground_pid.is_none()
-        && input.since_start < Duration::from_millis(350)
+        && input.shell_phase == ShellIntegrationPhase::Unknown
+        && (!input.has_output || input.since_start < min_startup_for_fallback)
     {
         return TerminalActivityState::Starting;
     }
@@ -184,6 +194,8 @@ mod tests {
             stopped: false,
             alt_screen: false,
             shell_phase: ShellIntegrationPhase::Executing,
+            supports_osc133: true,
+            has_output: true,
             os_info: &info,
             last_visible_line: "Compiling seri-terminal:",
             quiet_duration: Duration::from_secs(3),
@@ -207,6 +219,8 @@ mod tests {
             stopped: false,
             alt_screen: false,
             shell_phase: ShellIntegrationPhase::Executing,
+            supports_osc133: true,
+            has_output: true,
             os_info: &info,
             last_visible_line: "Proceed? [Y/n]",
             quiet_duration: Duration::from_secs(2),
@@ -232,6 +246,8 @@ mod tests {
             stopped: false,
             alt_screen: false,
             shell_phase: ShellIntegrationPhase::Executing,
+            supports_osc133: true,
+            has_output: true,
             os_info: &info,
             last_visible_line: "[sudo] password for user:",
             quiet_duration: Duration::from_millis(400),

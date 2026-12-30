@@ -369,7 +369,7 @@ export function ProvidersSettings() {
 
       <section
         data-testid="add-api-key-card"
-        className="ds-border flex flex-col gap-3.5 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4"
+        className="flex flex-col gap-3.5 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -507,10 +507,7 @@ export function ProvidersSettings() {
         )}
       </section>
 
-      <section
-        className="flex flex-col gap-3 border-t border-[var(--ds-border-color)] pt-6"
-        data-testid="connected-api-keys-list"
-      >
+      <section className="flex flex-col gap-3 pt-2" data-testid="connected-api-keys-list">
         <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
           Connected API Keys ({apiKeys.length})
         </h4>

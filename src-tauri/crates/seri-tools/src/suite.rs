@@ -7490,7 +7490,7 @@ mod tests {
         let open_res = suite
             .execute(
                 "terminal_open",
-                &json!({ "label": "it-shell", "wait_ready_ms": 4000 }),
+                &json!({ "label": "it-shell", "wait_ready_ms": 8000 }),
                 call_ctx(dir.path(), "call-term-open"),
                 CancellationToken::new(),
             )
