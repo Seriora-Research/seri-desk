@@ -11,6 +11,7 @@ import {
   Moon,
   MoreVertical,
   Network,
+  PenLine,
   Pin,
   Plus,
   Settings,
@@ -180,6 +181,7 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
   const rowRef = useRef<HTMLLIElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const [renameDraft, setRenameDraft] = useState(session.title);
+  const hasDraft = useAppSelector((s) => Boolean(s.hasDraftBySessionId[session.id]));
 
   useEffect(() => {
     if (isRenaming) {
@@ -451,7 +453,15 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
                   className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-accent)]"
                 />
               )}
-              {integrationMeta && integrationMeta.unreadCount > 0 ? (
+              {hasDraft && !selected ? (
+                <span
+                  data-testid={`session-draft-indicator-${session.id}`}
+                  title="Unsent draft"
+                  className="inline-flex items-center text-[var(--ds-text-muted)]"
+                >
+                  <PenLine className="h-3 w-3 shrink-0" strokeWidth={1.65} />
+                </span>
+              ) : integrationMeta && integrationMeta.unreadCount > 0 ? (
                 <span
                   data-testid={`integration-unread-${session.id}`}
                   title={`${integrationMeta.unreadCount} unread integration update(s)`}

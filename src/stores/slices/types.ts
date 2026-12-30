@@ -418,6 +418,7 @@ export interface AppState {
   commandPaletteCategory: SearchModalCategory;
   checkpointsOpen: boolean;
   composerDraftRequest: ComposerDraftRequest | null;
+  hasDraftBySessionId: Record<string, boolean>;
   navHistory: NavHistoryEntry[];
   navIndex: number;
   reflexes: ReflexRecord_Serialize[];
@@ -495,6 +496,8 @@ export interface AppActions {
   markAllSessionsRead: () => Promise<MarkReadOutcome | null>;
   reorderSessions: (projectId: string, orderedSessionIds: string[]) => Promise<void>;
   forkSessionLatest: (sessionId: string) => Promise<SessionSummary | null>;
+  getComposerDraft: (scopeKey: string) => string;
+  setComposerDraft: (scopeKey: string, text: string) => void;
   pickFolders: () => Promise<string[]>;
   toggleSidebar: () => void;
   openSettings: (section?: SettingsSection, subTab?: SettingsSubTab | null) => void;
@@ -1417,6 +1420,7 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     commandPaletteCategory: "all",
     checkpointsOpen: false,
     composerDraftRequest: null,
+    hasDraftBySessionId: {},
     navHistory: [],
     navIndex: -1,
     reflexes: [],
@@ -1568,6 +1572,8 @@ export type WorkspaceSlice = Pick<
   | "markAllSessionsRead"
   | "reorderSessions"
   | "forkSessionLatest"
+  | "getComposerDraft"
+  | "setComposerDraft"
   | "pickFolders"
   | "toggleSidebar"
   | "openSettings"
