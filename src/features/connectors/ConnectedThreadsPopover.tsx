@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Plus } from "lucide-react";
+import { Check, ChevronDown, Layers, Plus } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { SessionSummary } from "../../bindings/tauri";
 import { RelativeTime } from "../../lib/relativeTime";
@@ -11,6 +11,7 @@ interface ConnectedThreadsPopoverProps {
   attachedChildren: readonly SessionSummary[];
   onSelectSession: (sessionId: string, projectId: string) => Promise<void>;
   onAttachIntegration: (parentSessionId: string) => void;
+  onSaveBlueprint?: () => void;
 }
 
 export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
@@ -19,6 +20,7 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
   attachedChildren,
   onSelectSession,
   onAttachIntegration,
+  onSaveBlueprint,
 }: ConnectedThreadsPopoverProps) {
   const descriptors = useAppSelector((s) => s.connectorDescriptors);
   const [open, setOpen] = useState(false);
@@ -198,7 +200,7 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
             })}
           </div>
 
-          <div className="mt-1.5 pt-1">
+          <div className="mt-1.5 flex flex-col gap-1 pt-1">
             <button
               type="button"
               data-testid="connected-threads-popover-attach"
@@ -211,6 +213,20 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
               <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>Attach integration to {parentSession.title}</span>
             </button>
+            {onSaveBlueprint && (
+              <button
+                type="button"
+                data-testid="connected-threads-save-blueprint-btn"
+                onClick={() => {
+                  setOpen(false);
+                  onSaveBlueprint();
+                }}
+                className="ds-focus-ring flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <Layers className="h-3.5 w-3.5" strokeWidth={1.65} />
+                <span>Save tree as blueprint</span>
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -53,6 +53,8 @@ import type {
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
   ImportConnectorLocalInput_Deserialize,
+  InstantiateTreeBlueprintInput_Deserialize,
+  InstantiateTreeBlueprintResult_Serialize,
   InterruptRequest_Deserialize,
   InterruptResponse_Deserialize,
   IsolationLevel,
@@ -105,6 +107,7 @@ import type {
   RunPolicyEvolveInput_Deserialize,
   SaveReflexInput_Deserialize,
   SaveSubagentRoleRoutesInput,
+  SaveTreeBlueprintInput_Deserialize,
   SaveUserMcpServerInput_Deserialize,
   SaveVoiceConfigInput_Deserialize,
   SaveWebSearchConfigInput_Deserialize,
@@ -133,6 +136,7 @@ import type {
   TodoItem,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
+  TreeBlueprint_Serialize,
   TurnEvent_Deserialize,
   UndoToMessageOutcome_Serialize,
   UpdateCheckResult_Serialize,
@@ -488,6 +492,8 @@ export interface AppState {
   connectorsLoading: boolean;
   connectorAuthProgress: ConnectorAuthProgressEvent_Deserialize | null;
   attachIntegrationModalParentId: string | null;
+  treeBlueprints: TreeBlueprint_Serialize[];
+  treeBlueprintsLoading: boolean;
 }
 
 export interface BootstrapOptions {
@@ -1049,6 +1055,14 @@ export interface AppActions {
     input: UpdateIntegrationThreadCmdInput_Deserialize,
   ) => Promise<SessionSummary_Serialize | null>;
   markIntegrationThreadRead: (sessionId: string) => Promise<SessionSummary_Serialize | null>;
+  loadTreeBlueprints: () => Promise<TreeBlueprint_Serialize[]>;
+  saveTreeBlueprintFromSession: (
+    input: SaveTreeBlueprintInput_Deserialize,
+  ) => Promise<TreeBlueprint_Serialize | null>;
+  instantiateTreeBlueprint: (
+    input: InstantiateTreeBlueprintInput_Deserialize,
+  ) => Promise<InstantiateTreeBlueprintResult_Serialize | null>;
+  deleteTreeBlueprint: (blueprintId: string) => Promise<boolean>;
   handleConnectorStatusChanged: (event: ConnectorStatusChangedEvent_Deserialize) => void;
   handleConnectorAuthProgress: (event: ConnectorAuthProgressEvent_Deserialize) => void;
   clearConnectorAuthProgress: () => void;
@@ -1532,6 +1546,8 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     connectorsLoading: false,
     connectorAuthProgress: null,
     attachIntegrationModalParentId: null,
+    treeBlueprints: [],
+    treeBlueprintsLoading: false,
   };
 }
 
@@ -1949,6 +1965,10 @@ export type ConnectorsSlice = Pick<
   | "attachIntegrationThread"
   | "updateIntegrationThread"
   | "markIntegrationThreadRead"
+  | "loadTreeBlueprints"
+  | "saveTreeBlueprintFromSession"
+  | "instantiateTreeBlueprint"
+  | "deleteTreeBlueprint"
   | "handleConnectorStatusChanged"
   | "handleConnectorAuthProgress"
   | "clearConnectorAuthProgress"

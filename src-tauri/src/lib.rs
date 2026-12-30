@@ -268,6 +268,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::attach_integration_thread,
             commands::update_integration_thread,
             commands::mark_integration_thread_read,
+            commands::list_tree_blueprints,
+            commands::save_tree_blueprint_from_session,
+            commands::instantiate_tree_blueprint,
+            commands::delete_tree_blueprint,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()

@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 28;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 29;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -930,6 +930,25 @@ CREATE INDEX IF NOT EXISTS idx_schedules_target_session
     ON schedules(target_session_id);
 "#;
 
+pub(super) const MIGRATION_V29_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS tree_blueprints (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    agent_name TEXT,
+    system_prompt_override TEXT,
+    workspace_mode TEXT NOT NULL DEFAULT 'inherit',
+    model_provider TEXT,
+    model_id TEXT,
+    credential_kind TEXT,
+    credential_id TEXT,
+    reasoning_effort TEXT,
+    children_json TEXT NOT NULL DEFAULT '[]',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1173,6 +1192,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V28_SQL)?;
         tx.pragma_update(None, "user_version", 28i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 29 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V29_SQL)?;
+        tx.pragma_update(None, "user_version", 29i64)?;
         tx.commit()?;
         migrated = true;
     }

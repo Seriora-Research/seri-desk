@@ -12,6 +12,7 @@ import {
   GitFork,
   Globe,
   History,
+  Layers,
   Minimize2,
   Minus,
   MoreVertical,
@@ -106,6 +107,7 @@ export const ChatHeader = memo(function ChatHeader() {
   const setActiveMainView = useAppSelector((s) => s.setActiveMainView);
   const updateSessionAgentConfig = useAppSelector((s) => s.updateSessionAgentConfig);
   const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
+  const saveTreeBlueprintFromSession = useAppSelector((s) => s.saveTreeBlueprintFromSession);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0];
   const projectSessions = sessions ?? [];
@@ -146,6 +148,12 @@ export const ChatHeader = memo(function ChatHeader() {
   const [rolePromptDraft, setRolePromptDraft] = useState("");
   const [roleSaving, setRoleSaving] = useState(false);
   const [roleError, setRoleError] = useState<string | null>(null);
+  const [blueprintModalOpen, setBlueprintModalOpen] = useState(false);
+  const [blueprintNameDraft, setBlueprintNameDraft] = useState("");
+  const [blueprintDescDraft, setBlueprintDescDraft] = useState("");
+  const [blueprintSaving, setBlueprintSaving] = useState(false);
+  const [blueprintError, setBlueprintError] = useState<string | null>(null);
+  const [blueprintStatus, setBlueprintStatus] = useState<string | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
   const headerRef = useRef<HTMLElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -165,6 +173,8 @@ export const ChatHeader = memo(function ChatHeader() {
       setRecoveryMenuOpen(false);
       setBgMenuOpen(false);
       setRoleModalOpen(false);
+      setBlueprintModalOpen(false);
+      setBlueprintStatus(null);
     }
   }, [activeSessionId]);
 
@@ -514,6 +524,43 @@ export const ChatHeader = memo(function ChatHeader() {
     }
   };
 
+  const openSaveBlueprintModal = () => {
+    setActionsMenuOpen(false);
+    if (!rootIntegrationParent) return;
+    setBlueprintNameDraft(rootIntegrationParent.title);
+    setBlueprintDescDraft("");
+    setBlueprintError(null);
+    setBlueprintModalOpen(true);
+  };
+
+  const handleSaveBlueprint = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!rootIntegrationParent || blueprintSaving) return;
+    const trimmedName = blueprintNameDraft.trim();
+    if (!trimmedName) {
+      setBlueprintError("Enter a name for this blueprint.");
+      return;
+    }
+    setBlueprintSaving(true);
+    setBlueprintError(null);
+    try {
+      const saved = await saveTreeBlueprintFromSession({
+        sessionId: rootIntegrationParent.id,
+        name: trimmedName,
+        description: blueprintDescDraft.trim() || null,
+      });
+      if (saved) {
+        setBlueprintModalOpen(false);
+        setBlueprintStatus("Blueprint saved");
+        window.setTimeout(() => setBlueprintStatus(null), 2500);
+      } else {
+        setBlueprintError("Could not save blueprint.");
+      }
+    } finally {
+      setBlueprintSaving(false);
+    }
+  };
+
   const isIntegrationsView = activeMainView === "integrations";
   const splitCandidate = projectSessions.find((s) => s.id !== activeSessionId) ?? null;
 
@@ -765,6 +812,7 @@ export const ChatHeader = memo(function ChatHeader() {
                 attachedChildren={attachedIntegrationChildren}
                 onSelectSession={selectSession}
                 onAttachIntegration={openAttachIntegrationModal}
+                onSaveBlueprint={openSaveBlueprintModal}
               />
             )
           ) : (
@@ -1192,6 +1240,15 @@ export const ChatHeader = memo(function ChatHeader() {
                 <span>{exportStatus}</span>
               </span>
             )}
+            {blueprintStatus && (
+              <span
+                data-testid="blueprint-saved-status"
+                className="mr-1 inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--ds-success-text)]"
+              >
+                <Check className="h-3 w-3" strokeWidth={1.75} />
+                <span>{blueprintStatus}</span>
+              </span>
+            )}
 
             <div
               data-testid="context-usage-bar"
@@ -1289,6 +1346,22 @@ export const ChatHeader = memo(function ChatHeader() {
                     <AtSign className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
                     <span>Session Role &amp; Handle</span>
                   </button>
+
+                  {rootIntegrationParent && !rootIntegrationParent.title.startsWith("Swarm · ") && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="save-tree-blueprint-btn"
+                      onClick={openSaveBlueprintModal}
+                      className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                    >
+                      <Layers
+                        className="h-3.5 w-3.5 text-[var(--ds-text-muted)]"
+                        strokeWidth={1.5}
+                      />
+                      <span>Save Tree as Blueprint</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1491,6 +1564,154 @@ export const ChatHeader = memo(function ChatHeader() {
               className="ds-focus-ring h-8 rounded-[6px] bg-[var(--ds-bg-inverted)] px-3.5 text-[12px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:opacity-45"
             >
               {roleSaving ? "Saving..." : "Save"}
+            </button>
+          </div>
+        </form>
+      </Modal>
+      <Modal
+        open={blueprintModalOpen && Boolean(rootIntegrationParent)}
+        onClose={() => setBlueprintModalOpen(false)}
+        ariaLabel="Save tree as blueprint"
+        testId="save-blueprint-modal"
+        portal
+        className="max-w-md"
+      >
+        <form onSubmit={(e) => void handleSaveBlueprint(e)} className="flex flex-col gap-4 p-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Layers className="h-4 w-4 text-[var(--ds-text-secondary)]" strokeWidth={1.6} />
+              <h2 className="text-[14px] font-medium tracking-[-0.02em] text-[var(--ds-text-primary)]">
+                Save Tree as Blueprint
+              </h2>
+            </div>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => setBlueprintModalOpen(false)}
+              className="ds-focus-ring inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
+          </div>
+
+          <p className="text-[12px] leading-relaxed text-[var(--ds-text-secondary)]">
+            Reuse this parent agent setup, subscription routing, and attached integration sub-chats
+            in any project with one click.
+          </p>
+
+          {rootIntegrationParent && (
+            <div
+              data-testid="save-blueprint-preview"
+              className="flex flex-col gap-2 rounded-[10px] bg-[var(--ds-bg-recessed)] p-3"
+            >
+              <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-[var(--ds-text-primary)]">
+                {rootIntegrationParent.agentName && (
+                  <span className="font-mono text-[11px] text-[var(--ds-accent)]">
+                    @{rootIntegrationParent.agentName}
+                  </span>
+                )}
+                <span className="truncate">{rootIntegrationParent.title}</span>
+                {rootIntegrationParent.workspaceMode === "worktree" && (
+                  <span className="rounded-[4px] bg-[var(--ds-bg-hover)] px-1.5 py-0.5 font-mono text-[9.5px] font-normal text-[var(--ds-text-secondary)]">
+                    worktree
+                  </span>
+                )}
+                {rootIntegrationParent.modelId && (
+                  <span className="rounded-[4px] bg-[var(--ds-bg-hover)] px-1.5 py-0.5 font-mono text-[9.5px] font-normal text-[var(--ds-text-muted)]">
+                    {rootIntegrationParent.modelId}
+                  </span>
+                )}
+              </div>
+              {attachedIntegrationChildren.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {attachedIntegrationChildren.map((child) => {
+                    const meta = child.integrationThread;
+                    if (!meta) return null;
+                    return (
+                      <span
+                        key={child.id}
+                        className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-elevated)] px-2 py-1 text-[11px] text-[var(--ds-text-secondary)]"
+                      >
+                        <ConnectorIcon
+                          iconKey={meta.connectorId}
+                          variant="brand"
+                          className="h-3 w-3 shrink-0"
+                        />
+                        <span className="max-w-[120px] truncate">{child.title}</span>
+                        {meta.readOnly && (
+                          <span className="font-mono text-[9.5px] text-[var(--ds-text-muted)]">
+                            RO
+                          </span>
+                        )}
+                        {meta.watchIntervalMins != null && (
+                          <span className="font-mono text-[9.5px] text-[var(--ds-status-purple)]">
+                            {meta.watchIntervalMins}m
+                          </span>
+                        )}
+                        {!meta.routeInherited && (
+                          <span className="font-mono text-[9.5px] text-[var(--ds-accent)]">
+                            Pinned
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span className="text-[11px] text-[var(--ds-text-muted)]">
+                  Parent session only (no attached integration children).
+                </span>
+              )}
+            </div>
+          )}
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-normal text-[var(--ds-text-secondary)]">
+              Blueprint name
+            </span>
+            <input
+              type="text"
+              data-testid="save-blueprint-name-input"
+              placeholder="Incident Room"
+              value={blueprintNameDraft}
+              onChange={(e) => setBlueprintNameDraft(e.target.value)}
+              className="ds-input h-8 px-2.5 text-[12.5px]"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-normal text-[var(--ds-text-secondary)]">
+              Description (optional)
+            </span>
+            <input
+              type="text"
+              data-testid="save-blueprint-desc-input"
+              placeholder="Triage alerts + Slack war room + Sentry watch"
+              value={blueprintDescDraft}
+              onChange={(e) => setBlueprintDescDraft(e.target.value)}
+              className="ds-input h-8 px-2.5 text-[12.5px]"
+            />
+          </label>
+
+          {blueprintError && (
+            <p className="text-[11.5px] text-[var(--ds-danger-text)]">{blueprintError}</p>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setBlueprintModalOpen(false)}
+              className="ds-focus-ring h-8 rounded-[6px] px-3 text-[12px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={blueprintSaving}
+              data-testid="save-blueprint-confirm-btn"
+              className="ds-focus-ring h-8 rounded-[6px] bg-[var(--ds-bg-inverted)] px-3.5 text-[12px] font-medium text-[var(--ds-text-inverted)] transition-colors hover:bg-[var(--ds-bg-inverted-hover)] disabled:opacity-45"
+            >
+              {blueprintSaving ? "Saving..." : "Save Blueprint"}
             </button>
           </div>
         </form>

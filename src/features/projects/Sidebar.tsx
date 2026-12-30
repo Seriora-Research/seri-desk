@@ -1,4 +1,5 @@
 import {
+  AtSign,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -9,6 +10,7 @@ import {
   GitPullRequest,
   Globe,
   Infinity as InfinityIcon,
+  Layers,
   LayoutGrid,
   Moon,
   MoreVertical,
@@ -21,6 +23,7 @@ import {
   Sun,
   Swords,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -1722,6 +1725,11 @@ export const Sidebar = memo(function Sidebar() {
   const seenAutomationRunAtById = useAppSelector((s) => s.seenAutomationRunAtById);
   const openArena = useAppSelector((s) => s.openArena);
   const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
+  const setNewAgentModalOpen = useAppSelector((s) => s.setNewAgentModalOpen);
+  const treeBlueprints = useAppSelector((s) => s.treeBlueprints);
+  const loadTreeBlueprints = useAppSelector((s) => s.loadTreeBlueprints);
+  const instantiateTreeBlueprint = useAppSelector((s) => s.instantiateTreeBlueprint);
+  const deleteTreeBlueprint = useAppSelector((s) => s.deleteTreeBlueprint);
 
   const automationRunningCount = useMemo(
     () => schedules.filter((s) => isScheduleRunning(s)).length,
@@ -1740,6 +1748,9 @@ export const Sidebar = memo(function Sidebar() {
   );
 
   const [prefs, setPrefs] = useState<SidebarPreferences>(loadSidebarPreferences);
+  const [newConvMenuOpen, setNewConvMenuOpen] = useState(false);
+  const [instantiatingBlueprintId, setInstantiatingBlueprintId] = useState<string | null>(null);
+  const newConvMenuRef = useRef<HTMLDivElement>(null);
   const [customizeAnchor, setCustomizeAnchor] = useState<{
     top: number;
     bottom: number;
@@ -1776,6 +1787,31 @@ export const Sidebar = memo(function Sidebar() {
       setHoverTarget(target);
     }, HOVER_CARD_DELAY_MS);
   }, []);
+
+  useEffect(() => {
+    if (!newConvMenuOpen) return;
+    void loadTreeBlueprints();
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        newConvMenuRef.current &&
+        event.target instanceof Node &&
+        !newConvMenuRef.current.contains(event.target)
+      ) {
+        setNewConvMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setNewConvMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [newConvMenuOpen, loadTreeBlueprints]);
 
   useEffect(() => {
     return () => {
@@ -2040,23 +2076,178 @@ export const Sidebar = memo(function Sidebar() {
         <div className="flex h-full w-[248px] flex-col px-2 pt-2 pb-2">
           {/* Primary actions */}
           <div className="flex flex-col gap-0.5">
-            <button
-              type="button"
-              data-testid="new-session-btn"
-              onClick={() => void startNewConversation()}
-              className="ds-focus-ring group mb-1.5 flex h-8 w-full min-w-0 items-center justify-between rounded-[7px] bg-[var(--ds-bg-recessed)] px-2.5 text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
-            >
-              <span className="flex items-center gap-2 truncate">
-                <Plus
-                  className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-secondary)] group-hover:text-[var(--ds-text-primary)]"
+            <div ref={newConvMenuRef} className="relative mb-1.5 flex items-stretch gap-1">
+              <button
+                type="button"
+                data-testid="new-session-btn"
+                onClick={() => void startNewConversation()}
+                className="ds-focus-ring group flex h-8 min-w-0 flex-1 items-center justify-between rounded-[7px] bg-[var(--ds-bg-recessed)] px-2.5 text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Plus
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-secondary)] group-hover:text-[var(--ds-text-primary)]"
+                    strokeWidth={1.75}
+                  />
+                  <span className="truncate">New Conversation</span>
+                </span>
+                <span className="shrink-0 rounded-[4px] bg-[var(--ds-bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ds-text-muted)]">
+                  Ctrl+N
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="new-conversation-menu-btn"
+                aria-label="New agent session or tree blueprint"
+                aria-haspopup="menu"
+                aria-expanded={newConvMenuOpen}
+                title="New Agent Session or Tree Blueprint"
+                onClick={() => setNewConvMenuOpen((prev) => !prev)}
+                className={`ds-focus-ring inline-flex h-8 w-7 shrink-0 items-center justify-center rounded-[7px] transition-colors ${
+                  newConvMenuOpen
+                    ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                    : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                }`}
+              >
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                    newConvMenuOpen ? "rotate-180" : ""
+                  }`}
                   strokeWidth={1.75}
                 />
-                <span className="truncate">New Conversation</span>
-              </span>
-              <span className="shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ds-text-muted)]">
-                Ctrl+N
-              </span>
-            </button>
+              </button>
+
+              {newConvMenuOpen && (
+                <div
+                  role="menu"
+                  data-testid="new-conversation-menu"
+                  className="ds-menu ds-animate-popover absolute top-full right-0 left-0 z-40 mt-1 rounded-[10px] bg-[var(--ds-bg-elevated)] p-1.5"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="new-agent-session-menu-btn"
+                    onClick={() => {
+                      setNewConvMenuOpen(false);
+                      setNewAgentModalOpen(true);
+                    }}
+                    className="ds-focus-ring flex w-full items-start gap-2 rounded-[7px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--ds-bg-hover)]"
+                  >
+                    <AtSign
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ds-accent)]"
+                      strokeWidth={1.75}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[12px] font-medium text-[var(--ds-text-primary)]">
+                        New Agent Session
+                      </span>
+                      <span className="block truncate text-[10.5px] text-[var(--ds-text-muted)]">
+                        @handle, role prompt &amp; worktree
+                      </span>
+                    </span>
+                  </button>
+
+                  <div className="my-1.5 h-px bg-[var(--ds-bg-hover)]" aria-hidden="true" />
+
+                  <div className="mb-1 flex items-center justify-between px-2">
+                    <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--ds-text-muted)]">
+                      <Layers className="h-3 w-3" strokeWidth={1.6} />
+                      <span>Tree Blueprints</span>
+                    </span>
+                    {treeBlueprints.length > 0 && (
+                      <span className="font-mono text-[10px] text-[var(--ds-text-muted)]">
+                        {treeBlueprints.length}
+                      </span>
+                    )}
+                  </div>
+
+                  {treeBlueprints.length === 0 ? (
+                    <p
+                      data-testid="blueprints-empty-hint"
+                      className="px-2 py-1.5 text-[11px] leading-snug text-[var(--ds-text-muted)]"
+                    >
+                      Save any parent + integration tree from the header menu to launch it here in 1
+                      click.
+                    </p>
+                  ) : (
+                    <div className="flex max-h-[220px] flex-col gap-0.5 overflow-y-auto">
+                      {treeBlueprints.map((bp) => {
+                        const isBusy = instantiatingBlueprintId === bp.id;
+                        return (
+                          <div
+                            key={bp.id}
+                            className="group/bp flex items-center gap-1 rounded-[7px] transition-colors hover:bg-[var(--ds-bg-hover)]"
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              data-testid={`blueprint-instantiate-btn-${bp.id}`}
+                              disabled={isBusy}
+                              onClick={() => {
+                                setInstantiatingBlueprintId(bp.id);
+                                void instantiateTreeBlueprint({
+                                  blueprintId: bp.id,
+                                  projectId: activeProjectId,
+                                }).finally(() => {
+                                  setInstantiatingBlueprintId(null);
+                                  setNewConvMenuOpen(false);
+                                });
+                              }}
+                              className="ds-focus-ring flex min-w-0 flex-1 flex-col gap-0.5 px-2 py-1.5 text-left disabled:opacity-50"
+                            >
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                {bp.agentName && (
+                                  <span className="shrink-0 font-mono text-[10px] text-[var(--ds-accent)]">
+                                    @{bp.agentName}
+                                  </span>
+                                )}
+                                <span className="truncate text-[12px] font-medium text-[var(--ds-text-primary)]">
+                                  {bp.name}
+                                </span>
+                              </span>
+                              <span className="flex items-center gap-1.5 text-[10px] text-[var(--ds-text-muted)]">
+                                {bp.children.length > 0 ? (
+                                  <>
+                                    <span className="inline-flex items-center gap-1">
+                                      {bp.children.slice(0, 4).map((ch) => (
+                                        <ConnectorIcon
+                                          key={`${bp.id}-${ch.connectorId}-${ch.scopeLabel}-${ch.accountId ?? "none"}`}
+                                          iconKey={ch.connectorId}
+                                          variant="brand"
+                                          className="h-3 w-3 shrink-0"
+                                        />
+                                      ))}
+                                    </span>
+                                    <span className="truncate">
+                                      {bp.children.length}{" "}
+                                      {bp.children.length === 1 ? "sub-chat" : "sub-chats"}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span>Parent template</span>
+                                )}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`blueprint-delete-btn-${bp.id}`}
+                              aria-label={`Delete blueprint ${bp.name}`}
+                              title="Delete blueprint"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void deleteTreeBlueprint(bp.id);
+                              }}
+                              className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-[var(--ds-text-muted)] opacity-0 transition-opacity hover:bg-[var(--ds-bg-recessed)] hover:text-[var(--ds-danger-text)] group-hover/bp:opacity-100 focus:opacity-100"
+                            >
+                              <Trash2 className="h-3 w-3" strokeWidth={1.6} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             <button
               type="button"

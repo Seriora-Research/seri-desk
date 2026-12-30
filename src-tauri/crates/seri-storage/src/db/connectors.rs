@@ -3,10 +3,11 @@ use uuid::Uuid;
 
 use crate::error::StorageError;
 use crate::models::{
-    ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
+    BlueprintChildSpec, ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
     ConnectorSessionLinkRecord, CreateConnectorAccountInput, CreateIntegrationThreadInput,
-    SessionSummary, UpdateConnectorAccountInput, UpdateIntegrationThreadInput,
-    UpsertConnectorBindingInput, UpsertConnectorSessionLinkInput,
+    CreateTreeBlueprintInput, SessionSummary, SessionWorkspaceMode, TreeBlueprint,
+    UpdateConnectorAccountInput, UpdateIntegrationThreadInput, UpsertConnectorBindingInput,
+    UpsertConnectorSessionLinkInput,
 };
 use crate::redact::redact_text;
 
@@ -858,6 +859,99 @@ impl Database {
             .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}' not found")))
     }
 
+    pub fn list_tree_blueprints(&self) -> Result<Vec<TreeBlueprint>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, agent_name, system_prompt_override, workspace_mode,
+                    model_provider, model_id, credential_kind, credential_id, reasoning_effort,
+                    children_json, created_at_ms, updated_at_ms
+             FROM tree_blueprints
+             ORDER BY updated_at_ms DESC, created_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], map_tree_blueprint_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn get_tree_blueprint(&self, id: &str) -> Result<Option<TreeBlueprint>, StorageError> {
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT id, name, description, agent_name, system_prompt_override, workspace_mode,
+                    model_provider, model_id, credential_kind, credential_id, reasoning_effort,
+                    children_json, created_at_ms, updated_at_ms
+             FROM tree_blueprints
+             WHERE id = ?1",
+            params![id],
+            map_tree_blueprint_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn create_tree_blueprint(
+        &self,
+        input: CreateTreeBlueprintInput,
+    ) -> Result<TreeBlueprint, StorageError> {
+        let trimmed_name = input.name.trim();
+        if trimmed_name.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "blueprint name must not be empty".to_string(),
+            ));
+        }
+        let name: String = redact_text(trimmed_name)
+            .text
+            .chars()
+            .take(MAX_CONNECTOR_LABEL_CHARS)
+            .collect();
+        let description: String = redact_text(input.description.trim())
+            .text
+            .chars()
+            .take(MAX_DIGEST_SUMMARY_CHARS)
+            .collect();
+        let system_prompt_override = input
+            .system_prompt_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| redact_text(s).text);
+        let children_json = serde_json::to_string(&input.children)?;
+        let id = Uuid::new_v4().to_string();
+        let now = now_ms();
+
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO tree_blueprints
+                (id, name, description, agent_name, system_prompt_override, workspace_mode,
+                 model_provider, model_id, credential_kind, credential_id, reasoning_effort,
+                 children_json, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+            params![
+                id,
+                name,
+                description,
+                input.agent_name,
+                system_prompt_override,
+                input.workspace_mode.as_str(),
+                input.model_provider,
+                input.model_id,
+                input.credential_kind,
+                input.credential_id,
+                input.reasoning_effort,
+                children_json,
+                now,
+            ],
+        )?;
+        drop(conn);
+        self.get_tree_blueprint(&id)?.ok_or_else(|| {
+            StorageError::NotFound(format!("tree blueprint '{id}' missing after insert"))
+        })
+    }
+
+    pub fn delete_tree_blueprint(&self, id: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let affected = conn.execute("DELETE FROM tree_blueprints WHERE id = ?1", params![id])?;
+        Ok(affected > 0)
+    }
+
     pub fn list_due_integration_watchers(
         &self,
         now_epoch_ms: i64,
@@ -913,6 +1007,31 @@ impl Database {
         )?;
         Ok(changed > 0)
     }
+}
+
+fn map_tree_blueprint_row(row: &Row<'_>) -> rusqlite::Result<TreeBlueprint> {
+    let ws_raw: String = row.get(5)?;
+    let workspace_mode =
+        SessionWorkspaceMode::from_db_str(&ws_raw).unwrap_or(SessionWorkspaceMode::Inherit);
+    let children_json: String = row.get(11)?;
+    let children: Vec<BlueprintChildSpec> =
+        serde_json::from_str(&children_json).unwrap_or_default();
+    Ok(TreeBlueprint {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        description: row.get(2)?,
+        agent_name: row.get(3)?,
+        system_prompt_override: row.get(4)?,
+        workspace_mode,
+        model_provider: row.get(6)?,
+        model_id: row.get(7)?,
+        credential_kind: row.get(8)?,
+        credential_id: row.get(9)?,
+        reasoning_effort: row.get(10)?,
+        children,
+        created_at_ms: row.get(12)?,
+        updated_at_ms: row.get(13)?,
+    })
 }
 
 fn sanitize_scope_label(raw: &str) -> String {

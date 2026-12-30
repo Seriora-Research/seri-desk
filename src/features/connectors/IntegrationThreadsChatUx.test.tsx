@@ -648,4 +648,134 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
       ).toBeNull();
     });
   });
+
+  it("saves a parent agent + integration children as a Tree Blueprint and instantiates it in 1 click from Sidebar", async () => {
+    const client = createPreviewClient({
+      subscriptionAccounts: [
+        {
+          id: "sub-chatgpt-personal",
+          providerId: "openai",
+          label: "Personal",
+          accountId: "chatgpt_personal_1",
+          planType: "plus",
+          isDefault: true,
+        },
+        {
+          id: "sub-chatgpt-work",
+          providerId: "openai",
+          label: "Work",
+          accountId: "chatgpt_work_2",
+          planType: "pro",
+          isDefault: false,
+        },
+      ],
+    });
+    const project = await client.createProject({
+      name: "Blueprints Workspace",
+      roots: ["/workspace/blueprints"],
+    });
+    const parent = await client.createAgentSession({
+      projectId: project.id,
+      agentName: "oncall",
+      title: "Incident Lead",
+      systemPromptOverride: "Triage production alerts.",
+      parentSessionId: null,
+      modelProvider: "openai",
+      modelId: "gpt-5.3-codex",
+      credentialKind: "subscription",
+      credentialId: "sub-chatgpt-work",
+      reasoningEffort: "high",
+      workspaceMode: "inherit",
+      initialTask: null,
+      wake: false,
+    });
+    await client.attachIntegrationThread({
+      parentSessionId: parent.id,
+      connectorId: "slack",
+      scopeLabel: "#ops-war-room",
+    });
+    await client.attachIntegrationThread({
+      parentSessionId: parent.id,
+      connectorId: "sentry",
+      scopeLabel: "Prod Errors",
+      readOnly: true,
+      watchIntervalMins: 30,
+      modelProvider: "openai",
+      modelId: "gpt-5.3-codex",
+      credentialKind: "subscription",
+      credentialId: "sub-chatgpt-personal",
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId(`session-item-${parent.id}`));
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(parent.id);
+    });
+
+    // Save tree as blueprint via header Conversation Actions menu.
+    fireEvent.click(screen.getByTestId("session-actions-menu-btn"));
+    fireEvent.click(await screen.findByTestId("save-tree-blueprint-btn"));
+
+    const modal = await screen.findByTestId("save-blueprint-modal");
+    expect(within(modal).getByTestId("save-blueprint-preview")).toHaveTextContent("Prod Errors");
+    fireEvent.change(within(modal).getByTestId("save-blueprint-name-input"), {
+      target: { value: "Incident Room" },
+    });
+    fireEvent.change(within(modal).getByTestId("save-blueprint-desc-input"), {
+      target: { value: "War room + Sentry watch" },
+    });
+    fireEvent.click(within(modal).getByTestId("save-blueprint-confirm-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("save-blueprint-modal")).not.toBeInTheDocument();
+    });
+    expect(store.getState().treeBlueprints).toHaveLength(1);
+    const bp = store.getState().treeBlueprints[0];
+    if (!bp) {
+      throw new Error("Expected saved blueprint");
+    }
+    expect(bp.name).toBe("Incident Room");
+    expect(bp.children).toHaveLength(2);
+
+    // Open Sidebar "+ New Conversation ▾" menu and verify both New Agent Session & Blueprint appear.
+    fireEvent.click(screen.getByTestId("new-conversation-menu-btn"));
+    const menu = await screen.findByTestId("new-conversation-menu");
+    expect(within(menu).getByTestId("new-agent-session-menu-btn")).toBeInTheDocument();
+
+    // Instantiate the saved blueprint in 1 click.
+    fireEvent.click(within(menu).getByTestId(`blueprint-instantiate-btn-${bp.id}`));
+
+    await waitFor(() => {
+      const allSessions = Object.values(store.getState().sessionsById);
+      expect(allSessions.some((s) => s.agentName === "oncall-2")).toBe(true);
+    });
+
+    const clonedParent = Object.values(store.getState().sessionsById).find(
+      (s) => s.agentName === "oncall-2",
+    );
+    expect(clonedParent).toBeDefined();
+    expect(clonedParent?.credentialId).toBe("sub-chatgpt-work");
+    expect(clonedParent?.systemPromptOverride).toBe("Triage production alerts.");
+    expect(store.getState().activeSessionId).toBe(clonedParent?.id);
+
+    const clonedChildren = Object.values(store.getState().sessionsById).filter(
+      (s) => s.parentSessionId === clonedParent?.id && s.integrationThread != null,
+    );
+    expect(clonedChildren).toHaveLength(2);
+    const clonedSlack = clonedChildren.find((c) => c.integrationThread?.connectorId === "slack");
+    const clonedSentry = clonedChildren.find((c) => c.integrationThread?.connectorId === "sentry");
+    expect(clonedSlack?.credentialId).toBe("sub-chatgpt-work");
+    expect(clonedSlack?.integrationThread?.routeInherited).toBe(true);
+    expect(clonedSentry?.credentialId).toBe("sub-chatgpt-personal");
+    expect(clonedSentry?.integrationThread?.routeInherited).toBe(false);
+    expect(clonedSentry?.integrationThread?.readOnly).toBe(true);
+    expect(clonedSentry?.integrationThread?.watchIntervalMins).toBe(30);
+
+    // Clicking "New Agent Session" from the same menu opens the agent creation modal.
+    fireEvent.click(screen.getByTestId("new-conversation-menu-btn"));
+    fireEvent.click(await screen.findByTestId("new-agent-session-menu-btn"));
+    expect(store.getState().newAgentModalOpen).toBe(true);
+  });
 });
