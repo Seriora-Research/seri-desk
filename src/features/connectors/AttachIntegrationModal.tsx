@@ -1,4 +1,4 @@
-import { Check, ExternalLink, Loader2, Lock, Plus, ShieldCheck, X } from "lucide-react";
+import { Check, ExternalLink, Loader2, Lock, Plus, Search, ShieldCheck, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectorDescriptor_Serialize, McpServerStatusView } from "../../bindings/tauri";
 import { Modal } from "../../components/ui";
@@ -6,6 +6,7 @@ import { useAppSelector } from "../../stores/appStore";
 import { catalogModelKey, formatProviderBadge } from "../arena/arenaModels";
 import { SearchableModelPicker } from "../arena/SearchableModelPicker";
 import { getAvailableCatalogModels, getVisibleCatalogModels } from "../chat/chatModels";
+import { matchesCatalogQuery, matchesMcpServerQuery } from "../integrations/catalogShelves";
 import {
   ConnectorIcon,
   CUSTOM_MCP_CONNECTOR_PREFIX,
@@ -155,6 +156,7 @@ export function AttachIntegrationModal() {
     return descriptors[0]?.id ?? "linear";
   }, [accountsByConnector, descriptors, sortedMcpServers]);
 
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [pickedId, setPickedId] = useState<string>(defaultTargetId);
   const [scopeLabel, setScopeLabel] = useState<string>("");
   const [scopedToolsOnly, setScopedToolsOnly] = useState<boolean>(true);
@@ -166,6 +168,29 @@ export function AttachIntegrationModal() {
   const [userPicked, setUserPicked] = useState<boolean>(false);
   const lastOpenedParentRef = useRef<string | null>(null);
 
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const filteredBridges = useMemo(
+    () =>
+      normalizedSearch
+        ? bridges.filter((desc) => matchesCatalogQuery(desc, normalizedSearch))
+        : bridges,
+    [bridges, normalizedSearch],
+  );
+  const filteredToolConnectors = useMemo(
+    () =>
+      normalizedSearch
+        ? toolConnectors.filter((desc) => matchesCatalogQuery(desc, normalizedSearch))
+        : toolConnectors,
+    [normalizedSearch, toolConnectors],
+  );
+  const filteredMcpServers = useMemo(
+    () =>
+      normalizedSearch
+        ? sortedMcpServers.filter((srv) => matchesMcpServerQuery(srv, normalizedSearch))
+        : sortedMcpServers,
+    [normalizedSearch, sortedMcpServers],
+  );
+
   useEffect(() => {
     if (!parentSessionId) {
       lastOpenedParentRef.current = null;
@@ -174,6 +199,7 @@ export function AttachIntegrationModal() {
     const isFreshOpen = lastOpenedParentRef.current !== parentSessionId;
     if (isFreshOpen) {
       lastOpenedParentRef.current = parentSessionId;
+      setSearchQuery("");
       setUserPicked(false);
       setPickedId(defaultTargetId);
       const customName = parseCustomMcpName(defaultTargetId);
@@ -483,15 +509,69 @@ export function AttachIntegrationModal() {
           </button>
         </div>
 
+        <div className="shrink-0 px-5 pb-2.5">
+          <div className="ds-input flex h-8 items-center gap-2 rounded-[8px] px-2.5 transition-shadow focus-within:shadow-[var(--ds-focus-input)]">
+            <Search
+              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.65}
+            />
+            <input
+              type="text"
+              data-testid="attach-integration-search"
+              aria-label="Search integrations by name or keyword"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && searchQuery.length > 0) {
+                  e.stopPropagation();
+                  setSearchQuery("");
+                }
+              }}
+              placeholder="Search integrations, keywords (payments, errors, email…), or MCP…"
+              className="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
+            />
+            {searchQuery.length > 0 && (
+              <button
+                type="button"
+                data-testid="attach-integration-search-clear"
+                aria-label="Clear integration search"
+                onClick={() => setSearchQuery("")}
+                className="ds-focus-ring inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+              >
+                <X className="h-3 w-3" strokeWidth={1.8} />
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-2.5">
           {connectorsLoading && descriptors.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-10 text-[12px] text-[var(--ds-text-muted)]">
               <Loader2 className="h-4 w-4 animate-spin" />
               <span>Loading integrations…</span>
             </div>
+          ) : normalizedSearch.length > 0 &&
+            filteredBridges.length === 0 &&
+            filteredToolConnectors.length === 0 &&
+            filteredMcpServers.length === 0 ? (
+            <div
+              data-testid="attach-integration-search-empty"
+              className="flex flex-col items-center justify-center gap-2 py-10 text-center"
+            >
+              <p className="text-[12.5px] text-[var(--ds-text-secondary)]">
+                No integrations match "{searchQuery.trim()}"
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="ds-focus-ring rounded-[6px] bg-[var(--ds-bg-recessed)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+              >
+                Clear search
+              </button>
+            </div>
           ) : (
             <>
-              {bridges.length > 0 && (
+              {filteredBridges.length > 0 && (
                 <section>
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <div className="flex items-baseline gap-1.5">
@@ -503,16 +583,16 @@ export function AttachIntegrationModal() {
                       </span>
                     </div>
                     <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
-                      {bridges.length}
+                      {filteredBridges.length}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {bridges.map(renderConnectorButton)}
+                    {filteredBridges.map(renderConnectorButton)}
                   </div>
                 </section>
               )}
 
-              {toolConnectors.length > 0 && (
+              {filteredToolConnectors.length > 0 && (
                 <section>
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <div className="flex items-baseline gap-1.5">
@@ -524,85 +604,87 @@ export function AttachIntegrationModal() {
                       </span>
                     </div>
                     <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
-                      {toolConnectors.length}
+                      {filteredToolConnectors.length}
                     </span>
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {toolConnectors.map(renderConnectorButton)}
+                    {filteredToolConnectors.map(renderConnectorButton)}
                   </div>
                 </section>
               )}
 
-              <section data-testid="attach-custom-mcp-section">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="text-[10.5px] font-semibold tracking-[0.06em] text-[var(--ds-text-muted)] uppercase">
-                      Custom MCP Servers
-                    </span>
-                    <span className="text-[10.5px] text-[var(--ds-text-muted)]/80">
-                      · From Integrations
-                    </span>
-                  </div>
-                  {sortedMcpServers.length > 0 && (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        data-testid="attach-manage-mcp-btn"
-                        onClick={handleOpenSettingsExtensions}
-                        className="ds-focus-ring inline-flex items-center gap-1 rounded-[4px] px-1 py-0.5 text-[10.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
-                      >
-                        <span>Manage</span>
-                        <ExternalLink className="h-2.5 w-2.5" />
-                      </button>
-                      <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
-                        {sortedMcpServers.length}
+              {(filteredMcpServers.length > 0 || normalizedSearch.length === 0) && (
+                <section data-testid="attach-custom-mcp-section">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="text-[10.5px] font-semibold tracking-[0.06em] text-[var(--ds-text-muted)] uppercase">
+                        Custom MCP Servers
+                      </span>
+                      <span className="text-[10.5px] text-[var(--ds-text-muted)]/80">
+                        · From Integrations
                       </span>
                     </div>
-                  )}
-                </div>
-
-                {sortedMcpServers.length > 0 ? (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {sortedMcpServers.map(renderCustomMcpButton)}
+                    {filteredMcpServers.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid="attach-manage-mcp-btn"
+                          onClick={handleOpenSettingsExtensions}
+                          className="ds-focus-ring inline-flex items-center gap-1 rounded-[4px] px-1 py-0.5 text-[10.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+                        >
+                          <span>Manage</span>
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </button>
+                        <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+                          {filteredMcpServers.length}
+                        </span>
+                      </div>
+                    )}
                   </div>
-                ) : (
-                  <div
-                    data-testid="attach-custom-mcp-empty"
-                    className="flex items-center justify-between gap-3 rounded-[9px] bg-[var(--ds-bg-recessed)] px-3 py-2.5"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px]"
-                        style={{ backgroundColor: mcpTheme.tint }}
-                      >
-                        <ConnectorIcon
-                          iconKey="mcp-custom"
-                          variant="brand"
-                          className="h-3.5 w-3.5"
-                        />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-[12px] font-medium text-[var(--ds-text-secondary)]">
-                          No custom MCP servers added yet
-                        </div>
-                        <div className="truncate text-[10.5px] text-[var(--ds-text-muted)]">
-                          Install stdio or HTTP MCP servers in Integrations to attach them as
-                          sub-chats.
+
+                  {filteredMcpServers.length > 0 ? (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {filteredMcpServers.map(renderCustomMcpButton)}
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="attach-custom-mcp-empty"
+                      className="flex items-center justify-between gap-3 rounded-[9px] bg-[var(--ds-bg-recessed)] px-3 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px]"
+                          style={{ backgroundColor: mcpTheme.tint }}
+                        >
+                          <ConnectorIcon
+                            iconKey="mcp-custom"
+                            variant="brand"
+                            className="h-3.5 w-3.5"
+                          />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-medium text-[var(--ds-text-secondary)]">
+                            No custom MCP servers added yet
+                          </div>
+                          <div className="truncate text-[10.5px] text-[var(--ds-text-muted)]">
+                            Install stdio or HTTP MCP servers in Integrations to attach them as
+                            sub-chats.
+                          </div>
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        data-testid="attach-open-extensions-btn"
+                        onClick={handleOpenSettingsExtensions}
+                        className="ds-focus-ring inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[var(--ds-bg-hover)] px-2.5 py-1 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-active)]"
+                      >
+                        <span>Add MCP</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      data-testid="attach-open-extensions-btn"
-                      onClick={handleOpenSettingsExtensions}
-                      className="ds-focus-ring inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[var(--ds-bg-hover)] px-2.5 py-1 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-active)]"
-                    >
-                      <span>Add MCP</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </button>
-                  </div>
-                )}
-              </section>
+                  )}
+                </section>
+              )}
             </>
           )}
         </div>

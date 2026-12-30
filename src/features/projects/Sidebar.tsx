@@ -1695,6 +1695,7 @@ export const Sidebar = memo(function Sidebar() {
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
+  const activeSessionId = useAppSelector((s) => s.activeSessionId);
   const activeMainView = useAppSelector((s) => s.activeMainView);
   const connectorAttentionCount = useAppSelector(
     (s) =>
@@ -1787,6 +1788,15 @@ export const Sidebar = memo(function Sidebar() {
       setHoverTarget(target);
     }, HOVER_CARD_DELAY_MS);
   }, []);
+
+  const navDismissKey = `${activeMainView}|${activeProjectId}|${activeSessionId ?? ""}|${sidebarOpen}`;
+  const lastNavDismissKeyRef = useRef(navDismissKey);
+  useEffect(() => {
+    if (lastNavDismissKeyRef.current !== navDismissKey) {
+      lastNavDismissKeyRef.current = navDismissKey;
+      setNewConvMenuOpen(false);
+    }
+  }, [navDismissKey]);
 
   useEffect(() => {
     if (!newConvMenuOpen) return;
