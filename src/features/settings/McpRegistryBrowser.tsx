@@ -8,9 +8,17 @@ import { findManagedConnectorForRegistryEntry } from "../connectors/mcpOverlap";
 
 export interface McpRegistryBrowserProps {
   onInstalled?: () => void;
+  onOpenManagedConnector?: (connectorId: string) => void;
+  externalQuery?: string;
+  hideSearchBar?: boolean;
 }
 
-export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
+export function McpRegistryBrowser({
+  onInstalled,
+  onOpenManagedConnector,
+  externalQuery,
+  hideSearchBar = false,
+}: McpRegistryBrowserProps) {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
   const mcpServers = useAppSelector((s) => s.mcpServers);
   const connectorDescriptors = useAppSelector((s) => s.connectorDescriptors);
@@ -45,9 +53,21 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
   );
 
   useEffect(() => {
-    searchInputRef.current?.focus();
-    void runSearch("");
-  }, [runSearch]);
+    if (!hideSearchBar) {
+      searchInputRef.current?.focus();
+    }
+    if (externalQuery === undefined) {
+      void runSearch("");
+    }
+  }, [externalQuery, hideSearchBar, runSearch]);
+
+  useEffect(() => {
+    if (externalQuery === undefined) return;
+    const handle = globalThis.setTimeout(() => {
+      void runSearch(externalQuery);
+    }, 220);
+    return () => globalThis.clearTimeout(handle);
+  }, [externalQuery, runSearch]);
 
   const installedNames = new Set(mcpServers.map((s) => s.name));
 
@@ -104,41 +124,46 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
 
   return (
     <div data-testid="mcp-registry-browser" className="flex flex-col gap-4">
-      <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
-        <div className="ds-input flex flex-1 items-center gap-2 px-3 py-1.5 transition-shadow focus-within:shadow-[var(--ds-focus-input)]">
-          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search MCP servers (e.g. context7, stripe, playwright, postgres)..."
-            aria-label="Search MCP registry"
-            data-testid="mcp-registry-search"
-            className="w-full bg-transparent text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
+      {!hideSearchBar && (
+        <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
+          <div className="ds-input flex flex-1 items-center gap-2 px-3 py-1.5 transition-shadow focus-within:shadow-[var(--ds-focus-input)]">
+            <Search
+              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.6}
+            />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search MCP servers (e.g. context7, stripe, playwright, postgres)..."
+              aria-label="Search MCP registry"
+              data-testid="mcp-registry-search"
+              className="w-full bg-transparent text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
+            />
+            {query.length > 0 && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => {
+                  setQuery("");
+                  void runSearch("");
+                }}
+                className="ds-focus-ring rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+              </button>
+            )}
+          </div>
+          <Button type="submit" variant="secondary" size="sm" disabled={loading}>
+            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
+          </Button>
+          <InfoTooltip
+            label="MCP Registry"
+            text="Searches registry.modelcontextprotocol.io. HTTP servers connect immediately; stdio servers require explicit approval."
           />
-          {query.length > 0 && (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={() => {
-                setQuery("");
-                void runSearch("");
-              }}
-              className="ds-focus-ring rounded-[6px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
-            >
-              <X className="h-3.5 w-3.5" strokeWidth={1.6} />
-            </button>
-          )}
-        </div>
-        <Button type="submit" variant="secondary" size="sm" disabled={loading}>
-          {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
-        </Button>
-        <InfoTooltip
-          label="MCP Registry"
-          text="Searches registry.modelcontextprotocol.io. HTTP servers connect immediately; stdio servers require explicit approval."
-        />
-      </form>
+        </form>
+      )}
 
       {error && (
         <div
@@ -232,7 +257,13 @@ export function McpRegistryBrowser({ onInstalled }: McpRegistryBrowserProps) {
                         variant="secondary"
                         size="sm"
                         data-testid={`mcp-registry-integrations-${entry.suggestedName}`}
-                        onClick={() => setActiveSettingsSection("integrations")}
+                        onClick={() => {
+                          if (onOpenManagedConnector) {
+                            onOpenManagedConnector(overlap.descriptor.id);
+                          } else {
+                            setActiveSettingsSection("integrations");
+                          }
+                        }}
                       >
                         {overlap.connectedAccount ? (
                           <>
