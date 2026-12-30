@@ -14,6 +14,24 @@ export function parseCustomMcpName(connectorId: string): string | null {
   return name.length > 0 ? name : null;
 }
 
+const BUILTIN_CONNECTOR_LABELS: Readonly<Record<string, string>> = {
+  telegram: "Telegram",
+  slack: "Slack",
+  discord: "Discord",
+  whatsapp: "WhatsApp",
+  linear: "Linear",
+  github: "GitHub",
+  sentry: "Sentry",
+  supabase: "Supabase",
+  "google-workspace": "Google Workspace",
+  vercel: "Vercel",
+  notion: "Notion",
+  figma: "Figma",
+  cloudflare: "Cloudflare",
+  posthog: "PostHog",
+  atlassian: "Atlassian",
+};
+
 export function formatIntegrationDisplayName(
   connectorId: string,
   descriptors?: readonly { id: string; displayName: string }[],
@@ -22,7 +40,11 @@ export function formatIntegrationDisplayName(
   if (customMcp) {
     return customMcp;
   }
-  return descriptors?.find((d) => d.id === connectorId)?.displayName ?? connectorId;
+  return (
+    descriptors?.find((d) => d.id === connectorId)?.displayName ??
+    BUILTIN_CONNECTOR_LABELS[connectorId] ??
+    connectorId
+  );
 }
 
 export interface ConnectorBrandTheme {

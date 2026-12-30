@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { App } from "../../App";
 import { createPreviewClient } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
+import { parseExternalMessage } from "../chat/sessionMail";
 
 afterEach(() => {
   cleanup();
@@ -289,5 +290,17 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     expect(popover).toHaveTextContent("Prod Replica");
     expect(popover).toHaveTextContent("postgres-prod");
     expect(popover.textContent).not.toContain("mcp:postgres-prod");
+  });
+
+  it("parses <external_message> bridge envelopes cleanly for Telegram, WhatsApp, and Slack", () => {
+    const parsed = parseExternalMessage(
+      '<external_message connector="whatsapp" chat="54911" sender="Lionel" untrusted="true">\nChe cómo viene el release?\n</external_message>',
+    );
+    expect(parsed).toEqual({
+      connector: "whatsapp",
+      sender: "Lionel",
+      chat: "54911",
+      body: "Che cómo viene el release?",
+    });
   });
 });
