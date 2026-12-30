@@ -496,6 +496,17 @@ export function CommandPalette() {
         },
       },
       {
+        id: "action-terminal-settings",
+        group: "Actions",
+        label: "Terminal Settings",
+        subtitle: "Configure OS shells, clean profile mode, WSL, and OS containment",
+        keywords: "terminal settings shell profile pty wsl containment sandbox",
+        icon: Terminal,
+        onSelect: () => {
+          openSettings("extensions", "terminal");
+        },
+      },
+      {
         id: "action-voice-settings",
         group: "Actions",
         label: "Voice Input Settings",

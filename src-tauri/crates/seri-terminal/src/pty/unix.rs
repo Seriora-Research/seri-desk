@@ -249,6 +249,12 @@ pub fn spawn_unix_pty(spec: &PtySpawnSpec) -> Result<SpawnedPty, TerminalError> 
         cmd.stderr(Stdio::from_raw_fd(slave_err));
     }
 
+    #[cfg(target_os = "linux")]
+    let prepared_linux_sandbox = spec
+        .sandbox
+        .as_ref()
+        .and_then(crate::sandbox::linux::PreparedLinuxSandbox::prepare);
+
     let parent_pid = unsafe { libc::getpid() };
     unsafe {
         cmd.pre_exec(move || {
@@ -260,6 +266,9 @@ pub fn spawn_unix_pty(spec: &PtySpawnSpec) -> Result<SpawnedPty, TerminalError> 
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGHUP);
                 if libc::getppid() != parent_pid {
                     libc::_exit(1);
+                }
+                if let Some(ref sb) = prepared_linux_sandbox {
+                    sb.apply_in_child();
                 }
             }
             #[cfg(not(target_os = "linux"))]

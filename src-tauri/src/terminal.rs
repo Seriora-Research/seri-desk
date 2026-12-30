@@ -189,6 +189,12 @@ pub fn create_user_terminal_impl(
             user_owned: true,
             load_user_profile: true,
             allow_wsl_for_agent: cfg.allow_wsl_for_agent,
+            os_containment_enabled: false,
+            workspace_roots: project
+                .as_ref()
+                .map(|p| p.roots.iter().map(PathBuf::from).collect())
+                .unwrap_or_default(),
+            protected_system_roots: vec![state.data_dir.clone()],
             worker_label: None,
             worktree_branch,
             extra_env: BTreeMap::new(),

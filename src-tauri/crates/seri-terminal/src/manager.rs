@@ -525,15 +525,57 @@ impl TerminalManager {
             ChildEnvMode::SanitizedAgentPty
         };
 
+        let sandbox_policy = if !req.user_owned && req.os_containment_enabled {
+            let mut roots = req.workspace_roots.clone();
+            if roots.is_empty() {
+                roots.push(req.working_dir.clone());
+            }
+            Some(crate::sandbox::OsSandboxPolicy {
+                enabled: true,
+                workspace_roots: roots,
+                protected_system_roots: req.protected_system_roots.clone(),
+                runtime_dir: self.runtime_dir.clone(),
+                deny_cloud_imds: true,
+            })
+        } else {
+            None
+        };
+
+        let (launch_program, launch_args, cleanup_paths) = {
+            #[cfg(target_os = "macos")]
+            {
+                let mut prog = prepared.program;
+                let mut args = prepared.args;
+                let mut cleanup = prepared.cleanup_paths;
+                if let Some(ref sb_policy) = sandbox_policy {
+                    if let Some((wrapped_prog, wrapped_args, sb_file)) =
+                        crate::sandbox::macos::prepare_macos_sandbox_wrap(
+                            sb_policy, &prog, &args, &id,
+                        )
+                    {
+                        prog = wrapped_prog;
+                        args = wrapped_args;
+                        cleanup.push(sb_file);
+                    }
+                }
+                (prog, args, cleanup)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                (prepared.program, prepared.args, prepared.cleanup_paths)
+            }
+        };
+
         let size = req.size.clamped();
         let spawned = spawn_native_pty(&PtySpawnSpec {
-            program: prepared.program,
-            args: prepared.args,
+            program: launch_program,
+            args: launch_args,
             working_dir: req.working_dir.clone(),
             size,
             env_mode,
             extra_env,
-            restrict_ui: !req.user_owned,
+            restrict_ui: !req.user_owned && req.os_containment_enabled,
+            sandbox: sandbox_policy,
         })?;
 
         let label = req
@@ -621,7 +663,7 @@ impl TerminalManager {
                 last_resize_at: None,
                 exec_cancel: CancellationToken::new(),
                 wake_guard,
-                cleanup_paths: prepared.cleanup_paths,
+                cleanup_paths,
             }),
         });
 

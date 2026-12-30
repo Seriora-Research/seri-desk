@@ -2086,6 +2086,12 @@ impl ToolSuite {
             .as_ref()
             .expect("terminal_manager verified above");
         let cfg = self.terminal_config_snapshot();
+        let protected_roots = self
+            .gate_context
+            .lock()
+            .await
+            .protected_system_roots
+            .clone();
         match manager.open(CreateTerminalRequest {
             project_id: ctx.project_id.clone(),
             session_id: Some(ctx.session_id.clone()),
@@ -2100,6 +2106,9 @@ impl ToolSuite {
             user_owned: false,
             load_user_profile: cfg.load_user_profile_for_agent,
             allow_wsl_for_agent: cfg.allow_wsl_for_agent,
+            os_containment_enabled: cfg.os_containment_enabled,
+            workspace_roots: roots.to_vec(),
+            protected_system_roots: protected_roots,
             worker_label: None,
             worktree_branch: None,
             extra_env: std::collections::BTreeMap::new(),
@@ -2520,6 +2529,12 @@ impl ToolSuite {
             cols: parse_json_u16(args, "cols").unwrap_or(120),
             rows: parse_json_u16(args, "rows").unwrap_or(36),
         };
+        let protected_roots = self
+            .gate_context
+            .lock()
+            .await
+            .protected_system_roots
+            .clone();
         let meta = match manager.open(CreateTerminalRequest {
             project_id: ctx.project_id.clone(),
             session_id: Some(ctx.session_id.clone()),
@@ -2536,6 +2551,9 @@ impl ToolSuite {
             user_owned: false,
             load_user_profile: cfg.load_user_profile_for_agent,
             allow_wsl_for_agent: cfg.allow_wsl_for_agent,
+            os_containment_enabled: cfg.os_containment_enabled,
+            workspace_roots: roots.to_vec(),
+            protected_system_roots: protected_roots,
             worker_label: None,
             worktree_branch: None,
             extra_env: std::collections::BTreeMap::new(),
@@ -2664,6 +2682,12 @@ impl ToolSuite {
                 }
             };
             let cfg = self.terminal_config_snapshot();
+            let protected_roots = self
+                .gate_context
+                .lock()
+                .await
+                .protected_system_roots
+                .clone();
             let opened = match manager.open(CreateTerminalRequest {
                 project_id: ctx.project_id.clone(),
                 session_id: Some(ctx.session_id.clone()),
@@ -2678,6 +2702,9 @@ impl ToolSuite {
                 user_owned: false,
                 load_user_profile: cfg.load_user_profile_for_agent,
                 allow_wsl_for_agent: cfg.allow_wsl_for_agent,
+                os_containment_enabled: cfg.os_containment_enabled,
+                workspace_roots: roots.to_vec(),
+                protected_system_roots: protected_roots,
                 worker_label: None,
                 worktree_branch: None,
                 extra_env: std::collections::BTreeMap::new(),
