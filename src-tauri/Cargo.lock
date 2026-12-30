@@ -5242,6 +5242,7 @@ dependencies = [
  "blake3",
  "chrono",
  "futures-util",
+ "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5372,10 +5373,14 @@ dependencies = [
 name = "seri-sync"
 version = "0.6.1"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "chacha20poly1305",
+ "chrono",
  "getrandom 0.3.4",
  "hkdf",
+ "hmac",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "seri-extensions",
@@ -5387,6 +5392,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "url",
  "uuid",
  "zstd",
 ]

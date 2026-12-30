@@ -34,6 +34,7 @@ globset = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 hkdf = "0.12"
+hmac = "0.12"
 ignore = "0.4"
 qrcode = { version = "0.14", default-features = false }
 regex = "1"
@@ -89,6 +90,7 @@ base64.workspace = true
 blake3.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-core = { path = "crates/seri-core" }
