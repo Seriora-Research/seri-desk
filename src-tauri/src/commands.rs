@@ -198,10 +198,16 @@ pub async fn create_project(
     input: CreateProjectInput,
 ) -> Result<Project, String> {
     run_blocking(&state, move |state| {
-        state
+        let project = state
             .db
             .create_project(input)
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+        if let Ok(Some(dev_id)) = state.db.get_sync_device_id() {
+            let _ = state
+                .db
+                .set_device_project_roots(&project.id, &dev_id, &project.roots);
+        }
+        Ok(project)
     })
     .await
 }
@@ -214,10 +220,19 @@ pub async fn update_project(
     input: UpdateProjectInput,
 ) -> Result<Project, String> {
     run_blocking(&state, move |state| {
-        state
+        let roots_changed = input.roots.is_some();
+        let project = state
             .db
             .update_project(&id, input)
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string())?;
+        if roots_changed {
+            if let Ok(Some(dev_id)) = state.db.get_sync_device_id() {
+                let _ = state
+                    .db
+                    .set_device_project_roots(&project.id, &dev_id, &project.roots);
+            }
+        }
+        Ok(project)
     })
     .await
 }
@@ -3589,6 +3604,90 @@ pub async fn revoke_paired_device(
         crate::remote::revoke_paired_device_impl(&state, &device_id)
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_sync_status(
+    state: State<'_, AppState>,
+) -> Result<seri_sync::SyncStatusView, String> {
+    run_blocking(&state, |state| crate::sync::get_sync_status_impl(&state)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn initialize_sync_vault(
+    state: State<'_, AppState>,
+    device_name: Option<String>,
+) -> Result<seri_sync::InitSyncVaultResult, String> {
+    run_blocking(&state, move |state| {
+        crate::sync::initialize_sync_vault_impl(&state, device_name.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn join_sync_vault(
+    state: State<'_, AppState>,
+    vault_id: String,
+    recovery_code: String,
+    device_name: Option<String>,
+) -> Result<seri_sync::SyncStatusView, String> {
+    run_blocking(&state, move |state| {
+        crate::sync::join_sync_vault_impl(&state, &vault_id, &recovery_code, device_name.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_sync_recovery_code(state: State<'_, AppState>) -> Result<String, String> {
+    run_blocking(&state, |state| {
+        crate::sync::get_sync_recovery_code_impl(&state)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bind_project_local_roots(
+    state: State<'_, AppState>,
+    project_id: String,
+    roots: Vec<String>,
+) -> Result<Project, String> {
+    run_blocking(&state, move |state| {
+        crate::sync::bind_project_local_roots_impl(&state, &project_id, roots)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn claim_schedule_ownership(
+    state: State<'_, AppState>,
+    schedule_id: String,
+) -> Result<bool, String> {
+    run_blocking(&state, move |state| {
+        crate::sync::claim_schedule_ownership_impl(&state, &schedule_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn claim_connector_ownership(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<bool, String> {
+    let claimed = run_blocking(&state, move |state| {
+        crate::sync::claim_connector_ownership_impl(&state, &account_id)
+    })
+    .await?;
+    if claimed {
+        state.reconcile_connectors().await;
+    }
+    Ok(claimed)
 }
 
 fn now_ms() -> i64 {

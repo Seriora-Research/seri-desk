@@ -58,6 +58,7 @@ import {
   type GrokOAuthConfig,
   type HooksTrustStatusView_Serialize,
   type ImportConnectorLocalInput_Deserialize,
+  type InitSyncVaultResult,
   type InstantiateTreeBlueprintInput_Deserialize,
   type InstantiateTreeBlueprintResult_Serialize,
   type InterruptResponse_Deserialize,
@@ -137,6 +138,7 @@ import {
   type SwarmDefaultsConfig_Deserialize,
   type SwarmDefaultsConfig_Serialize,
   type SwarmRunView_Serialize,
+  type SyncStatusView_Serialize,
   type TrajectoryConfig,
   type TrajectoryStats_Serialize,
   type TreeBlueprint_Serialize,
@@ -612,6 +614,18 @@ export interface DesktopClient {
   renamePairedDevice(deviceId: string, name: string): Promise<PairedDeviceRecord_Serialize>;
   revokePairedDevice(deviceId: string): Promise<boolean>;
   subscribeRemoteStatusEvents(listener: (status: RemoteHostStatus_Serialize) => void): () => void;
+  getSyncStatus(): Promise<SyncStatusView_Serialize>;
+  initializeSyncVault(deviceName?: string | null): Promise<InitSyncVaultResult>;
+  joinSyncVault(
+    vaultId: string,
+    recoveryCode: string,
+    deviceName?: string | null,
+  ): Promise<SyncStatusView_Serialize>;
+  getSyncRecoveryCode(): Promise<string>;
+  bindProjectLocalRoots(projectId: string, roots: string[]): Promise<Project>;
+  claimScheduleOwnership(scheduleId: string): Promise<boolean>;
+  claimConnectorOwnership(accountId: string): Promise<boolean>;
+  subscribeSyncStatusEvents(listener: (status: SyncStatusView_Serialize) => void): () => void;
 }
 
 export function isTauriRuntime(): boolean {
@@ -1020,6 +1034,16 @@ export function createTauriClient(): DesktopClient {
     revokePairedDevice: (deviceId) => commands.revokePairedDevice(deviceId),
     subscribeRemoteStatusEvents: (listener) =>
       subscribeTauriEvent<RemoteHostStatus_Serialize>("seri:remote-status-changed", listener),
+    getSyncStatus: () => commands.getSyncStatus(),
+    initializeSyncVault: (deviceName = null) => commands.initializeSyncVault(deviceName),
+    joinSyncVault: (vaultId, recoveryCode, deviceName = null) =>
+      commands.joinSyncVault(vaultId, recoveryCode, deviceName),
+    getSyncRecoveryCode: () => commands.getSyncRecoveryCode(),
+    bindProjectLocalRoots: (projectId, roots) => commands.bindProjectLocalRoots(projectId, roots),
+    claimScheduleOwnership: (scheduleId) => commands.claimScheduleOwnership(scheduleId),
+    claimConnectorOwnership: (accountId) => commands.claimConnectorOwnership(accountId),
+    subscribeSyncStatusEvents: (listener) =>
+      subscribeTauriEvent<SyncStatusView_Serialize>("seri:sync-status-changed", listener),
   };
 }
 
@@ -1067,6 +1091,7 @@ function createLazyPreviewClient(): DesktopClient {
         prop === "subscribeConnectorStatusEvents" ||
         prop === "subscribeConnectorAuthProgress" ||
         prop === "subscribeRemoteStatusEvents" ||
+        prop === "subscribeSyncStatusEvents" ||
         prop === "subscribeAppEvent"
       ) {
         return (...subArgs: unknown[]) => {

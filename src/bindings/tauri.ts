@@ -250,6 +250,13 @@ export const commands = {
 	rejectRemotePairing: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("reject_remote_pairing", { requestId }, options),
 	renamePairedDevice: (deviceId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<PairedDeviceRecord_Serialize>("rename_paired_device", { deviceId, name }, options),
 	revokePairedDevice: (deviceId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("revoke_paired_device", { deviceId }, options),
+	getSyncStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SyncStatusView_Serialize>("get_sync_status", undefined, options),
+	initializeSyncVault: (deviceName: string | null, options?: InvokeOptions) => __TAURI_INVOKE<InitSyncVaultResult>("initialize_sync_vault", { deviceName }, options),
+	joinSyncVault: (vaultId: string, recoveryCode: string, deviceName: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SyncStatusView_Serialize>("join_sync_vault", { vaultId, recoveryCode, deviceName }, options),
+	getSyncRecoveryCode: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_sync_recovery_code", undefined, options),
+	bindProjectLocalRoots: (projectId: string, roots: string[], options?: InvokeOptions) => __TAURI_INVOKE<Project_Serialize>("bind_project_local_roots", { projectId, roots }, options),
+	claimScheduleOwnership: (scheduleId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("claim_schedule_ownership", { scheduleId }, options),
+	claimConnectorOwnership: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("claim_connector_ownership", { accountId }, options),
 };
 
 /* Types */
@@ -1708,6 +1715,12 @@ export type ImportConnectorLocalInput_Serialize = {
 	authModeId: string,
 	label: string | null,
 	projectId: string | null,
+};
+
+export type InitSyncVaultResult = {
+	vaultId: string,
+	recoveryCode: string,
+	deviceId: string,
 };
 
 export type InstantiateTreeBlueprintInput = InstantiateTreeBlueprintInput_Serialize | InstantiateTreeBlueprintInput_Deserialize;
@@ -4117,6 +4130,44 @@ export type SwarmWorkerRecord_Serialize = {
 };
 
 export type SwarmWorkerStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export type SyncRunReport = {
+	pushedSegment: boolean,
+	pushedOps: number,
+	pushedBlobs: number,
+	pulledSegments: number,
+	appliedOps: number,
+	pulledBlobs: number,
+	autoForkedSessions: number,
+	policyConflictsStaged: number,
+	syncedAtMs: number,
+};
+
+export type SyncStatusView = SyncStatusView_Serialize | SyncStatusView_Deserialize;
+
+export type SyncStatusView_Deserialize = {
+	configured: boolean,
+	deviceId: string,
+	deviceName: string,
+	vaultId?: string | null,
+	transportKind: SyncTransportKind,
+	transportLabel?: string | null,
+	lastSyncAtMs?: number | null,
+	lastError?: string | null,
+};
+
+export type SyncStatusView_Serialize = {
+	configured: boolean,
+	deviceId: string,
+	deviceName: string,
+	vaultId: string | null,
+	transportKind: SyncTransportKind,
+	transportLabel: string | null,
+	lastSyncAtMs: number | null,
+	lastError: string | null,
+};
+
+export type SyncTransportKind = "none" | "folder" | "google-drive" | "s3" | "web-dav" | "iroh-peer";
 
 export type TodoItem = {
 	id: string,

@@ -29,6 +29,7 @@ pub mod remote;
 pub mod settings;
 pub mod state;
 pub mod swarm;
+pub mod sync;
 pub mod voice;
 pub mod wakelock;
 
@@ -282,6 +283,13 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::reject_remote_pairing,
             commands::rename_paired_device,
             commands::revoke_paired_device,
+            commands::get_sync_status,
+            commands::initialize_sync_vault,
+            commands::join_sync_vault,
+            commands::get_sync_recovery_code,
+            commands::bind_project_local_roots,
+            commands::claim_schedule_ownership,
+            commands::claim_connector_ownership,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -302,6 +310,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<seri_remote::RemoteHostConfig>()
         .typ::<seri_remote::UpdateRemoteConfigInput>()
         .typ::<seri_remote::RemoteBindMode>()
+        .typ::<seri_sync::SyncStatusView>()
+        .typ::<seri_sync::SyncTransportKind>()
+        .typ::<seri_sync::InitSyncVaultResult>()
+        .typ::<seri_sync::SyncRunReport>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
