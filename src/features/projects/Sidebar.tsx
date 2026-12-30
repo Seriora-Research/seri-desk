@@ -14,6 +14,7 @@ import {
   Pin,
   Plus,
   Settings,
+  SlidersHorizontal,
   Sun,
   Swords,
   Terminal,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import {
   memo,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   useCallback,
@@ -41,8 +43,21 @@ import {
   getConnectorBrandTheme,
   SeriThreadGlyph,
 } from "../connectors/ConnectorIcon";
+import { CustomizeSidebarMenu } from "./CustomizeSidebarMenu";
 import { SidebarContextMenu, type SidebarMenuState } from "./SidebarContextMenu";
 import { HOVER_CARD_DELAY_MS, type HoverCardTarget, SidebarHoverCard } from "./SidebarHoverCard";
+import {
+  classifySessionStatusBucket,
+  countActiveFilters,
+  DEFAULT_SIDEBAR_FILTERS,
+  DEFAULT_SIDEBAR_PREFERENCES,
+  loadSidebarPreferences,
+  matchesSidebarFilters,
+  type SidebarPreferences,
+  type SidebarStatusBucket,
+  saveSidebarPreferences,
+  sortTopLevelSessions,
+} from "./sidebarPreferences";
 
 const EMPTY_SESSIONS: readonly SessionSummary[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -107,6 +122,13 @@ interface SidebarSessionRowProps {
   unreadMail: number;
   isRenaming: boolean;
   isMenuOpen: boolean;
+  projectBadge?: string | null;
+  manualDraggable?: boolean;
+  isDropTarget?: boolean;
+  onManualDragStart?: (sessionId: string) => void;
+  onManualDragOver?: (sessionId: string, event: ReactDragEvent<HTMLButtonElement>) => void;
+  onManualDrop?: (targetSessionId: string) => void;
+  onManualDragEnd?: () => void;
   integrationChildren?: readonly SessionSummary[];
   integrationExpanded?: boolean;
   onToggleIntegrationExpand?: (sessionId: string) => void;
@@ -137,6 +159,13 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
   unreadMail,
   isRenaming,
   isMenuOpen,
+  projectBadge = null,
+  manualDraggable = false,
+  isDropTarget = false,
+  onManualDragStart,
+  onManualDragOver,
+  onManualDrop,
+  onManualDragEnd,
   integrationChildren,
   integrationExpanded = false,
   onToggleIntegrationExpand,
@@ -226,6 +255,12 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
       onMouseDown={onHoverEnd}
       className="group relative flex items-center"
     >
+      {isDropTarget && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 right-2 left-2 z-10 h-[2px] rounded-full bg-[var(--ds-accent)]"
+        />
+      )}
       {integrationMeta && selected && (
         <span
           aria-hidden="true"
@@ -257,8 +292,18 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
             type="button"
             aria-label={session.title}
             data-testid={`session-item-${session.id}`}
+            draggable={manualDraggable}
+            onDragStart={() => onManualDragStart?.(session.id)}
+            onDragOver={(event) => onManualDragOver?.(session.id, event)}
+            onDrop={(event) => {
+              event.preventDefault();
+              onManualDrop?.(session.id);
+            }}
+            onDragEnd={() => onManualDragEnd?.()}
             onClick={() => void onSelect(session.id, session.projectId)}
             className={`ds-focus-ring flex w-full min-w-0 items-center justify-between gap-2 rounded-[6px] pr-2 text-left transition-colors duration-150 ${
+              manualDraggable ? "cursor-grab active:cursor-grabbing" : ""
+            } ${
               integrationMeta
                 ? "h-[26px] pl-1.5 text-[12px]"
                 : indented
@@ -327,6 +372,11 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
                   ? ""
                   : session.title}
               </span>
+              {projectBadge && !integrationMeta && (
+                <span className="shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 text-[9.5px] font-normal text-[var(--ds-text-muted)]">
+                  {projectBadge}
+                </span>
+              )}
             </span>
             <span
               className={`flex shrink-0 items-center gap-1.5 transition-opacity duration-150 ${
@@ -542,6 +592,7 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
 interface SidebarSessionTreeProps {
   projectId: string;
   project: Project | null;
+  prefs: SidebarPreferences;
   indented: boolean;
   testId?: string;
   emptyFallback?: boolean;
@@ -553,11 +604,13 @@ interface SidebarSessionTreeProps {
   onCancelRename: () => void;
   onHoverStart: (target: HoverCardTarget) => void;
   onHoverEnd: () => void;
+  onReorderSessions: (projectId: string, orderedSessionIds: string[]) => Promise<void>;
 }
 
 const SidebarSessionTree = memo(function SidebarSessionTree({
   projectId,
   project,
+  prefs,
   indented,
   testId,
   emptyFallback = false,
@@ -569,9 +622,16 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
   onCancelRename,
   onHoverStart,
   onHoverEnd,
+  onReorderSessions,
 }: SidebarSessionTreeProps) {
   const allSessions = useAppSelector((s) => s.sessionsByProject[projectId] ?? EMPTY_SESSIONS);
-  const sessions = useMemo(() => allSessions.filter((session) => !session.archived), [allSessions]);
+  const sessions = useMemo(
+    () =>
+      allSessions.filter((session) =>
+        prefs.archivedOnly ? Boolean(session.archived) : !session.archived,
+      ),
+    [allSessions, prefs.archivedOnly],
+  );
   const projectActiveSessionId = useAppSelector((s) =>
     s.activeSessionId && s.sessionsById[s.activeSessionId]?.projectId === projectId
       ? s.activeSessionId
@@ -619,6 +679,8 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
   const [collapsedIntegrationParents, setCollapsedIntegrationParents] = useState<
     Record<string, boolean>
   >({});
+  const [draggingSessionId, setDraggingSessionId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
 
   const streamingSet = useMemo(() => parseIdKeySet(projectStreamingKey), [projectStreamingKey]);
@@ -667,18 +729,73 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
         roots.push(session);
       }
     }
+    const filtered = roots.filter((root) =>
+      matchesSidebarFilters(
+        root,
+        integrationChildren.get(root.id) ?? EMPTY_SESSIONS,
+        {
+          isWorking: root.agentState === "working" || streamingSet.has(root.id),
+          isWaitingApproval: root.agentState === "waiting-human" || waitingSet.has(root.id),
+        },
+        prefs.filters,
+      ),
+    );
+    const sorted = sortTopLevelSessions(filtered, prefs.sortBy);
     return {
-      topLevel: roots,
+      topLevel: sorted,
       childrenBySwarm: swarmChildren,
       integrationChildrenByParent: integrationChildren,
     };
-  }, [sessions]);
+  }, [sessions, prefs.filters, prefs.sortBy, streamingSet, waitingSet]);
 
-  if (sessions.length === 0) {
+  const manualDragEnabled = prefs.sortBy === "manual" && topLevel.length > 1;
+
+  const handleManualDragStart = useCallback(
+    (sessionId: string) => {
+      onHoverEnd();
+      setDraggingSessionId(sessionId);
+    },
+    [onHoverEnd],
+  );
+
+  const handleManualDragOver = useCallback(
+    (targetSessionId: string, event: ReactDragEvent<HTMLButtonElement>) => {
+      if (!draggingSessionId || draggingSessionId === targetSessionId) return;
+      event.preventDefault();
+      if (dropTargetId !== targetSessionId) {
+        setDropTargetId(targetSessionId);
+      }
+    },
+    [draggingSessionId, dropTargetId],
+  );
+
+  const handleManualDragEnd = useCallback(() => {
+    setDraggingSessionId(null);
+    setDropTargetId(null);
+  }, []);
+
+  const handleManualDrop = useCallback(
+    (targetSessionId: string) => {
+      const sourceId = draggingSessionId;
+      setDraggingSessionId(null);
+      setDropTargetId(null);
+      if (!sourceId || sourceId === targetSessionId) return;
+      const ordered = topLevel.map((s) => s.id);
+      const fromIdx = ordered.indexOf(sourceId);
+      const toIdx = ordered.indexOf(targetSessionId);
+      if (fromIdx === -1 || toIdx === -1) return;
+      ordered.splice(fromIdx, 1);
+      ordered.splice(toIdx, 0, sourceId);
+      void onReorderSessions(projectId, ordered);
+    },
+    [draggingSessionId, onReorderSessions, projectId, topLevel],
+  );
+
+  if (topLevel.length === 0) {
     if (emptyFallback) {
       return (
         <p className="px-2.5 py-1.5 text-[11.5px] text-[var(--ds-text-muted)]">
-          No conversations yet.
+          {prefs.archivedOnly ? "No archived conversations." : "No conversations yet."}
         </p>
       );
     }
@@ -692,6 +809,7 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
       isBranchActive?: boolean;
       integrationChildren?: readonly SessionSummary[];
       integrationExpanded?: boolean;
+      allowDrag?: boolean;
     },
   ) => (
     <SidebarSessionRow
@@ -708,6 +826,12 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
       unreadMail={session.unreadMailCount ?? 0}
       isRenaming={renamingSessionId === session.id}
       isMenuOpen={openMenuSessionId === session.id}
+      manualDraggable={Boolean(opts?.allowDrag && manualDragEnabled)}
+      isDropTarget={Boolean(opts?.allowDrag && dropTargetId === session.id)}
+      onManualDragStart={opts?.allowDrag ? handleManualDragStart : undefined}
+      onManualDragOver={opts?.allowDrag ? handleManualDragOver : undefined}
+      onManualDrop={opts?.allowDrag ? handleManualDrop : undefined}
+      onManualDragEnd={opts?.allowDrag ? handleManualDragEnd : undefined}
       integrationChildren={opts?.integrationChildren}
       integrationExpanded={opts?.integrationExpanded}
       onToggleIntegrationExpand={handleToggleIntegrationExpand}
@@ -737,6 +861,7 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
                 isBranchActive,
                 integrationChildren: integrationKids,
                 integrationExpanded: isExpanded,
+                allowDrag: true,
               })}
               {isExpanded && (
                 <ul
@@ -753,12 +878,12 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
         }
 
         if (!swarmKids || swarmKids.length === 0) {
-          return renderRow(session, indented);
+          return renderRow(session, indented, { allowDrag: true });
         }
         const isExpanded = Boolean(expandedSwarms[session.id]);
         return (
           <div key={session.id} className="flex flex-col">
-            {renderRow(session, indented)}
+            {renderRow(session, indented, { allowDrag: true })}
             <div className={indented ? "pl-7" : "pl-4"}>
               <button
                 type="button"
@@ -796,6 +921,7 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
 
 interface SidebarProjectSectionProps {
   project: Project;
+  prefs: SidebarPreferences;
   isActiveProject: boolean;
   expanded: boolean;
   renamingSessionId: string | null;
@@ -810,10 +936,12 @@ interface SidebarProjectSectionProps {
   onCancelRename: () => void;
   onHoverStart: (target: HoverCardTarget) => void;
   onHoverEnd: () => void;
+  onReorderSessions: (projectId: string, orderedSessionIds: string[]) => Promise<void>;
 }
 
 const SidebarProjectSection = memo(function SidebarProjectSection({
   project,
+  prefs,
   isActiveProject,
   expanded,
   renamingSessionId,
@@ -828,6 +956,7 @@ const SidebarProjectSection = memo(function SidebarProjectSection({
   onCancelRename,
   onHoverStart,
   onHoverEnd,
+  onReorderSessions,
 }: SidebarProjectSectionProps) {
   const hasProjectUnread = useAppSelector((s) =>
     (s.sessionsByProject[project.id] ?? EMPTY_SESSIONS).some(
@@ -933,6 +1062,7 @@ const SidebarProjectSection = memo(function SidebarProjectSection({
         <SidebarSessionTree
           projectId={project.id}
           project={project}
+          prefs={prefs}
           indented
           testId={`project-sessions-${project.id}`}
           renamingSessionId={renamingSessionId}
@@ -943,8 +1073,269 @@ const SidebarProjectSection = memo(function SidebarProjectSection({
           onCancelRename={onCancelRename}
           onHoverStart={onHoverStart}
           onHoverEnd={onHoverEnd}
+          onReorderSessions={onReorderSessions}
         />
       )}
+    </div>
+  );
+});
+
+const STATUS_BUCKET_META: ReadonlyArray<{ key: SidebarStatusBucket; label: string }> = [
+  { key: "active", label: "Active" },
+  { key: "unread", label: "Unread" },
+  { key: "idle", label: "Idle" },
+];
+
+interface SidebarGroupedSessionListProps {
+  projects: readonly Project[];
+  prefs: SidebarPreferences;
+  renamingSessionId: string | null;
+  openMenuSessionId: string | null;
+  onSelect: (sessionId: string, projectId: string) => Promise<void>;
+  onOpenSessionMenu: SidebarSessionRowProps["onOpenSessionMenu"];
+  onCommitRename: (sessionId: string, title: string) => Promise<void>;
+  onCancelRename: () => void;
+  onHoverStart: (target: HoverCardTarget) => void;
+  onHoverEnd: () => void;
+}
+
+const SidebarGroupedSessionList = memo(function SidebarGroupedSessionList({
+  projects,
+  prefs,
+  renamingSessionId,
+  openMenuSessionId,
+  onSelect,
+  onOpenSessionMenu,
+  onCommitRename,
+  onCancelRename,
+  onHoverStart,
+  onHoverEnd,
+}: SidebarGroupedSessionListProps) {
+  const sessionsByProject = useAppSelector((s) => s.sessionsByProject);
+  const activeSessionId = useAppSelector((s) => s.activeSessionId);
+  const splitSessionId = useAppSelector((s) => s.splitSessionId);
+  const activeStreamingSessionIds = useAppSelector((s) => s.activeStreamingSessionIds);
+  const activeModeRunningIds = useAppSelector((s) => s.activeModeRunningIds);
+  const activePendingInterruptSessionIds = useAppSelector(
+    (s) => s.activePendingInterruptSessionIds,
+  );
+  const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
+  const [collapsedIntegrationParents, setCollapsedIntegrationParents] = useState<
+    Record<string, boolean>
+  >({});
+
+  const projectsById = useMemo(() => {
+    const map = new Map<string, Project>();
+    for (const p of projects) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [projects]);
+
+  const handleToggleIntegrationExpand = useCallback((parentId: string) => {
+    setCollapsedIntegrationParents((prev) => ({
+      ...prev,
+      [parentId]: !prev[parentId],
+    }));
+  }, []);
+
+  const { topLevel, integrationChildrenByParent, liveMap } = useMemo(() => {
+    const all: SessionSummary[] = [];
+    for (const list of Object.values(sessionsByProject)) {
+      for (const s of list) {
+        if (prefs.archivedOnly ? Boolean(s.archived) : !s.archived) {
+          all.push(s);
+        }
+      }
+    }
+    const allIds = new Set(all.map((s) => s.id));
+    const swarmParentIds = new Set(
+      all.filter((s) => s.title.startsWith("Swarm · ")).map((s) => s.id),
+    );
+    const integrationChildren = new Map<string, SessionSummary[]>();
+    const roots: SessionSummary[] = [];
+    const live = new Map<string, { isWorking: boolean; isWaitingApproval: boolean }>();
+
+    for (const s of all) {
+      const isWorking = Boolean(
+        s.agentState === "working" ||
+          activeStreamingSessionIds[s.id] ||
+          activeModeRunningIds.arena[s.id] ||
+          activeModeRunningIds.persistent[s.id] ||
+          activeModeRunningIds.swarm[s.id],
+      );
+      const isWaitingApproval = Boolean(
+        s.agentState === "waiting-human" || activePendingInterruptSessionIds[s.id],
+      );
+      live.set(s.id, { isWorking, isWaitingApproval });
+
+      if (s.parentSessionId && swarmParentIds.has(s.parentSessionId)) {
+        continue;
+      }
+      if (s.integrationThread && s.parentSessionId && allIds.has(s.parentSessionId)) {
+        const list = integrationChildren.get(s.parentSessionId);
+        if (list) list.push(s);
+        else integrationChildren.set(s.parentSessionId, [s]);
+      } else {
+        roots.push(s);
+      }
+    }
+
+    const filtered = roots.filter((root) =>
+      matchesSidebarFilters(
+        root,
+        integrationChildren.get(root.id) ?? EMPTY_SESSIONS,
+        live.get(root.id) ?? { isWorking: false, isWaitingApproval: false },
+        prefs.filters,
+      ),
+    );
+    return {
+      topLevel: sortTopLevelSessions(filtered, prefs.sortBy),
+      integrationChildrenByParent: integrationChildren,
+      liveMap: live,
+    };
+  }, [
+    sessionsByProject,
+    prefs.archivedOnly,
+    prefs.filters,
+    prefs.sortBy,
+    activeStreamingSessionIds,
+    activeModeRunningIds,
+    activePendingInterruptSessionIds,
+  ]);
+
+  const renderBranch = (session: SessionSummary) => {
+    const project = projectsById.get(session.projectId) ?? null;
+    const integrationKids = integrationChildrenByParent.get(session.id);
+    const live = liveMap.get(session.id) ?? { isWorking: false, isWaitingApproval: false };
+    const hasActiveChild = Boolean(integrationKids?.some((c) => c.id === activeSessionId));
+    const isExpanded = !collapsedIntegrationParents[session.id];
+    const projectBadge = project && project.id !== GENERAL_PROJECT_ID ? project.name : null;
+
+    const parentEl = (
+      <SidebarSessionRow
+        key={session.id}
+        session={session}
+        project={project}
+        indented={false}
+        selected={session.id === activeSessionId}
+        isBranchActive={session.id === activeSessionId || hasActiveChild}
+        isPinnedSplit={session.id === splitSessionId}
+        isWorking={live.isWorking}
+        isWaitingApproval={live.isWaitingApproval}
+        isError={session.agentState === "error"}
+        unreadMail={session.unreadMailCount ?? 0}
+        isRenaming={renamingSessionId === session.id}
+        isMenuOpen={openMenuSessionId === session.id}
+        projectBadge={projectBadge}
+        integrationChildren={integrationKids}
+        integrationExpanded={isExpanded}
+        onToggleIntegrationExpand={handleToggleIntegrationExpand}
+        onAttachIntegration={openAttachIntegrationModal}
+        onSelect={onSelect}
+        onOpenSessionMenu={onOpenSessionMenu}
+        onCommitRename={onCommitRename}
+        onCancelRename={onCancelRename}
+        onHoverStart={onHoverStart}
+        onHoverEnd={onHoverEnd}
+      />
+    );
+
+    if (!integrationKids || integrationKids.length === 0) {
+      return parentEl;
+    }
+
+    return (
+      <div key={session.id} className="flex flex-col">
+        {parentEl}
+        {isExpanded && (
+          <ul
+            data-testid={`integration-children-rail-${session.id}`}
+            className="mt-0.5 mb-1 ml-[14px] flex flex-col gap-0.5 border-l-[1.5px] border-[var(--ds-border-color)] pl-2.5"
+          >
+            {integrationKids.map((child) => {
+              const childLive = liveMap.get(child.id) ?? {
+                isWorking: false,
+                isWaitingApproval: false,
+              };
+              return (
+                <SidebarSessionRow
+                  key={child.id}
+                  session={child}
+                  project={project}
+                  indented={false}
+                  selected={child.id === activeSessionId}
+                  isPinnedSplit={child.id === splitSessionId}
+                  isWorking={childLive.isWorking}
+                  isWaitingApproval={childLive.isWaitingApproval}
+                  isError={child.agentState === "error"}
+                  unreadMail={child.unreadMailCount ?? 0}
+                  isRenaming={renamingSessionId === child.id}
+                  isMenuOpen={openMenuSessionId === child.id}
+                  onSelect={onSelect}
+                  onOpenSessionMenu={onOpenSessionMenu}
+                  onCommitRename={onCommitRename}
+                  onCancelRename={onCancelRename}
+                  onHoverStart={onHoverStart}
+                  onHoverEnd={onHoverEnd}
+                />
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    );
+  };
+
+  if (topLevel.length === 0) {
+    return (
+      <p className="px-2.5 py-2 text-[11.5px] text-[var(--ds-text-muted)]">
+        {prefs.archivedOnly ? "No archived conversations." : "No matching conversations."}
+      </p>
+    );
+  }
+
+  if (prefs.groupBy === "none") {
+    return (
+      <ul data-testid="sidebar-flat-list" className="flex flex-col gap-0.5">
+        {topLevel.map(renderBranch)}
+      </ul>
+    );
+  }
+
+  const buckets: Record<SidebarStatusBucket, SessionSummary[]> = {
+    active: [],
+    unread: [],
+    idle: [],
+  };
+  for (const session of topLevel) {
+    const bucket = classifySessionStatusBucket(
+      session,
+      integrationChildrenByParent.get(session.id) ?? EMPTY_SESSIONS,
+      liveMap.get(session.id) ?? { isWorking: false, isWaitingApproval: false },
+    );
+    buckets[bucket].push(session);
+  }
+
+  return (
+    <div data-testid="sidebar-status-groups" className="flex flex-col gap-3">
+      {STATUS_BUCKET_META.map(({ key, label }) => {
+        const list = buckets[key];
+        if (list.length === 0) return null;
+        return (
+          <div
+            key={key}
+            data-testid={`sidebar-status-group-${key}`}
+            className="flex flex-col gap-0.5"
+          >
+            <div className="flex items-center justify-between px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)]">
+              <span>{label}</span>
+              <span className="font-mono text-[10px] opacity-75">{list.length}</span>
+            </div>
+            <ul className="flex flex-col gap-0.5">{list.map(renderBranch)}</ul>
+          </div>
+        );
+      })}
     </div>
   );
 });
@@ -1251,12 +1642,22 @@ export const Sidebar = memo(function Sidebar() {
   const updateSessionMetadata = useAppSelector((s) => s.updateSessionMetadata);
   const markSessionRead = useAppSelector((s) => s.markSessionRead);
   const markProjectRead = useAppSelector((s) => s.markProjectRead);
+  const markAllSessionsRead = useAppSelector((s) => s.markAllSessionsRead);
+  const reorderSessions = useAppSelector((s) => s.reorderSessions);
+  const setIncludeArchived = useAppSelector((s) => s.setIncludeArchived);
   const forkSessionLatest = useAppSelector((s) => s.forkSessionLatest);
   const openSettings = useAppSelector((s) => s.openSettings);
   const openReflexes = useAppSelector((s) => s.openReflexes);
   const openArena = useAppSelector((s) => s.openArena);
   const setNewProjectModalOpen = useAppSelector((s) => s.setNewProjectModalOpen);
 
+  const [prefs, setPrefs] = useState<SidebarPreferences>(loadSidebarPreferences);
+  const [customizeAnchor, setCustomizeAnchor] = useState<{
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  } | null>(null);
   const [projectsSectionOpen, setProjectsSectionOpen] = useState(true);
   const [conversationsSectionOpen, setConversationsSectionOpen] = useState(true);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
@@ -1448,10 +1849,58 @@ export const Sidebar = memo(function Sidebar() {
   const collapsedProjectsRef = useRef(collapsedProjects);
   collapsedProjectsRef.current = collapsedProjects;
 
-  const workspaceProjects = useMemo(
-    () => projects.filter((project) => project.kind === "workspace"),
-    [projects],
+  const handleChangePrefs = useCallback(
+    (next: SidebarPreferences) => {
+      setPrefs((prev) => {
+        if (prev.archivedOnly !== next.archivedOnly) {
+          void setIncludeArchived(next.archivedOnly);
+        }
+        return next;
+      });
+      saveSidebarPreferences(next);
+    },
+    [setIncludeArchived],
   );
+
+  const handleResetSidebarView = useCallback(() => {
+    const resetPrefs: SidebarPreferences = {
+      ...DEFAULT_SIDEBAR_PREFERENCES,
+      filters: { ...DEFAULT_SIDEBAR_FILTERS },
+    };
+    handleChangePrefs(resetPrefs);
+  }, [handleChangePrefs]);
+
+  const handleMarkAllRead = useCallback(() => {
+    void markAllSessionsRead();
+  }, [markAllSessionsRead]);
+
+  const workspaceProjects = useMemo(
+    () =>
+      projects.filter(
+        (project) =>
+          project.kind === "workspace" && (prefs.archivedOnly ? true : !project.archived),
+      ),
+    [projects, prefs.archivedOnly],
+  );
+
+  const handleExpandAllProjects = useCallback(() => {
+    setCollapsedProjects({});
+  }, []);
+
+  const handleCollapseAllProjects = useCallback(() => {
+    const next: Record<string, boolean> = {};
+    for (const p of workspaceProjects) {
+      next[p.id] = true;
+    }
+    setCollapsedProjects(next);
+  }, [workspaceProjects]);
+
+  const activeFilterCount = countActiveFilters(prefs.filters);
+  const hasCustomIndicator =
+    prefs.archivedOnly ||
+    activeFilterCount > 0 ||
+    prefs.groupBy !== "project" ||
+    prefs.sortBy !== "updated";
 
   const handleProjectHeaderClick = useCallback(
     (projectId: string) => {
@@ -1543,38 +1992,126 @@ export const Sidebar = memo(function Sidebar() {
           {/* Scrollable Projects & Conversations tree */}
           <div
             onScroll={clearHoverCard}
-            className="mt-4 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5"
+            className="mt-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-0.5"
           >
-            {/* Projects section */}
-            <div className="flex flex-col gap-0.5">
+            {/* Header strip with Customize Sidebar & New Project */}
+            <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between px-2 py-0.5">
-                <button
-                  type="button"
-                  data-testid="sidebar-projects-toggle"
-                  aria-expanded={projectsSectionOpen}
-                  onClick={() => setProjectsSectionOpen((prev) => !prev)}
-                  className="flex items-center gap-1 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
-                >
-                  <span>Projects</span>
-                  {projectsSectionOpen ? (
-                    <ChevronDown className="h-3 w-3 opacity-60" strokeWidth={1.75} />
-                  ) : (
-                    <ChevronRight className="h-3 w-3 opacity-80" strokeWidth={1.75} />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  data-testid="new-project-btn"
-                  aria-label="New project"
-                  title="New Project"
-                  onClick={() => setNewProjectModalOpen(true)}
-                  className="ds-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-                >
-                  <Plus className="h-3 w-3" strokeWidth={1.75} />
-                </button>
+                {prefs.groupBy === "project" ? (
+                  <button
+                    type="button"
+                    data-testid="sidebar-projects-toggle"
+                    aria-expanded={projectsSectionOpen}
+                    onClick={() => setProjectsSectionOpen((prev) => !prev)}
+                    className="flex items-center gap-1 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
+                  >
+                    <span>Projects</span>
+                    {projectsSectionOpen ? (
+                      <ChevronDown className="h-3 w-3 opacity-60" strokeWidth={1.75} />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 opacity-80" strokeWidth={1.75} />
+                    )}
+                  </button>
+                ) : (
+                  <span className="text-[11px] font-medium text-[var(--ds-text-muted)]">
+                    {prefs.groupBy === "none" ? "All Conversations" : "By Status"}
+                  </span>
+                )}
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    data-testid="new-project-btn"
+                    aria-label="New project"
+                    title="New Project"
+                    onClick={() => setNewProjectModalOpen(true)}
+                    className="ds-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                  >
+                    <Plus className="h-3 w-3" strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="customize-sidebar-btn"
+                    aria-label="Customize sidebar"
+                    aria-haspopup="menu"
+                    aria-expanded={customizeAnchor !== null}
+                    title="Customize sidebar"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      clearHoverCard();
+                      if (customizeAnchor !== null) {
+                        setCustomizeAnchor(null);
+                        return;
+                      }
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setCustomizeAnchor({
+                        top: rect.top,
+                        bottom: rect.bottom,
+                        left: rect.left,
+                        right: rect.right,
+                      });
+                    }}
+                    className={`ds-focus-ring relative inline-flex h-5 w-5 items-center justify-center rounded-[4px] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] ${
+                      customizeAnchor !== null || hasCustomIndicator
+                        ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-muted)]"
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3 w-3" strokeWidth={1.75} />
+                    {hasCustomIndicator && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--ds-accent)]"
+                      />
+                    )}
+                  </button>
+                </div>
               </div>
 
-              {projectsSectionOpen && (
+              {(prefs.archivedOnly || activeFilterCount > 0) && (
+                <div className="flex flex-wrap items-center gap-1 px-1.5">
+                  {prefs.archivedOnly && (
+                    <span
+                      data-testid="sidebar-archived-banner"
+                      className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)]"
+                    >
+                      <span>Archived only</span>
+                      <button
+                        type="button"
+                        data-testid="sidebar-exit-archived-btn"
+                        onClick={() => handleChangePrefs({ ...prefs, archivedOnly: false })}
+                        className="text-[var(--ds-accent)] hover:underline"
+                      >
+                        Exit
+                      </button>
+                    </span>
+                  )}
+                  {activeFilterCount > 0 && (
+                    <span
+                      data-testid="sidebar-filters-banner"
+                      className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ds-accent)]"
+                    >
+                      <span>
+                        {activeFilterCount} filter{activeFilterCount === 1 ? "" : "s"}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="sidebar-clear-filters-btn"
+                        onClick={() =>
+                          handleChangePrefs({
+                            ...prefs,
+                            filters: { ...DEFAULT_SIDEBAR_FILTERS },
+                          })
+                        }
+                        className="opacity-80 hover:opacity-100"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {prefs.groupBy === "project" && projectsSectionOpen && (
                 <div data-testid="sidebar-projects-list" className="flex flex-col gap-1">
                   {workspaceProjects.length === 0 ? (
                     <button
@@ -1589,6 +2126,7 @@ export const Sidebar = memo(function Sidebar() {
                       <SidebarProjectSection
                         key={project.id}
                         project={project}
+                        prefs={prefs}
                         isActiveProject={project.id === activeProjectId}
                         expanded={!collapsedProjects[project.id]}
                         renamingSessionId={renamingSessionId}
@@ -1607,6 +2145,7 @@ export const Sidebar = memo(function Sidebar() {
                         onCancelRename={handleCancelRename}
                         onHoverStart={scheduleHoverCard}
                         onHoverEnd={clearHoverCard}
+                        onReorderSessions={reorderSessions}
                       />
                     ))
                   )}
@@ -1614,69 +2153,85 @@ export const Sidebar = memo(function Sidebar() {
               )}
             </div>
 
-            {/* Conversations (General) section */}
-            <div className="flex flex-col gap-0.5">
-              <div className="flex items-center justify-between px-2 py-0.5">
-                <button
-                  type="button"
-                  data-testid="sidebar-conversations-toggle"
-                  aria-expanded={conversationsSectionOpen}
-                  onClick={() => {
-                    if (activeProjectId !== GENERAL_PROJECT_ID && conversationsSectionOpen) {
-                      void selectProject(GENERAL_PROJECT_ID);
-                      return;
-                    }
-                    setConversationsSectionOpen((prev) => !prev);
-                  }}
-                  className={`flex items-center gap-1 text-[11px] font-medium transition-colors ${
-                    activeProjectId === GENERAL_PROJECT_ID
-                      ? "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-                      : "text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
-                  }`}
-                >
-                  <span>Conversations</span>
-                  {conversationsSectionOpen ? (
-                    <ChevronDown className="h-3 w-3 opacity-60" strokeWidth={1.75} />
-                  ) : (
-                    <ChevronRight className="h-3 w-3 opacity-80" strokeWidth={1.75} />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  data-testid="new-general-session-btn"
-                  aria-label="New general conversation"
-                  title="New general conversation"
-                  onClick={() => {
-                    setConversationsSectionOpen(true);
-                    void startNewConversation(GENERAL_PROJECT_ID);
-                  }}
-                  className="ds-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-                >
-                  <Plus className="h-3 w-3" strokeWidth={1.75} />
-                </button>
-              </div>
-
-              {conversationsSectionOpen && (
-                <div data-testid="session-list">
-                  <SidebarSessionTree
-                    projectId={GENERAL_PROJECT_ID}
-                    project={generalProject}
-                    indented={false}
-                    emptyFallback
-                    renamingSessionId={renamingSessionId}
-                    openMenuSessionId={
-                      activeMenu?.kind === "session" ? activeMenu.session.id : null
-                    }
-                    onSelect={selectSession}
-                    onOpenSessionMenu={handleOpenSessionMenu}
-                    onCommitRename={handleCommitRename}
-                    onCancelRename={handleCancelRename}
-                    onHoverStart={scheduleHoverCard}
-                    onHoverEnd={clearHoverCard}
-                  />
+            {prefs.groupBy === "project" ? (
+              <div className="flex flex-col gap-0.5">
+                <div className="flex items-center justify-between px-2 py-0.5">
+                  <button
+                    type="button"
+                    data-testid="sidebar-conversations-toggle"
+                    aria-expanded={conversationsSectionOpen}
+                    onClick={() => {
+                      if (activeProjectId !== GENERAL_PROJECT_ID && conversationsSectionOpen) {
+                        void selectProject(GENERAL_PROJECT_ID);
+                        return;
+                      }
+                      setConversationsSectionOpen((prev) => !prev);
+                    }}
+                    className={`flex items-center gap-1 text-[11px] font-medium transition-colors ${
+                      activeProjectId === GENERAL_PROJECT_ID
+                        ? "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
+                    }`}
+                  >
+                    <span>Conversations</span>
+                    {conversationsSectionOpen ? (
+                      <ChevronDown className="h-3 w-3 opacity-60" strokeWidth={1.75} />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 opacity-80" strokeWidth={1.75} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="new-general-session-btn"
+                    aria-label="New general conversation"
+                    title="New general conversation"
+                    onClick={() => {
+                      setConversationsSectionOpen(true);
+                      void startNewConversation(GENERAL_PROJECT_ID);
+                    }}
+                    className="ds-focus-ring inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                  >
+                    <Plus className="h-3 w-3" strokeWidth={1.75} />
+                  </button>
                 </div>
-              )}
-            </div>
+
+                {conversationsSectionOpen && (
+                  <div data-testid="session-list">
+                    <SidebarSessionTree
+                      projectId={GENERAL_PROJECT_ID}
+                      project={generalProject}
+                      prefs={prefs}
+                      indented={false}
+                      emptyFallback
+                      renamingSessionId={renamingSessionId}
+                      openMenuSessionId={
+                        activeMenu?.kind === "session" ? activeMenu.session.id : null
+                      }
+                      onSelect={selectSession}
+                      onOpenSessionMenu={handleOpenSessionMenu}
+                      onCommitRename={handleCommitRename}
+                      onCancelRename={handleCancelRename}
+                      onHoverStart={scheduleHoverCard}
+                      onHoverEnd={clearHoverCard}
+                      onReorderSessions={reorderSessions}
+                    />
+                  </div>
+                )}
+              </div>
+            ) : (
+              <SidebarGroupedSessionList
+                projects={projects}
+                prefs={prefs}
+                renamingSessionId={renamingSessionId}
+                openMenuSessionId={activeMenu?.kind === "session" ? activeMenu.session.id : null}
+                onSelect={selectSession}
+                onOpenSessionMenu={handleOpenSessionMenu}
+                onCommitRename={handleCommitRename}
+                onCancelRename={handleCancelRename}
+                onHoverStart={scheduleHoverCard}
+                onHoverEnd={clearHoverCard}
+              />
+            )}
           </div>
 
           {copyToast && (
@@ -1744,6 +2299,18 @@ export const Sidebar = memo(function Sidebar() {
         </div>
       )}
 
+      <CustomizeSidebarMenu
+        open={customizeAnchor !== null}
+        anchorRect={customizeAnchor}
+        prefs={prefs}
+        onClose={() => setCustomizeAnchor(null)}
+        onChangePrefs={handleChangePrefs}
+        onMarkAllRead={handleMarkAllRead}
+        onExpandAllProjects={handleExpandAllProjects}
+        onCollapseAllProjects={handleCollapseAllProjects}
+        onResetView={handleResetSidebarView}
+      />
+
       <SidebarContextMenu
         menu={activeMenu}
         onClose={handleCloseMenu}
@@ -1761,7 +2328,7 @@ export const Sidebar = memo(function Sidebar() {
         onNewProjectChat={(project) => handleProjectNewChat(project.id)}
       />
 
-      <SidebarHoverCard target={activeMenu ? null : hoverTarget} />
+      <SidebarHoverCard target={activeMenu || customizeAnchor ? null : hoverTarget} />
 
       <ConfirmDialog
         open={pendingDelete !== null}
