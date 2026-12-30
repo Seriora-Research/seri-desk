@@ -123,6 +123,7 @@ export function AutomationCreateModal() {
   const [selectedDeliveryAccountIds, setSelectedDeliveryAccountIds] = useState<string[]>([]);
 
   const [integrationSearch, setIntegrationSearch] = useState("");
+  const [visibleUnconnectedLimit, setVisibleUnconnectedLimit] = useState(8);
   const [mcpSectionOpen, setMcpSectionOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -134,6 +135,7 @@ export function AutomationCreateModal() {
     setError(null);
     setDraft(null);
     setIntegrationSearch("");
+    setVisibleUnconnectedLimit(8);
 
     if (editingSchedule) {
       setTab("custom");
@@ -1091,65 +1093,97 @@ export function AutomationCreateModal() {
                         />
                       </div>
                     )}
-                    <div className="flex max-h-[140px] flex-wrap gap-1.5 overflow-y-auto">
-                      {filteredReadIntegrations.map((cap) => {
-                        const connectedAccounts = cap.accounts.filter((a) => a.enabled);
-                        if (connectedAccounts.length === 0) {
-                          return (
-                            <button
-                              key={cap.connectorId}
-                              type="button"
-                              onClick={() => {
-                                closeCreateAutomationModal();
-                                openIntegrations({ tab: "catalog", connectorId: cap.connectorId });
-                              }}
-                              title={`Connect ${cap.displayName} in Integrations`}
-                              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--ds-text-muted)] opacity-75 transition-opacity hover:opacity-100"
-                            >
-                              <ConnectorIcon
-                                iconKey={cap.connectorId}
-                                variant="brand"
-                                className="h-3 w-3 opacity-70"
-                              />
-                              <span>{cap.displayName}</span>
-                              <span className="text-[10px] text-[var(--ds-accent)]">Connect</span>
-                            </button>
-                          );
-                        }
-                        return connectedAccounts.map((acc) => {
-                          const selected = selectedConnectorAccountIds.includes(acc.accountId);
-                          return (
-                            <button
-                              key={acc.accountId}
-                              type="button"
-                              aria-pressed={selected}
-                              data-testid={`automation-grant-connector-${acc.accountId}`}
-                              onClick={() =>
-                                setSelectedConnectorAccountIds((prev) =>
-                                  toggleId(prev, acc.accountId),
-                                )
-                              }
-                              className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                                selected
-                                  ? "bg-[var(--ds-accent)] text-white"
-                                  : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
-                              }`}
-                            >
-                              <ConnectorIcon
-                                iconKey={cap.connectorId}
-                                variant="brand"
-                                className="h-3 w-3 shrink-0"
-                              />
-                              <span>
-                                {connectedAccounts.length > 1
-                                  ? `${cap.displayName} · ${acc.label}`
-                                  : cap.displayName}
-                              </span>
-                              {selected && <Check className="h-3 w-3" strokeWidth={2.2} />}
-                            </button>
-                          );
-                        });
-                      })}
+                    <div className="flex max-h-[160px] flex-wrap gap-1.5 overflow-y-auto">
+                      {(() => {
+                        const hasSearch = integrationSearch.trim().length > 0;
+                        const connectedCaps = filteredReadIntegrations.filter((cap) =>
+                          cap.accounts.some((a) => a.enabled),
+                        );
+                        const unconnectedCaps = filteredReadIntegrations.filter(
+                          (cap) => !cap.accounts.some((a) => a.enabled),
+                        );
+                        const visibleUnconnected = hasSearch
+                          ? unconnectedCaps
+                          : unconnectedCaps.slice(0, visibleUnconnectedLimit);
+                        const remainingUnconnected =
+                          unconnectedCaps.length - visibleUnconnected.length;
+
+                        return (
+                          <>
+                            {connectedCaps.flatMap((cap) => {
+                              const connectedAccounts = cap.accounts.filter((a) => a.enabled);
+                              return connectedAccounts.map((acc) => {
+                                const selected = selectedConnectorAccountIds.includes(
+                                  acc.accountId,
+                                );
+                                return (
+                                  <button
+                                    key={acc.accountId}
+                                    type="button"
+                                    aria-pressed={selected}
+                                    data-testid={`automation-grant-connector-${acc.accountId}`}
+                                    onClick={() =>
+                                      setSelectedConnectorAccountIds((prev) =>
+                                        toggleId(prev, acc.accountId),
+                                      )
+                                    }
+                                    className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                                      selected
+                                        ? "bg-[var(--ds-accent)] text-white"
+                                        : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
+                                    }`}
+                                  >
+                                    <ConnectorIcon
+                                      iconKey={cap.connectorId}
+                                      variant="brand"
+                                      className="h-3 w-3 shrink-0"
+                                    />
+                                    <span>
+                                      {connectedAccounts.length > 1
+                                        ? `${cap.displayName} · ${acc.label}`
+                                        : cap.displayName}
+                                    </span>
+                                    {selected && <Check className="h-3 w-3" strokeWidth={2.2} />}
+                                  </button>
+                                );
+                              });
+                            })}
+                            {visibleUnconnected.map((cap) => (
+                              <button
+                                key={cap.connectorId}
+                                type="button"
+                                onClick={() => {
+                                  closeCreateAutomationModal();
+                                  openIntegrations({
+                                    tab: "catalog",
+                                    connectorId: cap.connectorId,
+                                  });
+                                }}
+                                title={`Connect ${cap.displayName} in Integrations`}
+                                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--ds-text-muted)] opacity-75 transition-opacity hover:opacity-100"
+                              >
+                                <ConnectorIcon
+                                  iconKey={cap.connectorId}
+                                  variant="brand"
+                                  className="h-3 w-3 opacity-70"
+                                />
+                                <span>{cap.displayName}</span>
+                                <span className="text-[10px] text-[var(--ds-accent)]">Connect</span>
+                              </button>
+                            ))}
+                            {remainingUnconnected > 0 && (
+                              <button
+                                type="button"
+                                data-testid="automation-integrations-more-btn"
+                                onClick={() => setVisibleUnconnectedLimit((prev) => prev + 12)}
+                                className="ds-focus-ring inline-flex cursor-pointer items-center rounded-full bg-[var(--ds-bg-hover)] px-2.5 py-1 text-[11px] font-medium text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                              >
+                                +{remainingUnconnected} more
+                              </button>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
                 )}
