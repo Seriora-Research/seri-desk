@@ -81,6 +81,8 @@ tauri-build.workspace = true
 [dependencies]
 base64.workspace = true
 blake3.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 seri-core = { path = "crates/seri-core" }
@@ -109,7 +111,6 @@ uuid.workspace = true
 windows-sys = { version = "0.59", features = ["Win32_System_Power"] }
 
 [dev-dependencies]
-futures-util.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
 

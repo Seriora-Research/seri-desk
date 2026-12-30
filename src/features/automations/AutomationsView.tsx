@@ -204,8 +204,8 @@ export function AutomationsView() {
               What should Seri handle automatically?
             </h2>
             <p className="mt-1.5 max-w-[460px] text-[13px] leading-relaxed text-[var(--ds-text-secondary)]">
-              Describe a routine in plain English or Spanish — daily news briefs, issue checks, or
-              alerts sent straight to Telegram, Slack, or WhatsApp.
+              Describe a routine in plain language — daily news briefs, issue checks, or alerts sent
+              straight to Telegram, Slack, or WhatsApp.
             </p>
 
             <form

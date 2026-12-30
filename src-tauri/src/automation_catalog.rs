@@ -1,19 +1,32 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Duration;
 
+use chrono::{Local, Utc};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use seri_connectors::{
     deliver_proactive_message, BridgeRoutingPolicy, ConnectorCategory, OutboundTarget,
 };
+use seri_core::{ModelStreamer, ProviderModelStreamer};
 use seri_extensions::{is_server_approved, McpTransportConfig};
+use seri_providers::{
+    ChatMessage, ContentPart, MessageRole, StallConfig, StreamChunk, StreamRequest,
+    TurnExecutionOptions,
+};
 use seri_storage::models::{
     AutomationCapabilityGrant, AutomationDeliveryTarget, ConnectorBindingKind, ScheduleCadenceKind,
     ScheduleDeliveryReceipt, ScheduleRecord, GENERAL_PROJECT_ID,
 };
 use tokio_util::sync::CancellationToken;
 
+use crate::automation::resolve_scheduled_model_route;
+use crate::chat::routing::resolve_turn_target;
 use crate::connectors::build_connector_context;
+use crate::mode_runner::is_acp_provider_id;
 use crate::state::AppState;
+
+const LLM_DRAFT_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub const QUIET_ALERT_SENTINEL: &str = "[NO_ALERT]";
 pub const QUIET_ALERT_OVERLAY: &str = "\nQuiet mode is enabled: ONLY alert the user if something genuinely needs attention or changed. If there is nothing noteworthy to report, start your final reply with `[NO_ALERT]` followed by a brief 1-line summary.";
@@ -580,8 +593,9 @@ fn connector_aliases(connector_id: &str) -> &'static [&'static str] {
     }
 }
 
-/// Bilingual natural-language Automation drafter grounded in the live `AutomationCapabilitiesCatalog`.
-/// Automatically scales to all registered connectors + user/plugin Custom MCP servers.
+/// Deterministic offline fallback Automation drafter grounded in the live
+/// `AutomationCapabilitiesCatalog`. Automatically scales to all registered
+/// connectors + user/plugin Custom MCP servers when no LLM model is configured.
 pub fn draft_automation_from_prompt_impl(
     state: &AppState,
     natural_language: &str,
@@ -1202,6 +1216,396 @@ pub(crate) fn derive_concise_automation_title(prompt: &str) -> String {
     title
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LlmAutomationDraftPayload {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    cadence_kind: Option<String>,
+    #[serde(default)]
+    cadence_value: Option<String>,
+    #[serde(default)]
+    human_schedule: Option<String>,
+    #[serde(default)]
+    wants_workspace_project: Option<bool>,
+    #[serde(default)]
+    allow_web_tools: Option<bool>,
+    #[serde(default)]
+    notify_only_on_actionable: Option<bool>,
+    #[serde(default)]
+    read_connector_ids: Vec<String>,
+    #[serde(default)]
+    delivery_connector_ids: Vec<String>,
+    #[serde(default)]
+    mcp_server_names: Vec<String>,
+}
+
+fn build_llm_drafter_system_prompt(catalog: &AutomationCapabilitiesCatalog) -> String {
+    let mut integration_lines = String::new();
+    for item in &catalog.integrations {
+        let connected = item.accounts.iter().any(|a| a.enabled);
+        integration_lines.push_str(&format!(
+            "- id=\"{}\" name=\"{}\" read={} delivery={} connected={}\n",
+            item.connector_id,
+            item.display_name,
+            item.supports_read_tools,
+            item.supports_delivery,
+            connected
+        ));
+    }
+
+    let mut mcp_lines = String::new();
+    for mcp in &catalog.mcp_servers {
+        if mcp.approved && mcp.enabled {
+            mcp_lines.push_str(&format!("- server_name=\"{}\"\n", mcp.server_name));
+        }
+    }
+    if mcp_lines.is_empty() {
+        mcp_lines.push_str("- (none)\n");
+    }
+
+    let now_local = Local::now().format("%Y-%m-%d %H:%M %Z").to_string();
+    let now_utc = Utc::now().to_rfc3339();
+
+    format!(
+        "You are Seri Desktop's Automation Drafter. Users may write in ANY language (English, Spanish, Chinese, Japanese, Portuguese, French, German, Korean, Arabic, etc.).\n\
+Return ONLY a single raw JSON object (no markdown fences, no explanation) with this exact schema:\n\
+{{\n\
+  \"name\": \"concise 2-6 word title in the SAME language as the user's prompt describing the core task without schedule words\",\n\
+  \"cadenceKind\": \"cron\" | \"interval\" | \"once\",\n\
+  \"cadenceValue\": \"5-field POSIX cron 'MIN HOUR DOM MON DOW' (DOW: 0=Sun..6=Sat, 1-5=weekdays), positive integer seconds string >= 60 for interval, or RFC3339 UTC timestamp for once\",\n\
+  \"humanSchedule\": \"short human-readable schedule summary in the SAME language as the user's prompt\",\n\
+  \"wantsWorkspaceProject\": false,\n\
+  \"allowWebTools\": false,\n\
+  \"notifyOnlyOnActionable\": false,\n\
+  \"readConnectorIds\": [],\n\
+  \"deliveryConnectorIds\": [],\n\
+  \"mcpServerNames\": []\n\
+}}\n\
+Rules:\n\
+- Current local time: {now_local} (UTC: {now_utc}).\n\
+- Default to daily 9:00 AM ('0 9 * * *') if no schedule is specified.\n\
+- Set wantsWorkspaceProject=true ONLY if the user refers to a local codebase, repository, git, project files, or TODOs.\n\
+- Set allowWebTools=true if the task searches or reads the internet/web/news.\n\
+- Set notifyOnlyOnActionable=true if the user asks to alert/notify only on errors, failures, changes, or issues.\n\
+- Only use exact IDs from the catalogs below. Never invent connector IDs or MCP server names.\n\
+- Include a connector in deliveryConnectorIds ONLY if delivery=true and the user asks to send/deliver/notify there.\n\
+- Include a connector in readConnectorIds if read=true and the task reads/checks data from that app (even if connected=false).\n\
+Available integrations:\n\
+{integration_lines}\
+Approved custom MCP servers:\n\
+{mcp_lines}"
+    )
+}
+
+fn extract_json_object(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    let unfenced = if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest.find('\n').map(|idx| &rest[idx + 1..]).unwrap_or(rest);
+        after_lang
+            .trim()
+            .strip_suffix("```")
+            .unwrap_or(after_lang)
+            .trim()
+    } else {
+        trimmed
+    };
+    let start = unfenced.find('{')?;
+    let end = unfenced.rfind('}')?;
+    (end >= start).then_some(&unfenced[start..=end])
+}
+
+fn parse_llm_cadence_kind(raw: &str) -> Option<ScheduleCadenceKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cron" => Some(ScheduleCadenceKind::Cron),
+        "interval" => Some(ScheduleCadenceKind::Interval),
+        "once" => Some(ScheduleCadenceKind::Once),
+        _ => None,
+    }
+}
+
+fn sanitize_llm_title(raw: Option<&str>, fallback: &str) -> String {
+    let Some(candidate) = raw
+        .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\''))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return fallback.to_string();
+    };
+    let single_line: String = candidate.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.chars().count() > 64 {
+        format!(
+            "{}…",
+            single_line.chars().take(63).collect::<String>().trim_end()
+        )
+    } else {
+        single_line
+    }
+}
+
+pub(crate) fn validate_and_materialize_llm_draft(
+    raw_llm_output: &str,
+    natural_language: &str,
+    active_project_id: Option<&str>,
+    catalog: &AutomationCapabilitiesCatalog,
+    fallback: &AutomationDraft,
+) -> Result<AutomationDraft, String> {
+    let json_slice = extract_json_object(raw_llm_output)
+        .ok_or_else(|| "LLM drafter output did not contain a JSON object.".to_string())?;
+    let parsed: LlmAutomationDraftPayload = serde_json::from_str(json_slice)
+        .map_err(|err| format!("Failed to parse LLM automation draft JSON: {err}"))?;
+
+    let (cadence_kind, cadence_value, human_schedule) = match (
+        parsed
+            .cadence_kind
+            .as_deref()
+            .and_then(parse_llm_cadence_kind),
+        parsed
+            .cadence_value
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(kind), Some(value)) if seri_core::parse_cadence(kind, value).is_ok() => {
+            let human = parsed
+                .human_schedule
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| fallback.human_schedule.clone());
+            (kind, value.to_string(), human)
+        }
+        _ => (
+            fallback.cadence_kind,
+            fallback.cadence_value.clone(),
+            fallback.human_schedule.clone(),
+        ),
+    };
+
+    let project_id = if parsed.wants_workspace_project.unwrap_or(false) {
+        active_project_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(GENERAL_PROJECT_ID)
+            .to_string()
+    } else {
+        GENERAL_PROJECT_ID.to_string()
+    };
+
+    let by_connector_id: HashMap<String, &AutomationIntegrationCapability> = catalog
+        .integrations
+        .iter()
+        .map(|cap| (cap.connector_id.to_ascii_lowercase(), cap))
+        .collect();
+    let approved_mcps: HashMap<String, &AutomationMcpServerCapability> = catalog
+        .mcp_servers
+        .iter()
+        .filter(|m| m.approved && m.enabled)
+        .map(|m| (m.server_name.to_ascii_lowercase(), m))
+        .collect();
+
+    let mut capability_grants = Vec::new();
+    let mut delivery_targets = vec![AutomationDeliveryTarget::SeriInbox {
+        desktop_notification: true,
+    }];
+    let mut missing_connections = Vec::new();
+    let mut seen_read_accounts = HashSet::new();
+    let mut seen_delivery_accounts = HashSet::new();
+    let mut seen_missing: HashSet<(String, String)> = HashSet::new();
+    let mut seen_mcps = HashSet::new();
+
+    for raw_id in &parsed.delivery_connector_ids {
+        let key = raw_id.trim().to_ascii_lowercase();
+        let Some(cap) = by_connector_id.get(&key) else {
+            continue;
+        };
+        if !cap.supports_delivery {
+            continue;
+        }
+        if let Some(acc) = cap.accounts.iter().find(|a| a.enabled) {
+            if seen_delivery_accounts.insert(acc.account_id.clone()) {
+                delivery_targets.push(AutomationDeliveryTarget::ConnectorChannel {
+                    account_id: acc.account_id.clone(),
+                    connector_id: cap.connector_id.clone(),
+                    target_chat_id: acc.paired_owner_chat_id.clone(),
+                    target_label: Some(acc.label.clone()),
+                });
+            }
+        } else if seen_missing.insert((cap.connector_id.clone(), "delivery".to_string())) {
+            missing_connections.push(AutomationDraftMissingConnection {
+                connector_id: cap.connector_id.clone(),
+                display_name: cap.display_name.clone(),
+                role: "delivery".to_string(),
+            });
+        }
+    }
+
+    for raw_id in &parsed.read_connector_ids {
+        let key = raw_id.trim().to_ascii_lowercase();
+        let Some(cap) = by_connector_id.get(&key) else {
+            continue;
+        };
+        if !cap.supports_read_tools {
+            continue;
+        }
+        if let Some(acc) = cap.accounts.iter().find(|a| a.enabled) {
+            if seen_read_accounts.insert(acc.account_id.clone()) {
+                capability_grants.push(AutomationCapabilityGrant::ConnectorAccount {
+                    account_id: acc.account_id.clone(),
+                    connector_id: cap.connector_id.clone(),
+                    read_only: true,
+                });
+            }
+        } else if seen_missing.insert((cap.connector_id.clone(), "read".to_string())) {
+            missing_connections.push(AutomationDraftMissingConnection {
+                connector_id: cap.connector_id.clone(),
+                display_name: cap.display_name.clone(),
+                role: "read".to_string(),
+            });
+        }
+    }
+
+    for raw_mcp in &parsed.mcp_server_names {
+        let key = raw_mcp.trim().to_ascii_lowercase();
+        let Some(mcp) = approved_mcps.get(&key) else {
+            continue;
+        };
+        if seen_mcps.insert(mcp.server_name.clone()) {
+            capability_grants.push(AutomationCapabilityGrant::McpServer {
+                server_name: mcp.server_name.clone(),
+                read_only: true,
+            });
+        }
+    }
+
+    Ok(AutomationDraft {
+        project_id,
+        name: sanitize_llm_title(parsed.name.as_deref(), &fallback.name),
+        prompt: natural_language.trim().to_string(),
+        cadence_kind,
+        cadence_value,
+        timezone: "local".to_string(),
+        human_schedule,
+        allow_web_tools: parsed.allow_web_tools.unwrap_or(fallback.allow_web_tools),
+        capability_grants,
+        delivery_targets,
+        notify_only_on_actionable: parsed
+            .notify_only_on_actionable
+            .unwrap_or(fallback.notify_only_on_actionable),
+        missing_connections,
+    })
+}
+
+/// Multilingual LLM-first Automation Drafter with strict catalog validation and instant
+/// deterministic offline fallback when no model is configured or the provider is unavailable.
+pub async fn draft_automation_from_prompt_async(
+    state: &AppState,
+    natural_language: &str,
+    active_project_id: Option<&str>,
+) -> Result<AutomationDraft, String> {
+    let trimmed = natural_language.trim();
+    if trimmed.is_empty() {
+        return Err("Describe what you want to automate.".to_string());
+    }
+
+    let fallback = draft_automation_from_prompt_impl(state, trimmed, active_project_id)?;
+    let route_project = active_project_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(GENERAL_PROJECT_ID);
+
+    // Reuse Seri's fail-closed route resolver (never falls back from expired subscription to API key).
+    let Ok(route) = resolve_scheduled_model_route(state, route_project) else {
+        return Ok(fallback);
+    };
+    if is_acp_provider_id(&route.provider_id) {
+        return Ok(fallback);
+    }
+
+    let catalog = match list_automation_capabilities_impl(state, Some(route_project)) {
+        Ok(cat) => cat,
+        Err(_) => return Ok(fallback),
+    };
+
+    let cancel = CancellationToken::new();
+    let target = match tokio::time::timeout(
+        LLM_DRAFT_TIMEOUT,
+        resolve_turn_target(
+            state,
+            "automation-drafter",
+            &route.provider_id,
+            &route.model_id,
+            route.credential_kind,
+            route.credential_id.as_deref(),
+            &TurnExecutionOptions::default(),
+            &cancel,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(target)) => target,
+        _ => return Ok(fallback),
+    };
+
+    let system_prompt = build_llm_drafter_system_prompt(&catalog);
+    let request = StreamRequest {
+        provider_id: target.provider_id,
+        model_id: target.model_id,
+        credential_kind: target.credential_kind,
+        base_url: target.base_url,
+        api_key: target.api_key,
+        extra_headers: target.extra_headers,
+        system_prompt: Some(system_prompt),
+        messages: vec![ChatMessage {
+            role: MessageRole::User,
+            parts: vec![ContentPart::Text {
+                text: trimmed.to_string(),
+            }],
+        }],
+        tools: Vec::new(),
+        max_output_tokens: Some(target.max_output_tokens.map_or(512, |n| n.min(768))),
+        temperature: Some(0.0),
+        seed: None,
+        reasoning_effort: None,
+        capabilities: target.capabilities,
+        reasoning_support: target.reasoning_support,
+        openrouter: target.openrouter,
+        service_tier: target.service_tier,
+        ollama_num_ctx: target.ollama_num_ctx,
+        openrouter_sort: target.openrouter_sort,
+        stall: StallConfig::default(),
+    };
+
+    let streamer = ProviderModelStreamer::new(state.provider_client.clone(), target.adapter);
+    let raw_reply = tokio::time::timeout(LLM_DRAFT_TIMEOUT, async {
+        let mut stream = streamer.stream(request, cancel.clone()).await?;
+        let mut collected = String::new();
+        while let Some(chunk) = stream.next().await {
+            match chunk? {
+                StreamChunk::TextDelta(delta) => collected.push_str(&delta),
+                StreamChunk::Hold | StreamChunk::ReasoningDelta(_) => {}
+                _ => {}
+            }
+        }
+        Ok::<String, seri_providers::ProviderError>(collected)
+    })
+    .await;
+
+    match raw_reply {
+        Ok(Ok(text)) if !text.trim().is_empty() => Ok(validate_and_materialize_llm_draft(
+            &text,
+            trimmed,
+            active_project_id,
+            &catalog,
+            &fallback,
+        )
+        .unwrap_or(fallback)),
+        _ => Ok(fallback),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1365,6 +1769,90 @@ mod tests {
             derive_concise_automation_title("Daily digest"),
             "Daily digest"
         );
+    }
+
+    #[test]
+    fn llm_draft_validator_supports_multilingual_cjk_and_clamps_to_live_catalog() {
+        let (_dir, state) = test_state();
+
+        let stripe = state
+            .db
+            .create_connector_account(CreateConnectorAccountInput {
+                id: None,
+                connector_id: "stripe".to_string(),
+                label: "Main Stripe".to_string(),
+                auth_kind: "oauth".to_string(),
+                secret_id: "stripe-tok".to_string(),
+                masked_hint: None,
+                external_identity_json: "{}".to_string(),
+                config_json: "{}".to_string(),
+                enabled: true,
+                status: "connected".to_string(),
+            })
+            .unwrap();
+
+        let catalog = list_automation_capabilities_impl(&state, Some(GENERAL_PROJECT_ID)).unwrap();
+        let prompt = "每周一早上9点检查Stripe失败付款并发送到Telegram";
+        let fallback = draft_automation_from_prompt_impl(&state, prompt, None).unwrap();
+
+        let llm_json = r#"```json
+{
+  "name": "检查 Stripe 失败付款",
+  "cadenceKind": "cron",
+  "cadenceValue": "0 9 * * 1",
+  "humanSchedule": "每周一上午 9:00",
+  "wantsWorkspaceProject": false,
+  "allowWebTools": false,
+  "notifyOnlyOnActionable": true,
+  "readConnectorIds": ["stripe", "hallucinated-app"],
+  "deliveryConnectorIds": ["telegram", "stripe"],
+  "mcpServerNames": ["unknown-mcp"]
+}
+```"#;
+
+        let materialized =
+            validate_and_materialize_llm_draft(llm_json, prompt, None, &catalog, &fallback)
+                .unwrap();
+
+        assert_eq!(materialized.name, "检查 Stripe 失败付款");
+        assert_eq!(materialized.cadence_kind, ScheduleCadenceKind::Cron);
+        assert_eq!(materialized.cadence_value, "0 9 * * 1");
+        assert_eq!(materialized.human_schedule, "每周一上午 9:00");
+        assert!(materialized.notify_only_on_actionable);
+        // Connected Stripe -> read_only grant; hallucinated-app dropped; unknown-mcp dropped.
+        assert_eq!(materialized.capability_grants.len(), 1);
+        assert!(matches!(
+            &materialized.capability_grants[0],
+            AutomationCapabilityGrant::ConnectorAccount { account_id, connector_id, read_only: true }
+            if account_id == &stripe.id && connector_id == "stripe"
+        ));
+        // Disconnected Telegram -> missing delivery connection; non-delivery Stripe dropped from delivery.
+        assert_eq!(materialized.missing_connections.len(), 1);
+        assert_eq!(materialized.missing_connections[0].connector_id, "telegram");
+        assert_eq!(materialized.missing_connections[0].role, "delivery");
+
+        // Invalid cron from LLM falls back cleanly to deterministic cadence without failing.
+        let bad_cron_json = r#"{"name":"毎週火曜のレビュー","cadenceKind":"cron","cadenceValue":"not a cron","humanSchedule":"broken"}"#;
+        let recovered =
+            validate_and_materialize_llm_draft(bad_cron_json, prompt, None, &catalog, &fallback)
+                .unwrap();
+        assert_eq!(recovered.name, "毎週火曜のレビュー");
+        assert_eq!(recovered.cadence_kind, fallback.cadence_kind);
+        assert_eq!(recovered.cadence_value, fallback.cadence_value);
+    }
+
+    #[tokio::test]
+    async fn async_drafter_falls_back_cleanly_when_no_model_is_configured() {
+        let (_dir, state) = test_state();
+        let draft = draft_automation_from_prompt_async(
+            &state,
+            "Every weekday at 9am check open GitHub PRs",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(draft.name, "Check open GitHub PRs");
+        assert_eq!(draft.cadence_value, "0 9 * * 1-5");
     }
 
     #[tokio::test]
