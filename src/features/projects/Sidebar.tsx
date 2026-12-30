@@ -1,7 +1,6 @@
 import {
   ChevronDown,
   ChevronRight,
-  Columns2,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -10,17 +9,27 @@ import {
   Globe,
   Infinity as InfinityIcon,
   Moon,
+  MoreVertical,
   Network,
+  Pin,
   Plus,
   Settings,
   Sun,
   Swords,
   Terminal,
-  Trash2,
   X,
   Zap,
 } from "lucide-react";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { Project, SessionSummary } from "../../bindings/tauri";
 import { ConfirmDialog } from "../../components/ui";
 import { GENERAL_PROJECT_ID } from "../../lib/ipc";
@@ -32,6 +41,8 @@ import {
   getConnectorBrandTheme,
   SeriThreadGlyph,
 } from "../connectors/ConnectorIcon";
+import { SidebarContextMenu, type SidebarMenuState } from "./SidebarContextMenu";
+import { HOVER_CARD_DELAY_MS, type HoverCardTarget, SidebarHoverCard } from "./SidebarHoverCard";
 
 const EMPTY_SESSIONS: readonly SessionSummary[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -85,6 +96,7 @@ function buildDeleteSessionWarning(target: PendingSessionDelete): string {
 
 interface SidebarSessionRowProps {
   session: SessionSummary;
+  project: Project | null;
   indented: boolean;
   selected: boolean;
   isBranchActive?: boolean;
@@ -93,17 +105,28 @@ interface SidebarSessionRowProps {
   isWaitingApproval: boolean;
   isError: boolean;
   unreadMail: number;
+  isRenaming: boolean;
+  isMenuOpen: boolean;
   integrationChildren?: readonly SessionSummary[];
   integrationExpanded?: boolean;
   onToggleIntegrationExpand?: (sessionId: string) => void;
   onAttachIntegration?: (sessionId: string) => void;
   onSelect: (sessionId: string, projectId: string) => Promise<void>;
-  onSetSplit: (sessionId: string | null) => Promise<void>;
-  onRequestDelete: (target: PendingSessionDelete) => void;
+  onOpenSessionMenu: (
+    session: SessionSummary,
+    project: Project | null,
+    meta: { isPinnedSplit: boolean; isWorking: boolean; hasUnread: boolean },
+    anchor: { x: number; y: number },
+  ) => void;
+  onCommitRename: (sessionId: string, title: string) => Promise<void>;
+  onCancelRename: () => void;
+  onHoverStart: (target: HoverCardTarget) => void;
+  onHoverEnd: () => void;
 }
 
 const SidebarSessionRow = memo(function SidebarSessionRow({
   session,
+  project,
   indented,
   selected,
   isBranchActive = false,
@@ -112,14 +135,33 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
   isWaitingApproval,
   isError,
   unreadMail,
+  isRenaming,
+  isMenuOpen,
   integrationChildren,
   integrationExpanded = false,
   onToggleIntegrationExpand,
   onAttachIntegration,
   onSelect,
-  onSetSplit,
-  onRequestDelete,
+  onOpenSessionMenu,
+  onCommitRename,
+  onCancelRename,
+  onHoverStart,
+  onHoverEnd,
 }: SidebarSessionRowProps) {
+  const rowRef = useRef<HTMLLIElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const [renameDraft, setRenameDraft] = useState(session.title);
+
+  useEffect(() => {
+    if (isRenaming) {
+      setRenameDraft(session.title);
+      window.requestAnimationFrame(() => {
+        renameInputRef.current?.focus();
+        renameInputRef.current?.select();
+      });
+    }
+  }, [isRenaming, session.title]);
+
   const isArenaSession = session.title.startsWith("Arena · ");
   const isPersistentSession = session.title.startsWith("Persistent · ");
   const isSwarmSession = session.title.startsWith("Swarm · ");
@@ -130,9 +172,60 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
     : 0;
   const isRegularParent =
     !integrationMeta && !isArenaSession && !isPersistentSession && !isSwarmSession;
+  const hasUnread =
+    Boolean(session.markedUnread) ||
+    unreadMail > 0 ||
+    (integrationMeta?.unreadCount ?? 0) > 0 ||
+    childUnreadTotal > 0;
+
+  const openMenuAt = (x: number, y: number) => {
+    onHoverEnd();
+    onOpenSessionMenu(session, project, { isPinnedSplit, isWorking, hasUnread }, { x, y });
+  };
+
+  const handleContextMenu = (event: ReactMouseEvent<HTMLLIElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openMenuAt(event.clientX, event.clientY);
+  };
+
+  const handleMouseEnter = () => {
+    if (isRenaming || isMenuOpen) return;
+    const rect = rowRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    onHoverStart({
+      session,
+      project,
+      anchorRect: {
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+      },
+      integrationChildrenCount: integrationChildren?.length ?? 0,
+      childUnreadTotal,
+    });
+  };
+
+  const handleRenameKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onCancelRename();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      void onCommitRename(session.id, renameDraft);
+    }
+  };
 
   return (
-    <li className="group relative flex items-center">
+    <li
+      ref={rowRef}
+      onContextMenu={handleContextMenu}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={onHoverEnd}
+      onMouseDown={onHoverEnd}
+      className="group relative flex items-center"
+    >
       {integrationMeta && selected && (
         <span
           aria-hidden="true"
@@ -140,294 +233,345 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
           className="pointer-events-none absolute top-1 bottom-1 -left-[11.5px] w-[2px] rounded-full bg-[var(--ds-accent)]"
         />
       )}
-      <button
-        type="button"
-        aria-label={session.title}
-        data-testid={`session-item-${session.id}`}
-        onClick={() => void onSelect(session.id, session.projectId)}
-        className={`ds-focus-ring flex w-full min-w-0 items-center justify-between gap-2 rounded-[6px] pr-2 text-left transition-colors duration-150 ${
-          integrationMeta
-            ? "h-[26px] pl-1.5 text-[12px]"
-            : indented
-              ? "py-1.5 pl-4 text-[12.5px]"
-              : "py-1.5 pl-2 text-[12.5px]"
-        } ${
-          selected
-            ? integrationMeta
-              ? "bg-[var(--ds-bg-hover)] font-semibold text-[var(--ds-text-primary)]"
-              : "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
-            : isBranchActive
-              ? "font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
-              : isPinnedSplit
-                ? "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]"
-                : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-        }`}
-      >
-        <span className="flex min-w-0 items-center gap-1.5 truncate">
-          {integrationMeta ? (
-            <ConnectorIcon
-              iconKey={integrationMeta.connectorId}
-              variant="brand"
-              className="h-3.5 w-3.5 shrink-0"
-            />
-          ) : isArenaSession ? (
-            <Swords
-              aria-label="Arena session"
-              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-              strokeWidth={1.65}
-            />
-          ) : isPersistentSession ? (
-            <InfinityIcon
-              aria-label="Persistent session"
-              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-              strokeWidth={1.65}
-            />
-          ) : isSwarmSession ? (
-            <Network
-              aria-label="Swarm session"
-              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-              strokeWidth={1.65}
-            />
-          ) : (
-            isRegularParent && (
-              <SeriThreadGlyph
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  selected || isBranchActive
-                    ? "text-[var(--ds-text-primary)]"
-                    : "text-[var(--ds-text-muted)]"
-                }`}
-              />
-            )
-          )}
-          {session.agentName && (
-            <span
-              data-testid={`session-handle-${session.id}`}
-              className="shrink-0 font-mono text-[10.5px] text-[var(--ds-accent)]"
-            >
-              @{session.agentName}
-            </span>
-          )}
-          <span className="truncate">
-            {session.agentName && session.title === `@${session.agentName}` ? "" : session.title}
-          </span>
-        </span>
-        <span className="flex shrink-0 items-center gap-1.5 transition-opacity duration-150 group-focus-within:opacity-0 group-hover:opacity-0">
-          {hasIntegrationChildren && !integrationExpanded && (
-            <span
-              data-testid={`integration-collapsed-dots-${session.id}`}
-              className="inline-flex items-center gap-0.5"
-            >
-              {integrationChildren?.slice(0, 4).map((ch) => (
-                <span
-                  key={ch.id}
-                  className="h-[4.5px] w-[4.5px] rounded-full opacity-80"
-                  style={{
-                    backgroundColor: getConnectorBrandTheme(ch.integrationThread?.connectorId ?? "")
-                      .fg,
-                  }}
+      {isRenaming ? (
+        <div
+          className={`flex w-full min-w-0 items-center pr-1 ${
+            integrationMeta ? "pl-1.5" : indented ? "pl-4" : "pl-2"
+          }`}
+        >
+          <input
+            ref={renameInputRef}
+            type="text"
+            data-testid={`session-rename-input-${session.id}`}
+            aria-label={`Rename ${session.title}`}
+            value={renameDraft}
+            onChange={(event) => setRenameDraft(event.target.value)}
+            onKeyDown={handleRenameKeyDown}
+            onBlur={() => void onCommitRename(session.id, renameDraft)}
+            className="ds-input h-7 w-full px-2 text-[12.5px]"
+          />
+        </div>
+      ) : (
+        <>
+          <button
+            type="button"
+            aria-label={session.title}
+            data-testid={`session-item-${session.id}`}
+            onClick={() => void onSelect(session.id, session.projectId)}
+            className={`ds-focus-ring flex w-full min-w-0 items-center justify-between gap-2 rounded-[6px] pr-2 text-left transition-colors duration-150 ${
+              integrationMeta
+                ? "h-[26px] pl-1.5 text-[12px]"
+                : indented
+                  ? "py-1.5 pl-4 text-[12.5px]"
+                  : "py-1.5 pl-2 text-[12.5px]"
+            } ${
+              selected || isMenuOpen
+                ? integrationMeta
+                  ? "bg-[var(--ds-bg-hover)] font-semibold text-[var(--ds-text-primary)]"
+                  : "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
+                : session.markedUnread
+                  ? "font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
+                  : isBranchActive
+                    ? "font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
+                    : isPinnedSplit
+                      ? "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]"
+                      : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-1.5 truncate">
+              {integrationMeta ? (
+                <ConnectorIcon
+                  iconKey={integrationMeta.connectorId}
+                  variant="brand"
+                  className="h-3.5 w-3.5 shrink-0"
                 />
-              ))}
-            </span>
-          )}
-          {hasIntegrationChildren && !integrationExpanded && childUnreadTotal > 0 && (
-            <span
-              data-testid={`integration-parent-unread-${session.id}`}
-              className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1 font-mono text-[9.5px] leading-4 font-semibold text-[var(--ds-accent)]"
-            >
-              {childUnreadTotal}
-            </span>
-          )}
-          {session.runtimeKind === "acp" && (
-            <span
-              data-testid={`session-acp-${session.id}`}
-              title="Google Antigravity (ACP) session"
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--ds-text-secondary)]"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
-              ACP
-            </span>
-          )}
-          {session.workspaceMode === "worktree" && (
-            <GitBranch
-              aria-label="Isolated worktree"
-              className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
-              strokeWidth={1.6}
-            />
-          )}
-          {unreadMail > 0 && (
-            <span
-              data-testid={`session-unread-mail-${session.id}`}
-              title={`${unreadMail} unread mailbox message(s)`}
-              className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 font-mono text-[10px] leading-4 font-medium text-[var(--ds-accent)]"
-            >
-              {unreadMail}
-            </span>
-          )}
-          {integrationMeta && integrationMeta.unreadCount > 0 ? (
-            <span
-              data-testid={`integration-unread-${session.id}`}
-              title={`${integrationMeta.unreadCount} unread integration update(s)`}
-              className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1 font-mono text-[9.5px] leading-4 font-semibold text-[var(--ds-accent)]"
-            >
-              {integrationMeta.unreadCount}
-            </span>
-          ) : isWaitingApproval ? (
-            <span
-              data-testid={`session-waiting-${session.id}`}
-              title="Waiting for human approval"
-              className="inline-flex items-center text-[var(--ds-status-orange)]"
-            >
-              <Terminal className="h-3 w-3 animate-pulse" strokeWidth={1.75} />
-            </span>
-          ) : isWorking ? (
-            <span
-              data-testid={`session-working-${session.id}`}
-              title="Working..."
-              className="inline-flex items-center"
-            >
-              <WorkingDotsIcon />
-            </span>
-          ) : isError ? (
-            <span
-              data-testid={`session-error-${session.id}`}
-              title="Last background run failed"
-              className="h-2 w-2 rounded-full bg-[var(--ds-status-red)]"
-            />
-          ) : integrationMeta ? (
-            <span className="inline-flex items-center gap-1.5">
-              {integrationMeta.watchIntervalMins ? (
-                <span className="rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9.5px] leading-none text-[var(--ds-status-purple)]">
-                  {integrationMeta.watchIntervalMins}m
+              ) : isArenaSession ? (
+                <Swords
+                  aria-label="Arena session"
+                  className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+                  strokeWidth={1.65}
+                />
+              ) : isPersistentSession ? (
+                <InfinityIcon
+                  aria-label="Persistent session"
+                  className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+                  strokeWidth={1.65}
+                />
+              ) : isSwarmSession ? (
+                <Network
+                  aria-label="Swarm session"
+                  className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+                  strokeWidth={1.65}
+                />
+              ) : (
+                isRegularParent && (
+                  <SeriThreadGlyph
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      selected || isBranchActive || session.markedUnread
+                        ? "text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-muted)]"
+                    }`}
+                  />
+                )
+              )}
+              {session.agentName && (
+                <span
+                  data-testid={`session-handle-${session.id}`}
+                  className="shrink-0 font-mono text-[10.5px] text-[var(--ds-accent)]"
+                >
+                  @{session.agentName}
                 </span>
-              ) : integrationMeta.readOnly ? (
-                <span className="rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9.5px] leading-none text-[var(--ds-text-muted)]">
-                  RO
+              )}
+              <span className="truncate">
+                {session.agentName && session.title === `@${session.agentName}`
+                  ? ""
+                  : session.title}
+              </span>
+            </span>
+            <span
+              className={`flex shrink-0 items-center gap-1.5 transition-opacity duration-150 ${
+                isMenuOpen ? "opacity-0" : "group-focus-within:opacity-0 group-hover:opacity-0"
+              }`}
+            >
+              {session.pinned && !integrationMeta && (
+                <Pin
+                  aria-hidden="true"
+                  data-testid={`session-pinned-icon-${session.id}`}
+                  className="h-2.5 w-2.5 shrink-0 text-[var(--ds-text-muted)]"
+                  strokeWidth={1.8}
+                />
+              )}
+              {hasIntegrationChildren && !integrationExpanded && (
+                <span
+                  data-testid={`integration-collapsed-dots-${session.id}`}
+                  className="inline-flex items-center gap-0.5"
+                >
+                  {integrationChildren?.slice(0, 4).map((ch) => (
+                    <span
+                      key={ch.id}
+                      className="h-[4.5px] w-[4.5px] rounded-full opacity-80"
+                      style={{
+                        backgroundColor: getConnectorBrandTheme(
+                          ch.integrationThread?.connectorId ?? "",
+                        ).fg,
+                      }}
+                    />
+                  ))}
+                </span>
+              )}
+              {hasIntegrationChildren && !integrationExpanded && childUnreadTotal > 0 && (
+                <span
+                  data-testid={`integration-parent-unread-${session.id}`}
+                  className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1 font-mono text-[9.5px] leading-4 font-semibold text-[var(--ds-accent)]"
+                >
+                  {childUnreadTotal}
+                </span>
+              )}
+              {session.runtimeKind === "acp" && (
+                <span
+                  data-testid={`session-acp-${session.id}`}
+                  title="Google Antigravity (ACP) session"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--ds-text-secondary)]"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
+                  ACP
+                </span>
+              )}
+              {session.workspaceMode === "worktree" && (
+                <GitBranch
+                  aria-label="Isolated worktree"
+                  className="h-3 w-3 shrink-0 text-[var(--ds-text-muted)]"
+                  strokeWidth={1.6}
+                />
+              )}
+              {unreadMail > 0 && (
+                <span
+                  data-testid={`session-unread-mail-${session.id}`}
+                  title={`${unreadMail} unread mailbox message(s)`}
+                  className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 font-mono text-[10px] leading-4 font-medium text-[var(--ds-accent)]"
+                >
+                  {unreadMail}
+                </span>
+              )}
+              {session.markedUnread && (
+                <span
+                  data-testid={`session-unread-dot-${session.id}`}
+                  aria-hidden="true"
+                  title="Unread"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-accent)]"
+                />
+              )}
+              {integrationMeta && integrationMeta.unreadCount > 0 ? (
+                <span
+                  data-testid={`integration-unread-${session.id}`}
+                  title={`${integrationMeta.unreadCount} unread integration update(s)`}
+                  className="inline-flex min-w-[15px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1 font-mono text-[9.5px] leading-4 font-semibold text-[var(--ds-accent)]"
+                >
+                  {integrationMeta.unreadCount}
+                </span>
+              ) : isWaitingApproval ? (
+                <span
+                  data-testid={`session-waiting-${session.id}`}
+                  title="Waiting for human approval"
+                  className="inline-flex items-center text-[var(--ds-status-orange)]"
+                >
+                  <Terminal className="h-3 w-3 animate-pulse" strokeWidth={1.75} />
+                </span>
+              ) : isWorking ? (
+                <span
+                  data-testid={`session-working-${session.id}`}
+                  title="Working..."
+                  className="inline-flex items-center"
+                >
+                  <WorkingDotsIcon />
+                </span>
+              ) : isError ? (
+                <span
+                  data-testid={`session-error-${session.id}`}
+                  title="Last background run failed"
+                  className="h-2 w-2 rounded-full bg-[var(--ds-status-red)]"
+                />
+              ) : integrationMeta ? (
+                <span className="inline-flex items-center gap-1.5">
+                  {integrationMeta.watchIntervalMins ? (
+                    <span className="rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9.5px] leading-none text-[var(--ds-status-purple)]">
+                      {integrationMeta.watchIntervalMins}m
+                    </span>
+                  ) : integrationMeta.readOnly ? (
+                    <span className="rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9.5px] leading-none text-[var(--ds-text-muted)]">
+                      RO
+                    </span>
+                  ) : (
+                    <RelativeTime
+                      timestampMs={session.updatedAtMs}
+                      variant="compact"
+                      data-testid={`session-age-${session.id}`}
+                      className="text-[10px] tabular-nums text-[var(--ds-text-muted)]"
+                    />
+                  )}
+                  {integrationMeta.kind === "bridge" && (
+                    <span
+                      aria-hidden="true"
+                      title="Live chat bridge"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+                    />
+                  )}
                 </span>
               ) : (
                 <RelativeTime
                   timestampMs={session.updatedAtMs}
                   variant="compact"
                   data-testid={`session-age-${session.id}`}
-                  className="text-[10px] tabular-nums text-[var(--ds-text-muted)]"
-                />
-              )}
-              {integrationMeta.kind === "bridge" && (
-                <span
-                  aria-hidden="true"
-                  title="Live chat bridge"
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+                  className="text-[11px] tabular-nums text-[var(--ds-text-muted)]"
                 />
               )}
             </span>
-          ) : (
-            <RelativeTime
-              timestampMs={session.updatedAtMs}
-              variant="compact"
-              data-testid={`session-age-${session.id}`}
-              className="text-[11px] tabular-nums text-[var(--ds-text-muted)]"
-            />
-          )}
-        </span>
-      </button>
-      <div
-        className={`pointer-events-none absolute top-0.5 right-1 bottom-0.5 flex items-center gap-0.5 rounded-r-[6px] pl-2 opacity-0 transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${
-          selected ? "bg-[var(--ds-bg-hover)]" : "bg-[var(--ds-bg-hover)]"
-        }`}
-      >
-        {hasIntegrationChildren && onToggleIntegrationExpand && (
-          <button
-            type="button"
-            data-testid={`integration-tree-toggle-${session.id}`}
-            aria-expanded={integrationExpanded}
-            aria-label={
-              integrationExpanded
-                ? `Collapse integrations for ${session.title}`
-                : `Expand integrations for ${session.title}`
-            }
-            title={integrationExpanded ? "Collapse integrations" : "Expand integrations"}
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggleIntegrationExpand(session.id);
-            }}
-            className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)]"
-          >
-            {integrationExpanded ? (
-              <ChevronDown className="h-3 w-3" strokeWidth={1.75} />
-            ) : (
-              <ChevronRight className="h-3 w-3" strokeWidth={1.75} />
-            )}
           </button>
-        )}
-        {!integrationMeta && !isSwarmSession && onAttachIntegration && (
-          <button
-            type="button"
-            data-testid={`session-attach-integration-${session.id}`}
-            aria-label={`Attach integration to ${session.title}`}
-            title={`Attach integration to ${session.title}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAttachIntegration(session.id);
-            }}
-            className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)]"
-          >
-            <Plus className="h-3 w-3" strokeWidth={1.75} />
-          </button>
-        )}
-        {!selected && (
-          <button
-            type="button"
-            data-testid={`session-split-${session.id}`}
-            aria-label={`Open ${session.title} in split view`}
-            title={isPinnedSplit ? "Close split view" : "Open in split view"}
-            onClick={(event) => {
-              event.stopPropagation();
-              void onSetSplit(isPinnedSplit ? null : session.id);
-            }}
-            className={`ds-focus-ring rounded-[4px] p-1 transition-colors hover:bg-[var(--ds-bg-active)] ${
-              isPinnedSplit
-                ? "text-[var(--ds-accent)]"
-                : "text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
+          <div
+            className={`absolute top-0.5 right-1 bottom-0.5 flex items-center gap-0.5 rounded-r-[6px] bg-[var(--ds-bg-hover)] pl-1.5 transition-opacity duration-150 ${
+              isMenuOpen
+                ? "pointer-events-auto opacity-100"
+                : "pointer-events-none opacity-0 focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"
             }`}
           >
-            <Columns2 className="h-3 w-3" strokeWidth={1.6} />
-          </button>
-        )}
-        <button
-          type="button"
-          aria-label={`Delete ${session.title}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            onRequestDelete({ session, isWorking });
-          }}
-          className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-danger-bg)] hover:text-[var(--ds-danger-text)]"
-        >
-          <Trash2 className="h-3 w-3" strokeWidth={1.5} />
-        </button>
-      </div>
+            {hasIntegrationChildren && onToggleIntegrationExpand && (
+              <button
+                type="button"
+                data-testid={`integration-tree-toggle-${session.id}`}
+                aria-expanded={integrationExpanded}
+                aria-label={
+                  integrationExpanded
+                    ? `Collapse integrations for ${session.title}`
+                    : `Expand integrations for ${session.title}`
+                }
+                title={integrationExpanded ? "Collapse integrations" : "Expand integrations"}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggleIntegrationExpand(session.id);
+                }}
+                className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)]"
+              >
+                {integrationExpanded ? (
+                  <ChevronDown className="h-3 w-3" strokeWidth={1.75} />
+                ) : (
+                  <ChevronRight className="h-3 w-3" strokeWidth={1.75} />
+                )}
+              </button>
+            )}
+            {!integrationMeta && !isSwarmSession && onAttachIntegration && (
+              <button
+                type="button"
+                data-testid={`session-attach-integration-${session.id}`}
+                aria-label={`Attach integration to ${session.title}`}
+                title={`Attach integration to ${session.title}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onAttachIntegration(session.id);
+                }}
+                className="ds-focus-ring rounded-[4px] p-1 text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)]"
+              >
+                <Plus className="h-3 w-3" strokeWidth={1.75} />
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid={`session-menu-btn-${session.id}`}
+              aria-label={`More actions for ${session.title}`}
+              aria-haspopup="menu"
+              aria-expanded={isMenuOpen}
+              onClick={(event) => {
+                event.stopPropagation();
+                const rect = event.currentTarget.getBoundingClientRect();
+                openMenuAt(rect.right + 6, rect.top);
+              }}
+              className={`ds-focus-ring rounded-[4px] p-1 transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)] ${
+                isMenuOpen
+                  ? "bg-[var(--ds-bg-active)] text-[var(--ds-text-primary)]"
+                  : "text-[var(--ds-text-muted)]"
+              }`}
+            >
+              <MoreVertical className="h-3 w-3" strokeWidth={1.75} />
+            </button>
+          </div>
+        </>
+      )}
     </li>
   );
 });
 
 interface SidebarSessionTreeProps {
   projectId: string;
+  project: Project | null;
   indented: boolean;
   testId?: string;
   emptyFallback?: boolean;
+  renamingSessionId: string | null;
+  openMenuSessionId: string | null;
   onSelect: (sessionId: string, projectId: string) => Promise<void>;
-  onSetSplit: (sessionId: string | null) => Promise<void>;
-  onRequestDelete: (target: PendingSessionDelete) => void;
+  onOpenSessionMenu: SidebarSessionRowProps["onOpenSessionMenu"];
+  onCommitRename: (sessionId: string, title: string) => Promise<void>;
+  onCancelRename: () => void;
+  onHoverStart: (target: HoverCardTarget) => void;
+  onHoverEnd: () => void;
 }
 
 const SidebarSessionTree = memo(function SidebarSessionTree({
   projectId,
+  project,
   indented,
   testId,
   emptyFallback = false,
+  renamingSessionId,
+  openMenuSessionId,
   onSelect,
-  onSetSplit,
-  onRequestDelete,
+  onOpenSessionMenu,
+  onCommitRename,
+  onCancelRename,
+  onHoverStart,
+  onHoverEnd,
 }: SidebarSessionTreeProps) {
-  const sessions = useAppSelector((s) => s.sessionsByProject[projectId] ?? EMPTY_SESSIONS);
+  const allSessions = useAppSelector((s) => s.sessionsByProject[projectId] ?? EMPTY_SESSIONS);
+  const sessions = useMemo(() => allSessions.filter((session) => !session.archived), [allSessions]);
   const projectActiveSessionId = useAppSelector((s) =>
     s.activeSessionId && s.sessionsById[s.activeSessionId]?.projectId === projectId
       ? s.activeSessionId
@@ -553,6 +697,7 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
     <SidebarSessionRow
       key={session.id}
       session={session}
+      project={project}
       indented={rowIndented}
       selected={session.id === projectActiveSessionId}
       isBranchActive={opts?.isBranchActive ?? false}
@@ -561,13 +706,18 @@ const SidebarSessionTree = memo(function SidebarSessionTree({
       isWaitingApproval={session.agentState === "waiting-human" || waitingSet.has(session.id)}
       isError={session.agentState === "error"}
       unreadMail={session.unreadMailCount ?? 0}
+      isRenaming={renamingSessionId === session.id}
+      isMenuOpen={openMenuSessionId === session.id}
       integrationChildren={opts?.integrationChildren}
       integrationExpanded={opts?.integrationExpanded}
       onToggleIntegrationExpand={handleToggleIntegrationExpand}
       onAttachIntegration={openAttachIntegrationModal}
       onSelect={onSelect}
-      onSetSplit={onSetSplit}
-      onRequestDelete={onRequestDelete}
+      onOpenSessionMenu={onOpenSessionMenu}
+      onCommitRename={onCommitRename}
+      onCancelRename={onCancelRename}
+      onHoverStart={onHoverStart}
+      onHoverEnd={onHoverEnd}
     />
   );
 
@@ -648,31 +798,65 @@ interface SidebarProjectSectionProps {
   project: Project;
   isActiveProject: boolean;
   expanded: boolean;
+  renamingSessionId: string | null;
+  openMenuSessionId: string | null;
+  isProjectMenuOpen: boolean;
   onHeaderClick: (projectId: string) => void;
   onNewChat: (projectId: string) => void;
   onSelectSession: (sessionId: string, projectId: string) => Promise<void>;
-  onSetSplitSessionId: (sessionId: string | null) => Promise<void>;
-  onRequestDeleteSession: (target: PendingSessionDelete) => void;
+  onOpenProjectMenu: (project: Project, anchor: { x: number; y: number }) => void;
+  onOpenSessionMenu: SidebarSessionRowProps["onOpenSessionMenu"];
+  onCommitRename: (sessionId: string, title: string) => Promise<void>;
+  onCancelRename: () => void;
+  onHoverStart: (target: HoverCardTarget) => void;
+  onHoverEnd: () => void;
 }
 
 const SidebarProjectSection = memo(function SidebarProjectSection({
   project,
   isActiveProject,
   expanded,
+  renamingSessionId,
+  openMenuSessionId,
+  isProjectMenuOpen,
   onHeaderClick,
   onNewChat,
   onSelectSession,
-  onSetSplitSessionId,
-  onRequestDeleteSession,
+  onOpenProjectMenu,
+  onOpenSessionMenu,
+  onCommitRename,
+  onCancelRename,
+  onHoverStart,
+  onHoverEnd,
 }: SidebarProjectSectionProps) {
+  const hasProjectUnread = useAppSelector((s) =>
+    (s.sessionsByProject[project.id] ?? EMPTY_SESSIONS).some(
+      (session) =>
+        !session.archived &&
+        (Boolean(session.markedUnread) ||
+          (session.unreadMailCount ?? 0) > 0 ||
+          (session.integrationThread?.unreadCount ?? 0) > 0),
+    ),
+  );
+
   return (
     <div className="flex flex-col gap-0.5">
-      <div className="group flex items-center justify-between rounded-[6px] pr-1 hover:bg-[var(--ds-bg-hover)]">
+      <div
+        className={`group flex items-center justify-between rounded-[6px] pr-1 transition-colors hover:bg-[var(--ds-bg-hover)] ${
+          isProjectMenuOpen ? "bg-[var(--ds-bg-hover)]" : ""
+        }`}
+      >
         <button
           type="button"
           data-testid={`sidebar-project-${project.id}`}
           aria-expanded={expanded}
           onClick={() => onHeaderClick(project.id)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onHoverEnd();
+            onOpenProjectMenu(project, { x: event.clientX, y: event.clientY });
+          }}
           className={`flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left text-[12px] transition-colors ${
             isActiveProject
               ? "font-medium text-[var(--ds-text-primary)]"
@@ -691,30 +875,74 @@ const SidebarProjectSection = memo(function SidebarProjectSection({
             />
           )}
           <span className="truncate">{project.name}</span>
+          {project.pinned && (
+            <Pin
+              aria-hidden="true"
+              data-testid={`project-pinned-icon-${project.id}`}
+              className="h-2.5 w-2.5 shrink-0 text-[var(--ds-text-muted)]"
+              strokeWidth={1.8}
+            />
+          )}
+          {hasProjectUnread && !expanded && (
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-accent)]"
+            />
+          )}
         </button>
-        <button
-          type="button"
-          data-testid={`sidebar-project-new-chat-${project.id}`}
-          aria-label={`New conversation in ${project.name}`}
-          title={`New conversation in ${project.name}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            onNewChat(project.id);
-          }}
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] opacity-0 transition-opacity hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)] focus:opacity-100 group-hover:opacity-100"
+        <div
+          className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+            isProjectMenuOpen
+              ? "opacity-100"
+              : "opacity-0 focus-within:opacity-100 group-hover:opacity-100"
+          }`}
         >
-          <Plus className="h-3 w-3" strokeWidth={1.75} />
-        </button>
+          <button
+            type="button"
+            data-testid={`sidebar-project-new-chat-${project.id}`}
+            aria-label={`New conversation in ${project.name}`}
+            title={`New conversation in ${project.name}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onNewChat(project.id);
+            }}
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)]"
+          >
+            <Plus className="h-3 w-3" strokeWidth={1.75} />
+          </button>
+          <button
+            type="button"
+            data-testid={`project-menu-btn-${project.id}`}
+            aria-label={`More actions for ${project.name}`}
+            aria-haspopup="menu"
+            aria-expanded={isProjectMenuOpen}
+            onClick={(event) => {
+              event.stopPropagation();
+              onHoverEnd();
+              const rect = event.currentTarget.getBoundingClientRect();
+              onOpenProjectMenu(project, { x: rect.right + 6, y: rect.top });
+            }}
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)]"
+          >
+            <MoreVertical className="h-3 w-3" strokeWidth={1.75} />
+          </button>
+        </div>
       </div>
 
       {expanded && (
         <SidebarSessionTree
           projectId={project.id}
+          project={project}
           indented
           testId={`project-sessions-${project.id}`}
+          renamingSessionId={renamingSessionId}
+          openMenuSessionId={openMenuSessionId}
           onSelect={onSelectSession}
-          onSetSplit={onSetSplitSessionId}
-          onRequestDelete={onRequestDeleteSession}
+          onOpenSessionMenu={onOpenSessionMenu}
+          onCommitRename={onCommitRename}
+          onCancelRename={onCancelRename}
+          onHoverStart={onHoverStart}
+          onHoverEnd={onHoverEnd}
         />
       )}
     </div>
@@ -1018,6 +1246,12 @@ export const Sidebar = memo(function Sidebar() {
   const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
   const deleteSession = useAppSelector((s) => s.deleteSession);
+  const renameSession = useAppSelector((s) => s.renameSession);
+  const updateProject = useAppSelector((s) => s.updateProject);
+  const updateSessionMetadata = useAppSelector((s) => s.updateSessionMetadata);
+  const markSessionRead = useAppSelector((s) => s.markSessionRead);
+  const markProjectRead = useAppSelector((s) => s.markProjectRead);
+  const forkSessionLatest = useAppSelector((s) => s.forkSessionLatest);
   const openSettings = useAppSelector((s) => s.openSettings);
   const openReflexes = useAppSelector((s) => s.openReflexes);
   const openArena = useAppSelector((s) => s.openArena);
@@ -1027,10 +1261,176 @@ export const Sidebar = memo(function Sidebar() {
   const [conversationsSectionOpen, setConversationsSectionOpen] = useState(true);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [pendingDelete, setPendingDelete] = useState<PendingSessionDelete | null>(null);
+  const [activeMenu, setActiveMenu] = useState<SidebarMenuState | null>(null);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [hoverTarget, setHoverTarget] = useState<HoverCardTarget | null>(null);
+  const [copyToast, setCopyToast] = useState<string | null>(null);
 
-  const handleRequestDeleteSession = useCallback((target: PendingSessionDelete) => {
-    setPendingDelete(target);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearHoverCard = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      globalThis.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverTarget(null);
   }, []);
+
+  const scheduleHoverCard = useCallback((target: HoverCardTarget) => {
+    if (hoverTimerRef.current !== null) {
+      globalThis.clearTimeout(hoverTimerRef.current);
+    }
+    setHoverTarget(null);
+    hoverTimerRef.current = globalThis.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHoverTarget(target);
+    }, HOVER_CARD_DELAY_MS);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        globalThis.clearTimeout(hoverTimerRef.current);
+      }
+      if (copyToastTimerRef.current !== null) {
+        globalThis.clearTimeout(copyToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleOpenSessionMenu = useCallback<SidebarSessionRowProps["onOpenSessionMenu"]>(
+    (session, project, meta, anchor) => {
+      clearHoverCard();
+      setActiveMenu({
+        kind: "session",
+        session,
+        project,
+        isPinnedSplit: meta.isPinnedSplit,
+        isWorking: meta.isWorking,
+        hasUnread: meta.hasUnread,
+        anchor,
+      });
+    },
+    [clearHoverCard],
+  );
+
+  const handleOpenProjectMenu = useCallback(
+    (project: Project, anchor: { x: number; y: number }) => {
+      clearHoverCard();
+      setActiveMenu({
+        kind: "project",
+        project,
+        anchor,
+      });
+    },
+    [clearHoverCard],
+  );
+
+  const handleCloseMenu = useCallback(() => {
+    setActiveMenu(null);
+  }, []);
+
+  const handleStartRename = useCallback((session: SessionSummary) => {
+    setRenamingSessionId(session.id);
+  }, []);
+
+  const handleCancelRename = useCallback(() => {
+    setRenamingSessionId(null);
+  }, []);
+
+  const handleCommitRename = useCallback(
+    async (sessionId: string, rawTitle: string) => {
+      setRenamingSessionId(null);
+      const trimmed = rawTitle.trim();
+      if (trimmed.length === 0) return;
+      await renameSession(sessionId, trimmed);
+    },
+    [renameSession],
+  );
+
+  const handleCopyText = useCallback((label: string, value: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(value).catch(() => {});
+    }
+    setCopyToast(`Copied ${label}`);
+    if (copyToastTimerRef.current !== null) {
+      globalThis.clearTimeout(copyToastTimerRef.current);
+    }
+    copyToastTimerRef.current = globalThis.setTimeout(() => {
+      copyToastTimerRef.current = null;
+      setCopyToast(null);
+    }, 1600);
+  }, []);
+
+  const handleTogglePinSession = useCallback(
+    (session: SessionSummary) => {
+      void updateSessionMetadata(session.id, { pinned: !session.pinned });
+    },
+    [updateSessionMetadata],
+  );
+
+  const handleTogglePinProject = useCallback(
+    (project: Project) => {
+      void updateProject(project.id, { pinned: !project.pinned });
+    },
+    [updateProject],
+  );
+
+  const handleToggleReadSession = useCallback(
+    (session: SessionSummary, currentlyUnread: boolean) => {
+      if (currentlyUnread) {
+        void markSessionRead(session.id, true);
+      } else {
+        void updateSessionMetadata(session.id, { markedUnread: true });
+      }
+    },
+    [markSessionRead, updateSessionMetadata],
+  );
+
+  const handleMarkProjectRead = useCallback(
+    (project: Project) => {
+      void markProjectRead(project.id);
+    },
+    [markProjectRead],
+  );
+
+  const handleForkSession = useCallback(
+    (session: SessionSummary) => {
+      void forkSessionLatest(session.id);
+    },
+    [forkSessionLatest],
+  );
+
+  const handleToggleSplitSession = useCallback(
+    (session: SessionSummary, currentlySplit: boolean) => {
+      void setSplitSessionId(currentlySplit ? null : session.id);
+    },
+    [setSplitSessionId],
+  );
+
+  const handleToggleArchiveSession = useCallback(
+    (session: SessionSummary) => {
+      void updateSessionMetadata(session.id, { archived: !session.archived });
+    },
+    [updateSessionMetadata],
+  );
+
+  const handleToggleArchiveProject = useCallback(
+    (project: Project) => {
+      void updateProject(project.id, { archived: !project.archived });
+    },
+    [updateProject],
+  );
+
+  const handleRequestDeleteSession = useCallback((session: SessionSummary, isWorking: boolean) => {
+    setPendingDelete({ session, isWorking });
+  }, []);
+
+  const generalProject = useMemo(
+    () => projects.find((project) => project.id === GENERAL_PROJECT_ID) ?? null,
+    [projects],
+  );
 
   const handleConfirmDeleteSession = useCallback(async () => {
     if (!pendingDelete) {
@@ -1141,7 +1541,10 @@ export const Sidebar = memo(function Sidebar() {
           </div>
 
           {/* Scrollable Projects & Conversations tree */}
-          <div className="mt-4 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5">
+          <div
+            onScroll={clearHoverCard}
+            className="mt-4 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5"
+          >
             {/* Projects section */}
             <div className="flex flex-col gap-0.5">
               <div className="flex items-center justify-between px-2 py-0.5">
@@ -1188,11 +1591,22 @@ export const Sidebar = memo(function Sidebar() {
                         project={project}
                         isActiveProject={project.id === activeProjectId}
                         expanded={!collapsedProjects[project.id]}
+                        renamingSessionId={renamingSessionId}
+                        openMenuSessionId={
+                          activeMenu?.kind === "session" ? activeMenu.session.id : null
+                        }
+                        isProjectMenuOpen={
+                          activeMenu?.kind === "project" && activeMenu.project.id === project.id
+                        }
                         onHeaderClick={handleProjectHeaderClick}
                         onNewChat={handleProjectNewChat}
                         onSelectSession={selectSession}
-                        onSetSplitSessionId={setSplitSessionId}
-                        onRequestDeleteSession={handleRequestDeleteSession}
+                        onOpenProjectMenu={handleOpenProjectMenu}
+                        onOpenSessionMenu={handleOpenSessionMenu}
+                        onCommitRename={handleCommitRename}
+                        onCancelRename={handleCancelRename}
+                        onHoverStart={scheduleHoverCard}
+                        onHoverEnd={clearHoverCard}
                       />
                     ))
                   )}
@@ -1246,16 +1660,34 @@ export const Sidebar = memo(function Sidebar() {
                 <div data-testid="session-list">
                   <SidebarSessionTree
                     projectId={GENERAL_PROJECT_ID}
+                    project={generalProject}
                     indented={false}
                     emptyFallback
+                    renamingSessionId={renamingSessionId}
+                    openMenuSessionId={
+                      activeMenu?.kind === "session" ? activeMenu.session.id : null
+                    }
                     onSelect={selectSession}
-                    onSetSplit={setSplitSessionId}
-                    onRequestDelete={handleRequestDeleteSession}
+                    onOpenSessionMenu={handleOpenSessionMenu}
+                    onCommitRename={handleCommitRename}
+                    onCancelRename={handleCancelRename}
+                    onHoverStart={scheduleHoverCard}
+                    onHoverEnd={clearHoverCard}
                   />
                 </div>
               )}
             </div>
           </div>
+
+          {copyToast && (
+            <div
+              role="status"
+              data-testid="sidebar-copy-toast"
+              className="mt-1.5 rounded-[7px] bg-[var(--ds-bg-elevated)] px-2.5 py-1 text-center text-[11px] font-medium text-[var(--ds-text-secondary)]"
+            >
+              {copyToast}
+            </div>
+          )}
 
           <SidebarUpdatePill />
 
@@ -1311,6 +1743,25 @@ export const Sidebar = memo(function Sidebar() {
           </div>
         </div>
       )}
+
+      <SidebarContextMenu
+        menu={activeMenu}
+        onClose={handleCloseMenu}
+        onStartRename={handleStartRename}
+        onTogglePinSession={handleTogglePinSession}
+        onTogglePinProject={handleTogglePinProject}
+        onToggleReadSession={handleToggleReadSession}
+        onMarkProjectRead={handleMarkProjectRead}
+        onCopyText={handleCopyText}
+        onForkSession={handleForkSession}
+        onToggleSplitSession={handleToggleSplitSession}
+        onToggleArchiveSession={handleToggleArchiveSession}
+        onToggleArchiveProject={handleToggleArchiveProject}
+        onRequestDeleteSession={handleRequestDeleteSession}
+        onNewProjectChat={(project) => handleProjectNewChat(project.id)}
+      />
+
+      <SidebarHoverCard target={activeMenu ? null : hoverTarget} />
 
       <ConfirmDialog
         open={pendingDelete !== null}

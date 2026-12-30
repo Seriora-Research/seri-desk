@@ -153,7 +153,8 @@ describe("App desktop shell", () => {
     fireEvent.click(within(sessionList).getByRole("button", { name: "Initial thread" }));
     expect(screen.getByTestId("active-session-title")).toHaveTextContent("Initial thread");
 
-    fireEvent.click(within(sessionList).getByRole("button", { name: "Delete Initial thread" }));
+    fireEvent.click(within(sessionList).getByTestId("session-menu-btn-sess-init"));
+    fireEvent.click(await screen.findByTestId("menu-delete-session"));
 
     const deleteDialog = await screen.findByTestId("delete-conversation-dialog");
     expect(deleteDialog).toHaveTextContent("Delete Conversation");
@@ -164,7 +165,8 @@ describe("App desktop shell", () => {
     expect(screen.queryByTestId("delete-conversation-dialog")).not.toBeInTheDocument();
     expect(within(sessionList).getByRole("button", { name: "Initial thread" })).toBeInTheDocument();
 
-    fireEvent.click(within(sessionList).getByRole("button", { name: "Delete Initial thread" }));
+    fireEvent.click(within(sessionList).getByTestId("session-menu-btn-sess-init"));
+    fireEvent.click(await screen.findByTestId("menu-delete-session"));
     const confirmDeleteDialog = await screen.findByTestId("delete-conversation-dialog");
     fireEvent.click(within(confirmDeleteDialog).getByTestId("confirm-dialog-confirm"));
 
@@ -456,10 +458,9 @@ describe("App desktop shell", () => {
     });
 
     fireEvent.click(
-      within(screen.getByTestId("session-list")).getByRole("button", {
-        name: "Delete Live status thread",
-      }),
+      within(screen.getByTestId("session-list")).getByTestId("session-menu-btn-sess-live"),
     );
+    fireEvent.click(await screen.findByTestId("menu-delete-session"));
     const activeDeleteDialog = await screen.findByTestId("delete-conversation-dialog");
     expect(activeDeleteDialog).toHaveTextContent(/The active run will be stopped\./i);
     fireEvent.click(within(activeDeleteDialog).getByTestId("confirm-dialog-cancel"));
