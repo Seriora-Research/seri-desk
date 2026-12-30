@@ -12,6 +12,14 @@ import {
   type WorkspaceSlice,
 } from "./types";
 
+const COMPOSER_DRAFTS_STORAGE_KEY = "seri.composer.drafts.v1";
+const SESSION_DRAFT_PREFIX = "session:";
+const DRAFT_PERSIST_DEBOUNCE_MS = 180;
+
+export function draftScopeKey(projectId: string, sessionId: string | null): string {
+  return sessionId ? `${SESSION_DRAFT_PREFIX}${sessionId}` : `new:${projectId}`;
+}
+
 export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
   const {
     client,
@@ -41,6 +49,114 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     activateSession,
     loadSessionsForProject,
   } = ctx;
+
+  const persistDraftsToStorage = client.mode === "desktop";
+  const draftsByScope = new Map<string, string>();
+  let draftPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  let draftsHydrated = false;
+
+  const hydrateDraftsIfNeeded = () => {
+    if (draftsHydrated) return;
+    draftsHydrated = true;
+    if (!persistDraftsToStorage || typeof window === "undefined" || !window.sessionStorage) {
+      return;
+    }
+    try {
+      const raw = window.sessionStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const indicators: Record<string, boolean> = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value === "string" && value.length > 0) {
+          draftsByScope.set(key, value);
+          if (key.startsWith(SESSION_DRAFT_PREFIX) && value.trim().length > 0) {
+            indicators[key.slice(SESSION_DRAFT_PREFIX.length)] = true;
+          }
+        }
+      }
+      if (Object.keys(indicators).length > 0) {
+        set({ hasDraftBySessionId: indicators });
+      }
+    } catch {
+      // Ignore storage read errors in restricted environments.
+    }
+  };
+
+  const flushDraftsToStorage = () => {
+    if (!persistDraftsToStorage || typeof window === "undefined" || !window.sessionStorage) {
+      return;
+    }
+    try {
+      if (draftsByScope.size === 0) {
+        window.sessionStorage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+        return;
+      }
+      const obj: Record<string, string> = {};
+      for (const [key, value] of draftsByScope.entries()) {
+        obj[key] = value;
+      }
+      window.sessionStorage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(obj));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  };
+
+  const scheduleDraftPersist = () => {
+    if (!persistDraftsToStorage || typeof window === "undefined" || !window.sessionStorage) {
+      return;
+    }
+    if (draftPersistTimer !== null) {
+      globalThis.clearTimeout(draftPersistTimer);
+    }
+    draftPersistTimer = globalThis.setTimeout(() => {
+      draftPersistTimer = null;
+      flushDraftsToStorage();
+    }, DRAFT_PERSIST_DEBOUNCE_MS);
+  };
+
+  const setScopeDraftInternal = (scopeKey: string, text: string) => {
+    hydrateDraftsIfNeeded();
+    if (text.length === 0) {
+      draftsByScope.delete(scopeKey);
+    } else {
+      draftsByScope.set(scopeKey, text);
+    }
+    scheduleDraftPersist();
+
+    if (scopeKey.startsWith(SESSION_DRAFT_PREFIX)) {
+      const sessionId = scopeKey.slice(SESSION_DRAFT_PREFIX.length);
+      const nextHasDraft = text.trim().length > 0;
+      const current = Boolean(get().hasDraftBySessionId[sessionId]);
+      if (current !== nextHasDraft) {
+        set((state) => {
+          if (nextHasDraft) {
+            return {
+              hasDraftBySessionId: {
+                ...state.hasDraftBySessionId,
+                [sessionId]: true,
+              },
+            };
+          }
+          const nextMap = { ...state.hasDraftBySessionId };
+          delete nextMap[sessionId];
+          return { hasDraftBySessionId: nextMap };
+        });
+      }
+    }
+  };
+
+  const clearSessionDraftInternal = (sessionId: string) => {
+    setScopeDraftInternal(`${SESSION_DRAFT_PREFIX}${sessionId}`, "");
+  };
+
+  const clearAllDraftsInternal = () => {
+    draftsByScope.clear();
+    if (draftPersistTimer !== null) {
+      globalThis.clearTimeout(draftPersistTimer);
+      draftPersistTimer = null;
+    }
+    flushDraftsToStorage();
+  };
 
   return {
     async bootstrap(options) {
@@ -245,6 +361,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         for (const session of removedSessions) {
           foregroundActiveSessions.delete(session.id);
           cleanupSessionSideEffects(session.id);
+          clearSessionDraftInternal(session.id);
         }
 
         set((state) => {
@@ -422,6 +539,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         await client.deleteSession(id);
         foregroundActiveSessions.delete(id);
         cleanupSessionSideEffects(id);
+        clearSessionDraftInternal(id);
         let nextActiveId: string | null = null;
         set((state) => {
           const updatedByProject: Record<string, SessionSummary[]> = {};
@@ -633,6 +751,15 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         set({ error: formatError(err) });
         return null;
       }
+    },
+
+    getComposerDraft(scopeKey) {
+      hydrateDraftsIfNeeded();
+      return draftsByScope.get(scopeKey) ?? "";
+    },
+
+    setComposerDraft(scopeKey, text) {
+      setScopeDraftInternal(scopeKey, text);
     },
 
     toggleSidebar() {
@@ -1489,6 +1616,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       inFlightCheckpoints.clear();
       inFlightTranscripts.clear();
       inFlightMail.clear();
+      clearAllDraftsInternal();
       liveStreamStore.getState().reset();
       set(createInitialAppState(client.mode));
     },

@@ -45,6 +45,7 @@ import {
   useAppSelector,
 } from "../../stores/appStore";
 import { NEW_CONVERSATION_PARENT_SENTINEL } from "../../stores/slices/connectorsSlice";
+import { draftScopeKey } from "../../stores/slices/workspaceSlice";
 import { ConnectorIcon, formatIntegrationDisplayName } from "../connectors/ConnectorIcon";
 import { ComposerVoiceBar, ComposerVoiceErrorBar } from "./ComposerVoiceBar";
 import { MAX_IMAGE_BYTES, type SelectedModel } from "./chatModels";
@@ -470,6 +471,8 @@ interface ComposerDraftSectionProps {
   sendMessage: AppActions["sendMessage"];
   enqueueMessage: AppActions["enqueueMessage"];
   sendSessionMail: AppActions["sendSessionMail"];
+  getComposerDraft: AppActions["getComposerDraft"];
+  setComposerDraft: AppActions["setComposerDraft"];
 }
 
 const ComposerDraftSection = memo(function ComposerDraftSection({
@@ -514,8 +517,15 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   sendMessage,
   enqueueMessage,
   sendSessionMail,
+  getComposerDraft,
+  setComposerDraft,
 }: ComposerDraftSectionProps) {
-  const [draft, setDraft] = useState("");
+  const currentScopeKey = `${activeProjectId}:${activeSessionId ?? "new"}`;
+  const draftKey = draftScopeKey(activeProjectId, activeSessionId);
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
+
+  const [draft, setDraft] = useState(() => getComposerDraft(draftKey));
   const [selectedMentionTarget, setSelectedMentionTarget] = useState<SelectedMentionTarget | null>(
     null,
   );
@@ -529,14 +539,37 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   const lastLineCountRef = useRef(1);
   const resizeRafRef = useRef<number | null>(null);
 
-  const currentScopeKey = `${activeProjectId}:${activeSessionId ?? "new"}`;
+  const updateDraft = useCallback(
+    (nextValue: string) => {
+      setDraft(nextValue);
+      setComposerDraft(draftKeyRef.current, nextValue);
+    },
+    [setComposerDraft],
+  );
+
   const lastScopeKeyRef = useRef(currentScopeKey);
+  const lastDraftKeyRef = useRef(draftKey);
   useEffect(() => {
     if (lastScopeKeyRef.current !== currentScopeKey) {
+      if (lastDraftKeyRef.current !== draftKey) {
+        setComposerDraft(lastDraftKeyRef.current, draftRef.current);
+        lastDraftKeyRef.current = draftKey;
+        const restored = getComposerDraft(draftKey);
+        setDraft(restored);
+        setMenuDismissed(false);
+        setSelectedMenuIdx(0);
+        lastLineCountRef.current = Math.max(1, restored.split("\n").length);
+        if (textareaRef.current && !SUPPORTS_FIELD_SIZING) {
+          textareaRef.current.style.height = "";
+          if (restored.length > 0) {
+            textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 200)}px`;
+          }
+        }
+      }
       lastScopeKeyRef.current = currentScopeKey;
       setSelectedMentionTarget(null);
     }
-  }, [currentScopeKey]);
+  }, [currentScopeKey, draftKey, getComposerDraft, setComposerDraft]);
 
   useEffect(() => {
     return () => {
@@ -632,7 +665,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
   );
 
   const resetDraft = useCallback(() => {
-    setDraft("");
+    updateDraft("");
     setSelectedMentionTarget(null);
     setMenuDismissed(false);
     setSelectedMenuIdx(0);
@@ -650,14 +683,14 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
     if (mirrorRef.current) {
       mirrorRef.current.scrollTop = 0;
     }
-  }, []);
+  }, [updateDraft]);
 
   useEffect(() => {
     if (!composerDraftRequest || composerDraftRequest.sessionId !== activeSessionId) {
       return;
     }
     const nextText = composerDraftRequest.text;
-    setDraft(nextText);
+    updateDraft(nextText);
     setMenuDismissed(false);
     clearComposerDraftRequest();
     window.requestAnimationFrame(() => {
@@ -672,7 +705,13 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       }
       syncMirrorScroll(el);
     });
-  }, [activeSessionId, clearComposerDraftRequest, composerDraftRequest, syncMirrorScroll]);
+  }, [
+    activeSessionId,
+    clearComposerDraftRequest,
+    composerDraftRequest,
+    syncMirrorScroll,
+    updateDraft,
+  ]);
 
   const executeBuiltinSlash = async (
     cmd: SlashCommandDef,
@@ -788,7 +827,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       return;
     }
     const nextValue = `${cmd.command} `;
-    setDraft(nextValue);
+    updateDraft(nextValue);
     setMenuDismissed(false);
     setSelectedMenuIdx(0);
     window.requestAnimationFrame(() => {
@@ -806,7 +845,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
       if (peer.agentName) {
         const nextValue = `@${peer.agentName} `;
         setSelectedMentionTarget(null);
-        setDraft(nextValue);
+        updateDraft(nextValue);
         setSelectedMenuIdx(0);
         window.requestAnimationFrame(() => {
           const el = textareaRef.current;
@@ -825,7 +864,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         agentName: null,
         isBridge: peer.integrationThread?.kind === "bridge",
       });
-      setDraft("");
+      updateDraft("");
       setMenuDismissed(false);
       setSelectedMenuIdx(0);
       window.requestAnimationFrame(() => {
@@ -836,7 +875,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         }
       });
     },
-    [scheduleFallbackResize],
+    [scheduleFallbackResize, updateDraft],
   );
 
   const handleSubmit = async (overrideDraft?: string): Promise<boolean> => {
@@ -952,7 +991,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
 
   const handleVoiceInsertText = useCallback(
     (nextText: string, caretPos: number) => {
-      setDraft(nextText);
+      updateDraft(nextText);
       setMenuDismissed(false);
       setSelectedMenuIdx(0);
       window.requestAnimationFrame(() => {
@@ -963,7 +1002,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
         scheduleFallbackResize(el, nextText);
       });
     },
-    [scheduleFallbackResize],
+    [scheduleFallbackResize, updateDraft],
   );
 
   const handleVoiceAutoSend = async (nextText: string) => handleSubmit(nextText);
@@ -1309,7 +1348,7 @@ const ComposerDraftSection = memo(function ComposerDraftSection({
             }
             onChange={(event) => {
               const nextValue = event.target.value;
-              setDraft(nextValue);
+              updateDraft(nextValue);
               setMenuDismissed(false);
               setSelectedMenuIdx(0);
               scheduleFallbackResize(event.target, nextValue);
@@ -1466,6 +1505,8 @@ export const ChatComposer = memo(function ChatComposer() {
   const sendMessage = useAppSelector((s) => s.sendMessage);
   const enqueueMessage = useAppSelector((s) => s.enqueueMessage);
   const sendSessionMail = useAppSelector((s) => s.sendSessionMail);
+  const getComposerDraft = useAppSelector((s) => s.getComposerDraft);
+  const setComposerDraft = useAppSelector((s) => s.setComposerDraft);
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
   const attachImage = useAppSelector((s) => s.attachImage);
   const selectSession = useAppSelector((s) => s.selectSession);
@@ -1843,6 +1884,8 @@ export const ChatComposer = memo(function ChatComposer() {
         sendMessage={sendMessage}
         enqueueMessage={enqueueMessage}
         sendSessionMail={sendSessionMail}
+        getComposerDraft={getComposerDraft}
+        setComposerDraft={setComposerDraft}
       />
     </form>
   );

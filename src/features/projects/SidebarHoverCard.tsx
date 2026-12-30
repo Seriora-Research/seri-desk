@@ -1,4 +1,4 @@
-import { Archive, ChevronRight, Clock, Folder, Globe, Terminal } from "lucide-react";
+import { Archive, ChevronRight, Clock, Folder, Globe, PenLine, Terminal } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Project, SessionSummary } from "../../bindings/tauri";
@@ -80,6 +80,9 @@ export const SidebarHoverCard = memo(function SidebarHoverCard({
   const queuedCount = useAppSelector((s) =>
     sessionId ? (s.queuedMessagesBySession[sessionId]?.length ?? 0) : 0,
   );
+  const hasDraft = useAppSelector((s) =>
+    sessionId ? Boolean(s.hasDraftBySessionId[sessionId]) : false,
+  );
 
   useLayoutEffect(() => {
     if (!target) {
@@ -148,6 +151,14 @@ export const SidebarHoverCard = memo(function SidebarHoverCard({
       key: "children",
       label: childUnreadTotal > 0 ? `${base} · ${childUnreadTotal} unread` : base,
       tone: childUnreadTotal > 0 ? "accent" : "muted",
+    });
+  }
+
+  if (hasDraft) {
+    statusLines.push({
+      key: "draft",
+      label: "Unsent draft",
+      tone: "muted",
     });
   }
 
@@ -235,6 +246,11 @@ export const SidebarHoverCard = memo(function SidebarHoverCard({
           >
             {line.key === "waiting" ? (
               <Terminal className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+            ) : line.key === "draft" ? (
+              <PenLine
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                strokeWidth={1.6}
+              />
             ) : line.key === "archived" ? (
               <Archive
                 className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
