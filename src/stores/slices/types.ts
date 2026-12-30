@@ -31,6 +31,11 @@ import type {
   CodexOAuthConfig,
   CompactionOutcomeView,
   CompiledReflexDraft_Serialize,
+  ConfigureSyncFolderInput_Deserialize,
+  ConfigureSyncGoogleDriveInput_Deserialize,
+  ConfigureSyncResult_Serialize,
+  ConfigureSyncS3Input_Deserialize,
+  ConfigureSyncWebDavInput_Deserialize,
   ConnectConnectorSecretInput_Deserialize,
   ConnectorAccountView_Serialize,
   ConnectorAuthProgressEvent_Deserialize,
@@ -136,6 +141,9 @@ import type {
   SwarmDefaultsConfig_Deserialize,
   SwarmDefaultsConfig_Serialize,
   SwarmRunView_Serialize,
+  SyncFolderProbe_Serialize,
+  SyncRunReport,
+  SyncStatusView_Serialize,
   TodoItem,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
@@ -439,6 +447,8 @@ export interface AppState {
   desktopPreferences: DesktopPreferences_Serialize | null;
   remoteHostStatus: RemoteHostStatus_Serialize | null;
   remoteHostLoading: boolean;
+  syncStatus: SyncStatusView_Serialize | null;
+  syncLoading: boolean;
   updateCheckResult: UpdateCheckResult_Serialize | null;
   updateProgress: UpdateProgressEvent | null;
   updateInstalling: boolean;
@@ -1098,6 +1108,28 @@ export interface AppActions {
   subscribeRemoteStatusEvents: (
     listener: (status: RemoteHostStatus_Serialize) => void,
   ) => () => void;
+  loadSyncStatus: () => Promise<SyncStatusView_Serialize>;
+  probeSyncFolder: (folderPath: string) => Promise<SyncFolderProbe_Serialize>;
+  configureSyncFolder: (
+    input: ConfigureSyncFolderInput_Deserialize,
+  ) => Promise<ConfigureSyncResult_Serialize>;
+  configureSyncS3: (
+    input: ConfigureSyncS3Input_Deserialize,
+  ) => Promise<ConfigureSyncResult_Serialize>;
+  configureSyncWebdav: (
+    input: ConfigureSyncWebDavInput_Deserialize,
+  ) => Promise<ConfigureSyncResult_Serialize>;
+  configureSyncGoogleDrive: (
+    input: ConfigureSyncGoogleDriveInput_Deserialize,
+  ) => Promise<ConfigureSyncResult_Serialize>;
+  cancelSyncGoogleDriveAuth: () => Promise<boolean>;
+  disableSync: () => Promise<SyncStatusView_Serialize>;
+  runSyncNow: () => Promise<SyncRunReport>;
+  getSyncRecoveryCode: () => Promise<string>;
+  bindProjectLocalRoots: (projectId: string, roots: string[]) => Promise<Project>;
+  refreshSyncedWorkspaceData: () => Promise<void>;
+  handleSyncStatusChanged: (status: SyncStatusView_Serialize) => void;
+  subscribeSyncStatusEvents: (listener: (status: SyncStatusView_Serialize) => void) => () => void;
   subscribeAppEvent: <T>(eventName: string, listener: (payload: T) => void) => () => void;
   reset: () => void;
 }
@@ -1514,6 +1546,8 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     desktopPreferences: null,
     remoteHostStatus: null,
     remoteHostLoading: false,
+    syncStatus: null,
+    syncLoading: false,
     updateCheckResult: null,
     updateProgress: null,
     updateInstalling: false,
@@ -1732,6 +1766,20 @@ export type WorkspaceSlice = Pick<
   | "revokePairedDevice"
   | "handleRemoteHostStatusChanged"
   | "subscribeRemoteStatusEvents"
+  | "loadSyncStatus"
+  | "probeSyncFolder"
+  | "configureSyncFolder"
+  | "configureSyncS3"
+  | "configureSyncWebdav"
+  | "configureSyncGoogleDrive"
+  | "cancelSyncGoogleDriveAuth"
+  | "disableSync"
+  | "runSyncNow"
+  | "getSyncRecoveryCode"
+  | "bindProjectLocalRoots"
+  | "refreshSyncedWorkspaceData"
+  | "handleSyncStatusChanged"
+  | "subscribeSyncStatusEvents"
   | "subscribeAppEvent"
   | "reset"
 >;

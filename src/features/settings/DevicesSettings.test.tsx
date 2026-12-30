@@ -95,4 +95,65 @@ describe("DevicesSettings", () => {
       expect(screen.getByTestId("no-paired-devices")).toBeInTheDocument();
     });
   });
+
+  it("configures folder sync in one click, shows recovery key, syncs, and turns off cleanly", async () => {
+    const client = createPreviewClient();
+    client.pickFolders = async () => ["/Users/lionel/iCloud/SeriSync"];
+    const store = createAppStore(client);
+
+    render(
+      <AppStoreContext.Provider value={store}>
+        <DevicesSettings />
+      </AppStoreContext.Provider>,
+    );
+
+    expect(await screen.findByTestId("sync-setup-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("sync-more-options-panel")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("choose-sync-folder-btn"));
+
+    expect(await screen.findByTestId("sync-active-card")).toBeInTheDocument();
+    expect(screen.getByTestId("sync-recovery-key-card")).toBeInTheDocument();
+    expect(screen.getByTestId("sync-recovery-key-value").textContent).toContain("SERI-");
+
+    fireEvent.click(screen.getByTestId("sync-now-btn"));
+    expect(await screen.findByTestId("sync-notice-banner")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("sync-manage-toggle"));
+    expect(screen.getByTestId("sync-manage-panel")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("reveal-sync-key-btn"));
+    expect(await screen.findByTestId("revealed-sync-key-value")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("disable-sync-btn"));
+    fireEvent.click(screen.getByTestId("confirm-disable-sync-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sync-setup-card")).toBeInTheDocument();
+    });
+  });
+
+  it("prompts for recovery key with zero Vault ID friction when an existing vault folder is picked", async () => {
+    const client = createPreviewClient();
+    client.pickFolders = async () => ["/Users/lionel/iCloud/existing-vault"];
+    const store = createAppStore(client);
+
+    render(
+      <AppStoreContext.Provider value={store}>
+        <DevicesSettings />
+      </AppStoreContext.Provider>,
+    );
+
+    expect(await screen.findByTestId("sync-setup-card")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("choose-sync-folder-btn"));
+
+    expect(await screen.findByTestId("sync-join-vault-card")).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("sync-join-recovery-key-input"), {
+      target: { value: "SERI-AAAA-BBBB-CCCC" },
+    });
+    fireEvent.click(screen.getByTestId("sync-join-connect-btn"));
+
+    expect(await screen.findByTestId("sync-active-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("sync-join-vault-card")).not.toBeInTheDocument();
+  });
 });

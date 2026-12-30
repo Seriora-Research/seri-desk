@@ -17,6 +17,7 @@ import { Button, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { RelativeTime } from "../../lib/relativeTime";
 import { useAppSelector } from "../../stores/appStore";
+import { SyncSettingsCard } from "./SyncSettingsCard";
 
 function DeviceIcon({ platform }: { platform: string }) {
   const lower = platform.toLowerCase();
@@ -518,6 +519,9 @@ export function DevicesSettings() {
           </div>
         )}
       </div>
+
+      {/* Sync across computers */}
+      <SyncSettingsCard />
 
       {/* Quiet collapsed Advanced disclosure */}
       <div className="pt-1">

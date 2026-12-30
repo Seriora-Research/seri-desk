@@ -24,6 +24,7 @@ interface ProjectRowProps {
 
 function ProjectRow({ project }: ProjectRowProps) {
   const updateProject = useAppSelector((s) => s.updateProject);
+  const bindProjectLocalRoots = useAppSelector((s) => s.bindProjectLocalRoots);
   const deleteProject = useAppSelector((s) => s.deleteProject);
   const pickFolders = useAppSelector((s) => s.pickFolders);
   const catalogModels = useAppSelector((s) => s.catalogModels);
@@ -35,6 +36,7 @@ function ProjectRow({ project }: ProjectRowProps) {
 
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(project.name);
+  const [manualPathOpen, setManualPathOpen] = useState(false);
   const [rootDraft, setRootDraft] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -116,8 +118,11 @@ function ProjectRow({ project }: ProjectRowProps) {
       return;
     }
     setBusy(true);
-    await updateProject(project.id, { roots: dedupeRoots([...project.roots, ...picked]) });
-    setBusy(false);
+    try {
+      await bindProjectLocalRoots(project.id, dedupeRoots([...project.roots, ...picked]));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleAddManualRoot = async () => {
@@ -322,16 +327,17 @@ function ProjectRow({ project }: ProjectRowProps) {
         <div className="flex flex-col gap-2 pt-1">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
-              Mounted folder roots
+              Local folder on this computer
             </span>
             <Button
-              variant="ghost"
+              variant="secondary"
               size="sm"
+              data-testid={`project-choose-folder-${project.id}`}
               disabled={busy}
               onClick={() => void handleAddPickedRoots()}
             >
               <FolderPlus className="h-3 w-3" strokeWidth={1.5} />
-              <span>Add Folder</span>
+              <span>{project.roots.length > 0 ? "Add folder" : "Choose folder"}</span>
             </Button>
           </div>
 
@@ -356,33 +362,48 @@ function ProjectRow({ project }: ProjectRowProps) {
               ))}
             </ul>
           ) : (
-            <p className="text-[11px] text-[var(--ds-text-muted)]">No folder roots attached.</p>
+            <p className="text-[11.5px] text-[var(--ds-text-muted)]">
+              Chat only on this computer. Choose a folder to let Seri read and edit files here.
+            </p>
           )}
 
-          <div className="flex items-center gap-2 pt-0.5">
-            <Input
-              value={rootDraft}
-              onChange={(event) => setRootDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void handleAddManualRoot();
-                }
-              }}
-              placeholder="Add folder path..."
-              aria-label={`Add folder path to ${project.name}`}
-              className="h-7 font-mono text-[11px]"
-              disabled={busy}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={busy || rootDraft.trim().length === 0}
-              onClick={() => void handleAddManualRoot()}
+          {manualPathOpen ? (
+            <div className="flex items-center gap-2 pt-0.5">
+              <Input
+                value={rootDraft}
+                onChange={(event) => setRootDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void handleAddManualRoot();
+                  } else if (event.key === "Escape") {
+                    setManualPathOpen(false);
+                  }
+                }}
+                placeholder="Paste folder path..."
+                aria-label={`Add folder path to ${project.name}`}
+                className="h-7 font-mono text-[11px]"
+                disabled={busy}
+                autoFocus
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy || rootDraft.trim().length === 0}
+                onClick={() => void handleAddManualRoot()}
+              >
+                Add
+              </Button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setManualPathOpen(true)}
+              className="w-fit text-[10.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-secondary)]"
             >
-              Add
-            </Button>
-          </div>
+              Or enter path manually
+            </button>
+          )}
         </div>
       )}
     </article>

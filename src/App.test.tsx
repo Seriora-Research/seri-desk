@@ -260,6 +260,10 @@ describe("App desktop shell", () => {
       expect(within(alphaRow).getByText("Alpha v2")).toBeInTheDocument();
     });
 
+    expect(
+      within(alphaRow).queryByLabelText("Add folder path to Alpha v2"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(within(alphaRow).getByRole("button", { name: /enter path manually/i }));
     fireEvent.change(within(alphaRow).getByLabelText("Add folder path to Alpha v2"), {
       target: { value: "/work/beta" },
     });

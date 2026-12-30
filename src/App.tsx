@@ -339,6 +339,9 @@ export function App({ store = useAppStore }: AppProps) {
           store.getState().handleScheduleRunUpdated(payload);
         },
       ),
+      sub<unknown>("seri:sync-data-pulled", () => {
+        void store.getState().refreshSyncedWorkspaceData();
+      }),
     ];
 
     const unsubRemote =
@@ -348,9 +351,17 @@ export function App({ store = useAppStore }: AppProps) {
           })
         : () => {};
 
+    const unsubSync =
+      runtime === "desktop"
+        ? store.getState().subscribeSyncStatusEvents((status) => {
+            store.getState().handleSyncStatusChanged(status);
+          })
+        : () => {};
+
     return () => {
       for (const unlisten of unlisteners) unlisten();
       unsubRemote();
+      unsubSync();
     };
   }, [store]);
 
