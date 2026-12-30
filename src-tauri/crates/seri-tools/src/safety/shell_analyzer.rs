@@ -44,6 +44,7 @@ pub struct ShellAnalysis {
     pub catastrophic_hit: Option<CatastrophicHit>,
     pub named_paths: Vec<PathBuf>,
     pub has_opaque_target: bool,
+    pub has_stateful_shell_mutation: bool,
 }
 
 struct ShellPatterns {
@@ -1083,10 +1084,14 @@ pub fn analyze_shell_command_in_dir(
     let mut quoting_widened = false;
     let mut has_opaque_destructive_target = false;
     let mut has_opaque_target = false;
+    let mut has_stateful_shell_mutation = false;
 
     let segments = split_simple_commands(&scanned);
     for segment in &segments {
         let segment_unmasked = strip_powershell_backtick_escapes(segment);
+        if segment_mutates_shell_dispatch(&segment_unmasked) {
+            has_stateful_shell_mutation = true;
+        }
         let seg_destructive = destructive_kind_of(segment).is_some()
             || destructive_kind_of(&segment_unmasked).is_some();
         if seg_destructive {
@@ -1169,7 +1174,52 @@ pub fn analyze_shell_command_in_dir(
         catastrophic_hit,
         named_paths,
         has_opaque_target,
+        has_stateful_shell_mutation,
     }
+}
+
+fn segment_mutates_shell_dispatch(segment: &str) -> bool {
+    let tokens = tokens_in_order(segment);
+    let Some((first_raw, _)) = tokens.first() else {
+        return false;
+    };
+    let verb = normalize_command_verb(first_raw);
+    if matches!(
+        verb.as_str(),
+        "alias" | "unalias" | "set-alias" | "new-alias" | "sal" | "function" | "source" | "."
+    ) {
+        return true;
+    }
+    // Check `export` / `$env:` assignments targeting dangerous loader, PATH, or shell-hook variables.
+    const STATEFUL_DISPATCH_VARS: &[&str] = &[
+        "PATH",
+        "PATHEXT",
+        "IFS",
+        "BASH_ENV",
+        "ENV",
+        "ZDOTDIR",
+        "FPATH",
+        "PSMODULEPATH",
+        "PROMPT_COMMAND",
+    ];
+    if matches!(verb.as_str(), "export" | "set" | "setenv") {
+        let upper_seg = segment.to_ascii_uppercase();
+        if seri_core::DANGEROUS_CHILD_ENV_VARS
+            .iter()
+            .chain(STATEFUL_DISPATCH_VARS.iter())
+            .any(|v| upper_seg.contains(&format!("{v}=")))
+        {
+            return true;
+        }
+    }
+    let upper_first = first_raw.to_ascii_uppercase();
+    if upper_first.starts_with("$ENV:") || upper_first.contains("FUNCTION:") {
+        return true;
+    }
+    seri_core::DANGEROUS_CHILD_ENV_VARS
+        .iter()
+        .chain(STATEFUL_DISPATCH_VARS.iter())
+        .any(|v| upper_first.starts_with(&format!("{v}=")))
 }
 
 fn detect_catastrophic(

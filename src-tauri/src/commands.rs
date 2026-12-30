@@ -24,10 +24,11 @@ use seri_storage::models::{
     UpdateProjectInput, UpdateScheduleInput, UpsertLocalModelOverrideInput,
 };
 use seri_storage::secrets::SecretKey;
+use seri_terminal::{ShellProfile, TerminalMeta, TerminalSize, TerminalStreamEvent};
 use seri_tools::{
     BackgroundProcessLogsView, BackgroundProcessSummary, BrowserConfig, BrowserRuntimeStatus,
-    LspConfig, LspStatusOverview, PermissionMode, PermissionPolicy, WorktreeApplyOutcome,
-    WorktreeStatusView,
+    LspConfig, LspStatusOverview, PermissionMode, PermissionPolicy, TerminalToolConfig,
+    WorktreeApplyOutcome, WorktreeStatusView,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -225,6 +226,7 @@ pub async fn update_project(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_project(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.terminals.close_for_project(&id).await;
     let deleted_sessions = run_blocking(&state, move |state| {
         if let Ok(project_sessions) = state.db.list_sessions(&id) {
             for session in project_sessions {
@@ -402,6 +404,7 @@ pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<()
     state.set_compaction_hold(&id, None);
     state.stop_browser_screencast_task(&id).await;
     state.browser.close_session(&id).await;
+    state.terminals.close_for_session(&id).await;
     run_blocking(&state, move |state| {
         cleanup_session_worktree_best_effort(&state, &id);
         delete_session_permission_mode(&state.db, &id);
@@ -1206,6 +1209,12 @@ pub async fn restore_checkpoint(
     session_id: String,
     checkpoint_id: String,
 ) -> Result<RestoreOutcome, String> {
+    if state.terminals.has_running_agent_command(&session_id) {
+        return Err(
+            "Cannot restore checkpoint while an agent terminal command is running in this session; stop or cancel it first."
+                .to_string(),
+        );
+    }
     let db = state.db.clone();
     let checkpoints = std::sync::Arc::clone(&state.checkpoints);
     let eol_cache = std::sync::Arc::clone(&state.eol_cache);
@@ -1230,6 +1239,12 @@ pub async fn undo_last_checkpoint(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<RestoreOutcome, String> {
+    if state.terminals.has_running_agent_command(&session_id) {
+        return Err(
+            "Cannot undo checkpoint while an agent terminal command is running in this session; stop or cancel it first."
+                .to_string(),
+        );
+    }
     let db = state.db.clone();
     let checkpoints = std::sync::Arc::clone(&state.checkpoints);
     let eol_cache = std::sync::Arc::clone(&state.eol_cache);
@@ -1249,6 +1264,12 @@ pub async fn undo_to_message(
     message_seq: u32,
 ) -> Result<UndoToMessageOutcome, String> {
     let trimmed = session_id.trim().to_string();
+    if state.terminals.has_running_agent_command(&trimmed) {
+        return Err(
+            "Cannot undo while an agent terminal command is running in this session; stop or cancel it first."
+                .to_string(),
+        );
+    }
     let Some(_guard) = state
         .turns
         .acquire(&trimmed, CancellationToken::new())
@@ -2270,7 +2291,9 @@ pub async fn dismiss_recovery_task(
 pub fn list_background_processes(
     state: State<'_, AppState>,
 ) -> Result<Vec<BackgroundProcessSummary>, String> {
-    Ok(state.bg_processes.list())
+    Ok(crate::terminal::list_projected_bg_processes(
+        &state.terminals,
+    ))
 }
 
 #[tauri::command]
@@ -2280,36 +2303,209 @@ pub fn get_background_process_logs(
     process_id: String,
     tail_lines: Option<u32>,
 ) -> Result<BackgroundProcessLogsView, String> {
+    crate::terminal::get_projected_bg_logs(&state.terminals, &process_id, tail_lines)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_background_process(
+    state: State<'_, AppState>,
+    process_id: String,
+) -> Result<Vec<BackgroundProcessSummary>, String> {
     state
-        .bg_processes
-        .get_logs(&process_id, tail_lines.map(|n| n as usize))
+        .terminals
+        .close_terminal(&process_id)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(crate::terminal::list_projected_bg_processes(
+        &state.terminals,
+    ))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_background_process(
+    state: State<'_, AppState>,
+    process_id: String,
+) -> Result<Vec<BackgroundProcessSummary>, String> {
+    let _ = state.terminals.close_terminal(&process_id).await;
+    Ok(crate::terminal::list_projected_bg_processes(
+        &state.terminals,
+    ))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn terminal_list_shells(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<Vec<ShellProfile>, String> {
+    let do_refresh = refresh.unwrap_or(false);
+    run_blocking(&state, move |state| {
+        Ok(crate::terminal::list_shells_impl(&state, do_refresh))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_list(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<Vec<TerminalMeta>, String> {
+    Ok(state.terminals.list(project_id.as_deref()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn terminal_create(
+    state: State<'_, AppState>,
+    input: crate::terminal::TerminalCreateInput,
+) -> Result<TerminalMeta, String> {
+    run_blocking(&state, move |state| {
+        crate::terminal::create_user_terminal_impl(&state, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_attach(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<TerminalStreamEvent>,
+) -> Result<TerminalMeta, String> {
+    crate::terminal::attach_terminal_impl(&state, &terminal_id, cols, rows, on_event)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_detach(state: State<'_, AppState>, terminal_id: String) -> Result<(), String> {
+    state
+        .terminals
+        .detach_stream(&terminal_id)
         .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn stop_background_process(
+pub fn terminal_write_user(
     state: State<'_, AppState>,
-    process_id: String,
-) -> Result<Vec<BackgroundProcessSummary>, String> {
+    terminal_id: String,
+    data: String,
+    expected_epoch: Option<u32>,
+) -> Result<(), String> {
     state
-        .bg_processes
-        .stop(&process_id)
-        .map_err(|err| err.to_string())?;
-    Ok(state.bg_processes.list())
+        .terminals
+        .dispatch_user_input(&terminal_id, expected_epoch.map(u64::from), data.as_bytes())
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn dismiss_background_process(
+pub fn terminal_resize(
     state: State<'_, AppState>,
-    process_id: String,
-) -> Result<Vec<BackgroundProcessSummary>, String> {
+    terminal_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
     state
-        .bg_processes
-        .dismiss(&process_id)
-        .map_err(|err| err.to_string())?;
-    Ok(state.bg_processes.list())
+        .terminals
+        .resize(&terminal_id, TerminalSize { cols, rows })
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_ack(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    seq: u32,
+    acked_bytes: u32,
+) -> Result<(), String> {
+    state
+        .terminals
+        .ack_stream(&terminal_id, u64::from(seq), acked_bytes)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_take_control(
+    state: State<'_, AppState>,
+    terminal_id: String,
+) -> Result<TerminalMeta, String> {
+    state
+        .terminals
+        .take_control(&terminal_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_hand_back(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    session_id: String,
+) -> Result<TerminalMeta, String> {
+    state
+        .terminals
+        .hand_back_to_agent(&terminal_id, &session_id)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_set_share(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    allow_agent_observe: bool,
+) -> Result<TerminalMeta, String> {
+    state
+        .terminals
+        .set_user_share_with_agent(&terminal_id, allow_agent_observe)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn terminal_signal(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    action: String,
+) -> Result<(), String> {
+    let sig = crate::terminal::parse_terminal_signal(&action)?;
+    state
+        .terminals
+        .send_signal(&terminal_id, sig)
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn terminal_close(state: State<'_, AppState>, terminal_id: String) -> Result<(), String> {
+    state
+        .terminals
+        .close_terminal(&terminal_id)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_terminal_config(state: State<'_, AppState>) -> Result<TerminalToolConfig, String> {
+    Ok(crate::terminal::load_terminal_config(&state.db))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_terminal_config(
+    state: State<'_, AppState>,
+    config: TerminalToolConfig,
+) -> Result<TerminalToolConfig, String> {
+    crate::terminal::save_terminal_config(&state.db, &config)
 }
 
 #[tauri::command]

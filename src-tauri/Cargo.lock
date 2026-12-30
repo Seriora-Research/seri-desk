@@ -5117,6 +5117,7 @@ dependencies = [
  "seri-extensions",
  "seri-providers",
  "seri-storage",
+ "seri-terminal",
  "seri-tools",
  "seri-voice",
  "specta",
@@ -5211,7 +5212,7 @@ dependencies = [
 
 [[package]]
 name = "seri-terminal"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -5253,6 +5254,7 @@ dependencies = [
  "seri-core",
  "seri-providers",
  "seri-storage",
+ "seri-terminal",
  "similar",
  "specta",
  "specta-typescript",

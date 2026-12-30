@@ -29,6 +29,11 @@ pub enum SecretKind {
     LinearToken,
     WebhookUrl,
     GitlabPat,
+    NpmToken,
+    PypiToken,
+    HuggingFaceToken,
+    GcpOauthToken,
+    AgeSecretKey,
     Jwt,
     PrivateKey,
     Bearer,
@@ -54,6 +59,11 @@ impl SecretKind {
             Self::LinearToken => "linear-token",
             Self::WebhookUrl => "webhook-url",
             Self::GitlabPat => "gitlab-pat",
+            Self::NpmToken => "npm-token",
+            Self::PypiToken => "pypi-token",
+            Self::HuggingFaceToken => "huggingface-token",
+            Self::GcpOauthToken => "gcp-oauth-token",
+            Self::AgeSecretKey => "age-secret-key",
             Self::Jwt => "jwt",
             Self::PrivateKey => "private-key",
             Self::Bearer => "bearer",
@@ -196,6 +206,41 @@ const SECRET_SHAPE_SPECS: &[SecretShapeSpec] = &[
         kind: SecretKind::GitlabPat,
         pattern: r"\bglpat-[A-Za-z0-9_-]{20,}",
         tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::NpmToken,
+        pattern: r"\bnpm_[A-Za-z0-9]{36}\b",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::PypiToken,
+        pattern: r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::HuggingFaceToken,
+        pattern: r"\bhf_[A-Za-z0-9]{30,}\b",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::GcpOauthToken,
+        pattern: r"\bya29\.[A-Za-z0-9_-]{20,}",
+        tail: true,
+        uses_capture: false,
+        accept: None,
+    },
+    SecretShapeSpec {
+        kind: SecretKind::AgeSecretKey,
+        pattern: r"(?i)\bage-secret-key-1[a-z0-9]{58}\b",
+        tail: false,
         uses_capture: false,
         accept: None,
     },
@@ -1267,6 +1312,11 @@ mod tests {
             concat!("https://hooks.slack.", "com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"),
             concat!("https://discord.", "com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz123456"),
             "glpat-1234567890abcdefghij_56_78",
+            "npm_1234567890abcdefghijklmnopqrstuvwxyz",
+            "pypi-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkw",
+            "hf_1234567890abcdefghijklmnopqrstuvwxyz",
+            "ya29.a0AfH6SMC1234567890abcdefghijklmnopqrstuvwxyz1234567890",
+            "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
             "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPtestkeymaterial\n-----END EC PRIVATE KEY-----",
             "-----BEGIN PRIVATE KEY-----\nunclosed_payload_1234567890",
@@ -1384,11 +1434,11 @@ mod tests {
             }
         }
 
-        // Confirm all 19 pattern+withheld SecretKind variants were exercised in differential parity testing.
+        // Confirm all 24 pattern+withheld SecretKind variants were exercised in differential parity testing.
         assert_eq!(
             seen_kinds.len(),
-            19,
-            "expected all 19 pattern+withheld SecretKind variants, got {seen_kinds:?}"
+            24,
+            "expected all 24 pattern+withheld SecretKind variants, got {seen_kinds:?}"
         );
     }
 

@@ -28,6 +28,10 @@ const NON_REPLAYABLE_TOOLS: &[&str] = &[
     SPAWN_AGENT_SESSION_TOOL_NAME,
     SEND_SESSION_MESSAGE_TOOL_NAME,
     "skill",
+    "terminal_send_input",
+    "terminal_read",
+    "terminal_list",
+    "terminal_request_human",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -143,13 +147,13 @@ fn normalize_shell_head(command: &str) -> String {
 
 fn canonical_step_shape(tool_name: &str, args: &Value) -> String {
     let trimmed = tool_name.trim();
-    if trimmed == "shell" {
+    if trimmed == "shell" || trimmed == "terminal_exec" {
         let cmd = args
             .get("command")
             .or_else(|| args.get("cmd"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        return format!("shell:{}", normalize_shell_head(cmd));
+        return format!("{trimmed}:{}", normalize_shell_head(cmd));
     }
     let Some(obj) = args.as_object() else {
         return trimmed.to_string();
