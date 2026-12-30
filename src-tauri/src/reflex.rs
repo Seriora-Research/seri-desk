@@ -804,23 +804,22 @@ pub(crate) async fn run_reflex_impl(
 }
 
 fn headless_reflex_policy(mut policy: PermissionPolicy) -> PermissionPolicy {
-    if !matches!(policy.mode, PermissionMode::Auto | PermissionMode::Turbo) {
-        let clamp_ask = |action: CategoryAction| match action {
-            CategoryAction::Ask => CategoryAction::Deny,
-            other => other,
-        };
-        policy.outside_project_read = clamp_ask(policy.outside_project_read);
-        policy.project_write = clamp_ask(policy.project_write);
-        policy.outside_project_write = clamp_ask(policy.outside_project_write);
-        policy.shell = clamp_ask(policy.shell);
-        policy.web_fetch = clamp_ask(policy.web_fetch);
-        policy.web_search = clamp_ask(policy.web_search);
-        policy.mcp = clamp_ask(policy.mcp);
-        policy.connector_read = clamp_ask(policy.connector_read);
-        policy.connector_write = clamp_ask(policy.connector_write);
-    } else if policy.outside_project_write == CategoryAction::Ask {
-        policy.outside_project_write = CategoryAction::Deny;
+    let clamp_ask = |action: CategoryAction| match action {
+        CategoryAction::Ask => CategoryAction::Deny,
+        other => other,
+    };
+    if policy.mode == PermissionMode::Turbo {
+        policy.mode = PermissionMode::Ask;
     }
+    policy.outside_project_read = CategoryAction::Deny;
+    policy.outside_project_write = CategoryAction::Deny;
+    policy.project_write = clamp_ask(policy.project_write);
+    policy.shell = clamp_ask(policy.shell);
+    policy.web_fetch = clamp_ask(policy.web_fetch);
+    policy.web_search = clamp_ask(policy.web_search);
+    policy.mcp = clamp_ask(policy.mcp);
+    policy.connector_read = clamp_ask(policy.connector_read);
+    policy.connector_write = clamp_ask(policy.connector_write);
     policy
 }
 
@@ -872,43 +871,110 @@ pub(crate) async fn run_reflex_scheduled_impl(
         state.hook_cache.clone(),
     ));
 
-    let tool_suite = Arc::new(
-        ToolSuite::new_with_http_client(
+    let tool_suite = {
+        let suite = ToolSuite::new_with_http_client(
             workspace_roots.clone(),
             effective_policy,
             InterruptGate::new(),
             state.web_http_client.clone(),
         )
+        .with_headless_deny_approvals(true)
         .with_eol_cache(Arc::clone(&state.eol_cache))
         .with_lsp_manager(Arc::clone(&state.lsp))
         .with_browser_manager(Arc::clone(&state.browser))
         .with_web_search_config(resolve_web_search_config(state))
         .with_checkpoint_store(Arc::clone(&state.checkpoints))
         .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
-        .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>),
-    );
+        .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);
+        suite
+            .set_turn_origin(seri_tools::TurnOrigin::Scheduled)
+            .await;
+        Arc::new(suite)
+    };
 
     let ui_state = state.clone();
     let timeout_dur = Duration::from_secs(u64::from(max_duration_seconds.max(1)));
-    let exec_fut = execute_reflex_with_deps(
+    let run_cancel = state.scheduler_cancel.child_token();
+    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let active_run_id: Arc<std::sync::Mutex<Option<String>>> =
+        Arc::new(std::sync::Mutex::new(None));
+
+    let timeout_cancel = run_cancel.clone();
+    let timeout_flag = Arc::clone(&timed_out);
+    let timeout_task = tokio::spawn(async move {
+        tokio::time::sleep(timeout_dur).await;
+        timeout_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        timeout_cancel.cancel();
+    });
+
+    let exec_fut = execute_reflex_with_deps_internal(
         state,
         &reflex,
         workspace_roots,
         BTreeMap::new(),
         tool_suite as Arc<dyn ToolExecutor>,
         None,
+        ReflexIsolationMode::Live,
+        None,
+        Some(run_cancel.clone()),
+        Some(Arc::clone(&active_run_id)),
         move |event| {
             ui_state.emit_ui_event(REFLEX_RUN_EVENT, &event);
         },
     );
 
-    match tokio::time::timeout(timeout_dur, exec_fut).await {
-        Ok(Ok(run)) => Ok(ScheduledReflexOutcome::Finished {
-            reflex_name,
-            run: Box::new(run),
-        }),
-        Ok(Err(err)) => Err(err),
-        Err(_) => Ok(ScheduledReflexOutcome::TimedOut { reflex_name }),
+    let grace_dur = timeout_dur.saturating_add(Duration::from_secs(5));
+    let outcome = tokio::time::timeout(grace_dur, exec_fut).await;
+    timeout_task.abort();
+
+    let did_timeout = timed_out.load(std::sync::atomic::Ordering::SeqCst);
+    match outcome {
+        Ok(Ok(run)) => {
+            if did_timeout {
+                let _ = state.db.finish_reflex_run(
+                    &run.id,
+                    &reflex.id,
+                    ReflexRunStatus::Failed,
+                    &run.step_results,
+                    run.total_duration_ms,
+                    run.total_tokens,
+                    run.healed_steps,
+                    run.patch_proposal_id.as_deref(),
+                );
+                Ok(ScheduledReflexOutcome::TimedOut { reflex_name })
+            } else {
+                Ok(ScheduledReflexOutcome::Finished {
+                    reflex_name,
+                    run: Box::new(run),
+                })
+            }
+        }
+        Ok(Err(err)) => {
+            if did_timeout {
+                Ok(ScheduledReflexOutcome::TimedOut { reflex_name })
+            } else {
+                Err(err)
+            }
+        }
+        Err(_) => {
+            run_cancel.cancel();
+            if let Some(run_id) = active_run_id.lock().ok().and_then(|guard| guard.clone()) {
+                if let Ok(mut guard) = state.reflex_cancels.lock() {
+                    guard.remove(&run_id);
+                }
+                let _ = state.db.finish_reflex_run(
+                    &run_id,
+                    &reflex.id,
+                    ReflexRunStatus::Failed,
+                    &[],
+                    timeout_dur.as_millis() as u64,
+                    0,
+                    0,
+                    None,
+                );
+            }
+            Ok(ScheduledReflexOutcome::TimedOut { reflex_name })
+        }
     }
 }
 
@@ -950,6 +1016,7 @@ fn resolve_reflex_execution_session_id(
     Ok(created.id)
 }
 
+#[cfg(test)]
 pub(crate) async fn execute_reflex_with_deps<F>(
     state: &AppState,
     reflex: &ReflexRecord,
@@ -991,6 +1058,39 @@ pub(crate) async fn execute_reflex_with_deps_isolated<F>(
 where
     F: Fn(ReflexRunEvent) + Send + Sync,
 {
+    execute_reflex_with_deps_internal(
+        state,
+        reflex,
+        workspace_roots,
+        provided_params,
+        executor,
+        healer,
+        isolation,
+        overlay,
+        None,
+        None,
+        on_event,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_reflex_with_deps_internal<F>(
+    state: &AppState,
+    reflex: &ReflexRecord,
+    workspace_roots: Vec<PathBuf>,
+    provided_params: BTreeMap<String, String>,
+    executor: Arc<dyn ToolExecutor>,
+    healer: Option<Arc<dyn ReflexStepHealer>>,
+    isolation: ReflexIsolationMode,
+    overlay: Option<Arc<WorkspaceOverlay>>,
+    external_cancel: Option<CancellationToken>,
+    active_run_id_slot: Option<Arc<std::sync::Mutex<Option<String>>>>,
+    on_event: F,
+) -> Result<ReflexRunRecord, String>
+where
+    F: Fn(ReflexRunEvent) + Send + Sync,
+{
     let mut resolved_params = BTreeMap::new();
     for param in &reflex.params {
         if let Some(val) = provided_params
@@ -1017,7 +1117,12 @@ where
         .db
         .insert_reflex_run(&reflex.id, &reflex.project_id, &resolved_params)
         .map_err(|err| err.to_string())?;
-    let cancel = CancellationToken::new();
+    if let Some(slot) = &active_run_id_slot {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(run.id.clone());
+        }
+    }
+    let cancel = external_cancel.unwrap_or_default();
     if let Ok(mut guard) = state.reflex_cancels.lock() {
         guard.insert(run.id.clone(), cancel.clone());
     }
@@ -2244,5 +2349,33 @@ mod tests {
         );
         let after_dismiss = list_reflex_suggestions_impl(&state, &project.id).unwrap();
         assert!(after_dismiss.is_empty());
+    }
+
+    #[test]
+    fn headless_reflex_policy_clamps_ask_and_downgrades_turbo() {
+        let turbo = PermissionPolicy {
+            mode: PermissionMode::Turbo,
+            outside_project_read: CategoryAction::Allow,
+            outside_project_write: CategoryAction::Allow,
+            project_write: CategoryAction::Ask,
+            shell: CategoryAction::Ask,
+            web_fetch: CategoryAction::Ask,
+            web_search: CategoryAction::Ask,
+            mcp: CategoryAction::Ask,
+            connector_read: CategoryAction::Ask,
+            connector_write: CategoryAction::Ask,
+            ..PermissionPolicy::default()
+        };
+        let clamped = headless_reflex_policy(turbo);
+        assert_eq!(clamped.mode, PermissionMode::Ask);
+        assert_eq!(clamped.outside_project_read, CategoryAction::Deny);
+        assert_eq!(clamped.outside_project_write, CategoryAction::Deny);
+        assert_eq!(clamped.project_write, CategoryAction::Deny);
+        assert_eq!(clamped.shell, CategoryAction::Deny);
+        assert_eq!(clamped.web_fetch, CategoryAction::Deny);
+        assert_eq!(clamped.web_search, CategoryAction::Deny);
+        assert_eq!(clamped.mcp, CategoryAction::Deny);
+        assert_eq!(clamped.connector_read, CategoryAction::Deny);
+        assert_eq!(clamped.connector_write, CategoryAction::Deny);
     }
 }

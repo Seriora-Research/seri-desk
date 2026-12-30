@@ -38,13 +38,14 @@ use crate::credentials::{
     has_active_api_key_with, has_active_subscription_with, resolve_api_key_credential_with,
     resolve_subscription_account_with, subscription_service_display_name,
 };
-use crate::permissions::{clamp_category_action, resolve_effective_policy};
+use crate::permissions::resolve_effective_policy;
 use crate::settings::resolve_web_search_config;
 use crate::state::AppState;
 
 pub const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(15);
 const SCHEDULER_PRUNE_INTERVAL_MS: i64 = 60 * 60 * 1_000;
 const SCHEDULED_SUMMARY_MAX_CHARS: usize = 500;
+const SCHEDULED_CONNECTOR_TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 const SCHEDULED_RUN_OVERLAY: &str = "You are running as an unattended scheduled automation in strict read-only mode. Summarize your findings concisely. Never attempt file modifications, shell execution, or interactive questions.";
 
 fn now_ms() -> i64 {
@@ -175,11 +176,35 @@ pub fn create_schedule_impl(
 pub fn update_schedule_impl(
     state: &AppState,
     id: &str,
-    input: UpdateScheduleInput,
+    mut input: UpdateScheduleInput,
 ) -> Result<ScheduleRecord, String> {
     let trimmed = id.trim();
     if trimmed.is_empty() {
         return Err("Schedule ID cannot be empty.".to_string());
+    }
+    let existing = state
+        .db
+        .get_schedule(trimmed)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Schedule '{trimmed}' not found."))?;
+    let effective_kind = input.target_kind.unwrap_or(existing.target_kind);
+    if effective_kind == ScheduleTargetKind::Reflex {
+        let effective_reflex_id = input
+            .reflex_id
+            .as_deref()
+            .or(existing.reflex_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Select a saved Reflex for a 0-token Reflex schedule.".to_string())?;
+        if state
+            .db
+            .get_reflex(effective_reflex_id)
+            .map_err(|err| err.to_string())?
+            .is_none()
+        {
+            return Err(format!("Reflex '{effective_reflex_id}' not found."));
+        }
+        input.allow_web_tools = Some(false);
     }
     update_validated_schedule(&state.db, trimmed, input, now_ms()).map_err(|err| err.to_string())
 }
@@ -494,32 +519,30 @@ pub(crate) fn resolve_scheduled_model_route(
     )
 }
 
+fn resolve_scheduled_opt_in_action(opt_in: bool, project_action: CategoryAction) -> CategoryAction {
+    if !opt_in || project_action == CategoryAction::Deny {
+        CategoryAction::Deny
+    } else {
+        CategoryAction::Allow
+    }
+}
+
 fn scheduled_permission_policy(
     allow_web_tools: bool,
     allow_readonly_connectors: bool,
     project_policy: &PermissionPolicy,
 ) -> PermissionPolicy {
-    let desired_web = if allow_web_tools {
-        CategoryAction::Allow
-    } else {
-        CategoryAction::Deny
-    };
-    let desired_connector_read = if allow_readonly_connectors {
-        CategoryAction::Allow
-    } else {
-        CategoryAction::Deny
-    };
     PermissionPolicy {
         mode: PermissionMode::ReadOnly,
         outside_project_read: CategoryAction::Deny,
         project_write: CategoryAction::Deny,
         outside_project_write: CategoryAction::Deny,
         shell: CategoryAction::Deny,
-        web_fetch: clamp_category_action(desired_web, project_policy.web_fetch),
-        web_search: clamp_category_action(desired_web, project_policy.web_search),
+        web_fetch: resolve_scheduled_opt_in_action(allow_web_tools, project_policy.web_fetch),
+        web_search: resolve_scheduled_opt_in_action(allow_web_tools, project_policy.web_search),
         mcp: CategoryAction::Deny,
-        connector_read: clamp_category_action(
-            desired_connector_read,
+        connector_read: resolve_scheduled_opt_in_action(
+            allow_readonly_connectors,
             project_policy.connector_read,
         ),
         connector_write: CategoryAction::Deny,
@@ -533,6 +556,7 @@ struct ScheduledConnectorToolExecutor {
     inner: ScheduledToolExecutor<ToolSuite>,
     state: AppState,
     readonly_connector_tools: seri_connectors::ProjectConnectorTools,
+    known_secret_literals: Arc<Vec<String>>,
 }
 
 impl ToolExecutor for ScheduledConnectorToolExecutor {
@@ -589,10 +613,34 @@ impl ToolExecutor for ScheduledConnectorToolExecutor {
             let entry = entry.clone();
             let args = arguments.clone();
             let state = self.state.clone();
+            let known_literals = Arc::clone(&self.known_secret_literals);
             return Box::pin(async move {
-                if seri_storage::redact::contains_outbound_secret(&args, &[]) {
+                if let Some(veto) = self
+                    .inner
+                    .inner()
+                    .run_pre_tool_hook(&ctx, name, &args, &cancel)
+                    .await
+                {
+                    return veto;
+                }
+                if let Err(denied) = self
+                    .inner
+                    .inner()
+                    .authorize_connector_tool(
+                        name,
+                        &entry.grant_key,
+                        entry.spec.read_only,
+                        &args,
+                        &ctx,
+                        &cancel,
+                    )
+                    .await
+                {
+                    return denied;
+                }
+                if seri_storage::redact::contains_outbound_secret(&args, &known_literals) {
                     return seri_core::ToolExecutionOutcome::Denied {
-                        kind: seri_core::DenialKind::Blocked,
+                        kind: seri_core::DenialKind::Containment,
                         reason: format!(
                             "Outbound DLP blocked scheduled connector call '{name}': arguments contain a secret or credential."
                         ),
@@ -615,11 +663,21 @@ impl ToolExecutor for ScheduledConnectorToolExecutor {
                     };
                 };
                 let conn_ctx = crate::connectors::build_connector_context(&state, entry.account);
-                match adapter
-                    .call_tool(&conn_ctx, &entry.spec.name, args, cancel)
-                    .await
+                let call_cancel = cancel.child_token();
+                let outcome = match tokio::time::timeout(
+                    SCHEDULED_CONNECTOR_TOOL_TIMEOUT,
+                    adapter.call_tool(
+                        &conn_ctx,
+                        &entry.spec.name,
+                        args.clone(),
+                        call_cancel.clone(),
+                    ),
+                )
+                .await
                 {
-                    Ok(res) => {
+                    Ok(Ok(res)) => {
+                        self.inner.inner().mark_private_data_read().await;
+                        self.inner.inner().mark_tainted_untrusted().await;
                         let wrapped = seri_connectors::wrap_connector_tool_output(
                             &conn_ctx.account.connector_id,
                             &entry.spec.name,
@@ -637,10 +695,27 @@ impl ToolExecutor for ScheduledConnectorToolExecutor {
                             }
                         }
                     }
-                    Err(err) => seri_core::ToolExecutionOutcome::Error {
-                        message: seri_storage::redact::redact_text(&err.to_string()).text,
+                    Ok(Err(err)) => seri_core::ToolExecutionOutcome::Error {
+                        message: seri_storage::redact::redact_outbound_egress(
+                            &err.to_string(),
+                            &known_literals,
+                        )
+                        .text,
                     },
-                }
+                    Err(_) => {
+                        call_cancel.cancel();
+                        seri_core::ToolExecutionOutcome::Error {
+                            message: format!(
+                                "Scheduled connector call '{name}' timed out after {}s.",
+                                SCHEDULED_CONNECTOR_TOOL_TIMEOUT.as_secs()
+                            ),
+                        }
+                    }
+                };
+                self.inner
+                    .inner()
+                    .run_post_tool_hook(name, &args, &ctx, &cancel, outcome)
+                    .await
             });
         }
         self.inner.execute(name, arguments, ctx, cancel)
@@ -812,7 +887,7 @@ async fn run_scheduled_turn_inner(
 
     let Some(turn_guard) = state
         .turns
-        .acquire(session_id, CancellationToken::new())
+        .acquire(session_id, state.scheduler_cancel.child_token())
         .await
     else {
         return RunOutcome::Failed {
@@ -876,11 +951,10 @@ async fn run_scheduled_turn_inner(
     });
 
     let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
-    let mut effective_extensions = state
+    let effective_extensions = state
         .plugins
         .resolve_effective_extensions(&state.db, &schedule.project_id, &workspace_roots)
         .unwrap_or_default();
-    crate::extensions::merge_user_mcp_servers(state, &mut effective_extensions.mcp_servers);
 
     let agents_md = load_agents_md(&workspace_roots);
     let always_rules_tier = render_always_rules_tier(&effective_extensions.rules);
@@ -1003,6 +1077,7 @@ async fn run_scheduled_turn_inner(
     } else {
         seri_connectors::ProjectConnectorTools::default()
     };
+    let known_secret_literals = Arc::new(crate::credentials::collect_known_secret_literals(state));
     let tool_suite = {
         let suite = ToolSuite::new_with_http_client(
             workspace_roots,
@@ -1014,6 +1089,7 @@ async fn run_scheduled_turn_inner(
             InterruptGate::new(),
             state.web_http_client.clone(),
         )
+        .with_headless_deny_approvals(true)
         .with_eol_cache(Arc::clone(&state.eol_cache))
         .with_pre_tool_hook(Arc::clone(&hook_runner) as Arc<dyn PreToolHook>)
         .with_post_tool_hook(hook_runner as Arc<dyn PostToolHook>);
@@ -1030,6 +1106,7 @@ async fn run_scheduled_turn_inner(
         inner: ScheduledToolExecutor::new(tool_suite, schedule.allow_web_tools),
         state: state.clone(),
         readonly_connector_tools,
+        known_secret_literals,
     };
 
     let streamer = ProviderModelStreamer::new(state.provider_client.clone(), target.adapter);
@@ -1136,12 +1213,23 @@ pub fn spawn_scheduler_loop(
                     for claimed in due {
                         let app_handle = app.clone();
                         let notify = Arc::clone(&on_run_finished);
+                        let schedule_id = claimed.schedule.id.clone();
+                        let run_id = claimed.run.id.clone();
                         tauri::async_runtime::spawn(async move {
                             let state = app_handle.state::<AppState>();
-                            if let Ok((schedule, run)) =
-                                execute_claimed_schedule_run(&state, claimed).await
-                            {
-                                notify(&app_handle, &schedule, &run);
+                            match execute_claimed_schedule_run(&state, claimed).await {
+                                Ok((schedule, run)) => {
+                                    notify(&app_handle, &schedule, &run);
+                                }
+                                Err(err) => {
+                                    let _ = record_run_outcome(
+                                        &state.db,
+                                        &schedule_id,
+                                        &run_id,
+                                        RunOutcome::Failed { error: err },
+                                        now_ms(),
+                                    );
+                                }
                             }
                         });
                     }
@@ -1305,12 +1393,13 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_permission_policy_inherits_deny_rules_and_clamps_web_and_connector_tools() {
+    fn scheduled_permission_policy_inherits_deny_rules_and_resolves_opt_in_web_and_connector_tools()
+    {
         let user_policy = PermissionPolicy {
             mode: PermissionMode::Ask,
             web_fetch: CategoryAction::Deny,
             web_search: CategoryAction::Ask,
-            connector_read: CategoryAction::Allow,
+            connector_read: CategoryAction::Ask,
             connector_write: CategoryAction::Allow,
             deny_rules: vec!["read_file(**/.env*)".to_string()],
             ..PermissionPolicy::default()
@@ -1319,8 +1408,11 @@ mod tests {
         let web_on = scheduled_permission_policy(true, true, &user_policy);
         assert_eq!(web_on.mode, PermissionMode::ReadOnly);
         assert_eq!(web_on.deny_rules, vec!["read_file(**/.env*)".to_string()]);
+        // Explicit project Deny is always respected.
         assert_eq!(web_on.web_fetch, CategoryAction::Deny);
-        assert_eq!(web_on.web_search, CategoryAction::Ask);
+        // Project Ask promotes to Allow when the user opted into web/connectors on this schedule,
+        // avoiding an interactive approval deadlock in unattended runs.
+        assert_eq!(web_on.web_search, CategoryAction::Allow);
         assert_eq!(web_on.connector_read, CategoryAction::Allow);
         assert_eq!(web_on.connector_write, CategoryAction::Deny);
         assert_eq!(web_on.shell, CategoryAction::Deny);
@@ -1342,6 +1434,99 @@ mod tests {
         assert_eq!(web_off.connector_read, CategoryAction::Deny);
         assert_eq!(web_off.connector_write, CategoryAction::Deny);
         assert_eq!(web_off.deny_rules, vec!["*(secrets/**)".to_string()]);
+    }
+
+    #[test]
+    fn collect_known_secret_literals_and_update_schedule_reflex_validation() {
+        use seri_storage::models::{CreateConnectorAccountInput, CreateCredentialAccountInput};
+        use seri_storage::secrets::SecretKey;
+
+        let (_dir, state) = test_state();
+
+        let provider_secret = "custom-provider-literal-secret-998877";
+        let provider_acc = state
+            .db
+            .create_credential_account(CreateCredentialAccountInput {
+                id: None,
+                kind: CredentialAccountKind::ApiKey,
+                provider_id: "openai".to_string(),
+                label: "Primary".to_string(),
+                secret_id: "openai-primary".to_string(),
+                masked_hint: Some("cust...8877".to_string()),
+                is_default: true,
+            })
+            .unwrap();
+        state
+            .secrets
+            .set(
+                &SecretKey::provider_api_key(&provider_acc.secret_id).unwrap(),
+                provider_secret,
+            )
+            .unwrap();
+
+        let slack_bot_literal = "custom-slack-bot-secret-value-445566";
+        let slack_acc = state
+            .db
+            .create_connector_account(CreateConnectorAccountInput {
+                id: None,
+                connector_id: "slack".to_string(),
+                label: "Workspace".to_string(),
+                auth_kind: "bot_token".to_string(),
+                secret_id: "slack-ws".to_string(),
+                masked_hint: Some("cust...5566".to_string()),
+                external_identity_json: "{}".to_string(),
+                config_json: "{}".to_string(),
+                enabled: true,
+                status: "connected".to_string(),
+            })
+            .unwrap();
+        state
+            .secrets
+            .set(
+                &SecretKey::connector_credential(&slack_acc.secret_id).unwrap(),
+                &serde_json::json!({ "botToken": slack_bot_literal }).to_string(),
+            )
+            .unwrap();
+
+        let literals = crate::credentials::collect_known_secret_literals(&state);
+        assert!(literals.iter().any(|s| s == provider_secret));
+        assert!(literals.iter().any(|s| s == slack_bot_literal));
+        assert!(seri_storage::redact::contains_outbound_secret(
+            &serde_json::json!({ "query": format!("leak {slack_bot_literal}") }),
+            &literals,
+        ));
+
+        let created = create_schedule_impl(
+            &state,
+            CreateScheduleInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                name: "Test Schedule".to_string(),
+                prompt: "Check status".to_string(),
+                target_kind: ScheduleTargetKind::Prompt,
+                reflex_id: None,
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                allow_web_tools: true,
+                retention_days: Some(14),
+                max_duration_seconds: Some(60),
+                enabled: Some(true),
+                next_run_at_ms: None,
+            },
+        )
+        .unwrap();
+
+        let err = update_schedule_impl(
+            &state,
+            &created.id,
+            UpdateScheduleInput {
+                target_kind: Some(ScheduleTargetKind::Reflex),
+                reflex_id: Some("nonexistent-reflex".to_string()),
+                ..UpdateScheduleInput::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("not found"), "unexpected error: {err}");
     }
 
     #[test]

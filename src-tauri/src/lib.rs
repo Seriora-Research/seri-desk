@@ -313,6 +313,10 @@ pub fn run() {
                         api.prevent_close();
                         let _ = window.hide();
                     } else {
+                        state
+                            .quitting
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                        state.scheduler_cancel.cancel();
                         state.trajectories.flush_blocking_if_outside_runtime();
                         let acp = state.acp.clone();
                         let lsp = state.lsp.clone();
