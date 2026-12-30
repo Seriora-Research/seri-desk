@@ -1168,6 +1168,8 @@ pub struct ScheduleRecord {
     pub target_kind: ScheduleTargetKind,
     #[serde(default)]
     pub reflex_id: Option<String>,
+    #[serde(default)]
+    pub reflex_params: std::collections::BTreeMap<String, String>,
     pub cadence_kind: ScheduleCadenceKind,
     pub cadence_value: String,
     pub timezone: String,
@@ -1225,6 +1227,8 @@ pub struct CreateScheduleInput {
     pub target_kind: ScheduleTargetKind,
     #[serde(default)]
     pub reflex_id: Option<String>,
+    #[serde(default)]
+    pub reflex_params: Option<std::collections::BTreeMap<String, String>>,
     pub cadence_kind: ScheduleCadenceKind,
     pub cadence_value: String,
     pub timezone: Option<String>,
@@ -1263,6 +1267,8 @@ pub struct UpdateScheduleInput {
     pub prompt: Option<String>,
     pub target_kind: Option<ScheduleTargetKind>,
     pub reflex_id: Option<String>,
+    #[serde(default)]
+    pub reflex_params: Option<std::collections::BTreeMap<String, String>>,
     pub cadence_kind: Option<ScheduleCadenceKind>,
     pub cadence_value: Option<String>,
     pub timezone: Option<String>,
@@ -2370,6 +2376,19 @@ pub struct ConnectorBindingRecord {
     pub created_at_ms: i64,
     #[specta(type = Number)]
     pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueIntegrationWatcher {
+    pub session_id: String,
+    pub project_id: String,
+    pub connector_id: String,
+    pub account_id: Option<String>,
+    pub scope_label: String,
+    pub read_only: bool,
+    pub watch_interval_mins: u32,
+    pub digest_summary: String,
+    pub digest_updated_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

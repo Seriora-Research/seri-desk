@@ -4861,6 +4861,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         prompt: targetKind === "reflex" ? prompt : prompt,
         targetKind,
         reflexId: targetKind === "reflex" ? reflexId : null,
+        reflexParams: targetKind === "reflex" ? (input.reflexParams ?? {}) : {},
         cadenceKind: input.cadenceKind,
         cadenceValue,
         timezone: input.timezone?.trim() || "UTC",
@@ -4921,6 +4922,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         prompt: input.prompt != null ? input.prompt.trim() : existing.prompt,
         targetKind: nextTargetKind,
         reflexId: nextReflexId,
+        reflexParams:
+          nextTargetKind === "reflex" ? (input.reflexParams ?? existing.reflexParams) : {},
         cadenceKind: input.cadenceKind ?? existing.cadenceKind,
         cadenceValue:
           input.cadenceValue != null ? input.cadenceValue.trim() : existing.cadenceValue,

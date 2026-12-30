@@ -20,7 +20,8 @@ const SCHEDULE_COLUMNS: &str =
     pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id,
     misfire_policy, misfire_window_seconds, model_provider, model_id,
     credential_kind, credential_id, reasoning_effort,
-    capability_grants_json, delivery_targets_json, notify_only_on_actionable";
+    capability_grants_json, delivery_targets_json, notify_only_on_actionable,
+    reflex_params_json";
 
 const SCHEDULE_RUN_COLUMNS: &str = "id, schedule_id, project_id, session_id, status,
     trigger_reason, started_at_ms, finished_at_ms, summary, error,
@@ -164,8 +165,13 @@ impl Database {
         let capability_grants = input.capability_grants.unwrap_or_default();
         let delivery_targets = input.delivery_targets.unwrap_or_default();
         let notify_only_on_actionable = input.notify_only_on_actionable.unwrap_or(false);
+        let reflex_params = match target_kind {
+            ScheduleTargetKind::Reflex => input.reflex_params.unwrap_or_default(),
+            ScheduleTargetKind::Prompt => std::collections::BTreeMap::new(),
+        };
         let capability_grants_json = serde_json::to_string(&capability_grants)?;
         let delivery_targets_json = serde_json::to_string(&delivery_targets)?;
+        let reflex_params_json = serde_json::to_string(&reflex_params)?;
         let redacted_name = redact_text(name).text;
         let redacted_prompt = if prompt.is_empty() {
             String::new()
@@ -188,9 +194,10 @@ impl Database {
                  pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id,
                  misfire_policy, misfire_window_seconds, model_provider, model_id,
                  credential_kind, credential_id, reasoning_effort,
-                 capability_grants_json, delivery_targets_json, notify_only_on_actionable
+                 capability_grants_json, delivery_targets_json, notify_only_on_actionable,
+                 reflex_params_json
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 0, NULL, NULL, ?14, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 0, NULL, NULL, ?14, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
             params![
                 id,
                 project_id,
@@ -218,6 +225,7 @@ impl Database {
                 capability_grants_json,
                 delivery_targets_json,
                 i64::from(notify_only_on_actionable),
+                reflex_params_json,
             ],
         )?;
 
@@ -228,6 +236,7 @@ impl Database {
             prompt: redacted_prompt,
             target_kind,
             reflex_id: normalized_reflex_id,
+            reflex_params,
             cadence_kind: input.cadence_kind,
             cadence_value: cadence_value.to_string(),
             timezone,
@@ -406,8 +415,13 @@ impl Database {
         let notify_only_on_actionable = input
             .notify_only_on_actionable
             .unwrap_or(existing.notify_only_on_actionable);
+        let reflex_params = match target_kind {
+            ScheduleTargetKind::Prompt => std::collections::BTreeMap::new(),
+            ScheduleTargetKind::Reflex => input.reflex_params.unwrap_or(existing.reflex_params),
+        };
         let capability_grants_json = serde_json::to_string(&capability_grants)?;
         let delivery_targets_json = serde_json::to_string(&delivery_targets)?;
+        let reflex_params_json = serde_json::to_string(&reflex_params)?;
         let enabled = input.enabled.unwrap_or(existing.enabled);
         let next_run_at_ms = input.next_run_at_ms.or(existing.next_run_at_ms);
         let now = now_ms();
@@ -436,8 +450,9 @@ impl Database {
                  reasoning_effort = ?20,
                  capability_grants_json = ?21,
                  delivery_targets_json = ?22,
-                 notify_only_on_actionable = ?23
-             WHERE id = ?24",
+                 notify_only_on_actionable = ?23,
+                 reflex_params_json = ?24
+             WHERE id = ?25",
             params![
                 name,
                 prompt,
@@ -462,6 +477,7 @@ impl Database {
                 capability_grants_json,
                 delivery_targets_json,
                 i64::from(notify_only_on_actionable),
+                reflex_params_json,
                 id,
             ],
         )?;
@@ -1007,10 +1023,13 @@ fn map_schedule_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRecord> {
     let grants_raw: String = row.get(28)?;
     let targets_raw: String = row.get(29)?;
     let notify_only_int: i64 = row.get(30)?;
+    let reflex_params_raw: String = row.get(31)?;
     let capability_grants: Vec<AutomationCapabilityGrant> =
         serde_json::from_str(&grants_raw).unwrap_or_default();
     let delivery_targets: Vec<AutomationDeliveryTarget> =
         serde_json::from_str(&targets_raw).unwrap_or_default();
+    let reflex_params: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&reflex_params_raw).unwrap_or_default();
 
     Ok(ScheduleRecord {
         id: row.get(0)?,
@@ -1019,6 +1038,7 @@ fn map_schedule_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRecord> {
         prompt: row.get(3)?,
         target_kind,
         reflex_id: row.get(20)?,
+        reflex_params,
         cadence_kind,
         cadence_value: row.get(5)?,
         timezone: row.get(6)?,
