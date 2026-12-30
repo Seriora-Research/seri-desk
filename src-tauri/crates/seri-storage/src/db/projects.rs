@@ -64,7 +64,19 @@ pub(super) const GET_SESSION_BY_ID_SQL: &str = concat!(session_select_sql!(), " 
 pub(super) const FIND_SESSION_BY_REF_SQL: &str = concat!(
     session_select_sql!(),
     " WHERE s.project_id = ?1
-        AND (s.id = ?2 OR LOWER(s.agent_name) = ?3)
+        AND (
+            s.id = ?2
+            OR LOWER(s.agent_name) = ?3
+            OR LOWER(sit.scope_label) = ?3
+            OR LOWER(s.title) = ?3
+        )
+      ORDER BY CASE
+            WHEN s.id = ?2 THEN 0
+            WHEN LOWER(s.agent_name) = ?3 THEN 1
+            WHEN LOWER(sit.scope_label) = ?3 THEN 2
+            ELSE 3
+        END,
+        s.updated_at_ms DESC
       LIMIT 1"
 );
 

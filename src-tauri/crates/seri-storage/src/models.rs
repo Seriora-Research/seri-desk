@@ -1214,6 +1214,8 @@ pub struct ScheduleRecord {
     #[serde(default)]
     pub reflex_id: Option<String>,
     #[serde(default)]
+    pub target_session_id: Option<String>,
+    #[serde(default)]
     pub reflex_params: std::collections::BTreeMap<String, String>,
     pub cadence_kind: ScheduleCadenceKind,
     pub cadence_value: String,

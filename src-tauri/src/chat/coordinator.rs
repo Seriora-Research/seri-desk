@@ -1307,6 +1307,22 @@ fn resolve_background_session_route(
             }
         }
     }
+    if let Ok(Some(project)) = state.db.get_project(&session.project_id) {
+        if let Some(def) = project.default_route {
+            if let Some(credential_kind) = parse_credential_kind(&def.credential_kind) {
+                return Some(SessionRouteSnapshot {
+                    provider_id: def.provider_id,
+                    model_id: def.model_id,
+                    credential_kind,
+                    credential_id: def.credential_id,
+                    reasoning_effort: def
+                        .reasoning_effort
+                        .as_deref()
+                        .and_then(parse_reasoning_effort),
+                });
+            }
+        }
+    }
     for mail in claimed_mail.iter().rev() {
         if let Some(ref from_id) = mail.from_session_id {
             if let Some(sender) = state.db.get_session(from_id).ok().flatten() {

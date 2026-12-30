@@ -592,4 +592,60 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     );
     expect(screen.getByTestId("composer-integration-rail")).toHaveTextContent("chan-alerts");
   });
+
+  it("configures and clears background Watch cadence on Tool/MCP sub-chats from modal and composer rail", async () => {
+    const client = createPreviewClient();
+    const project = await client.createProject({
+      name: "Watch UI Project",
+      roots: ["/workspace/watch-ui"],
+    });
+    const parent = await client.createSession({
+      projectId: project.id,
+      title: "Incident Room",
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+    fireEvent.click(await screen.findByTestId(`session-item-${parent.id}`));
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(parent.id);
+    });
+
+    fireEvent.click(screen.getByTestId("connected-threads-attach-pill"));
+    const modal = await screen.findByTestId("attach-integration-modal");
+    fireEvent.click(within(modal).getByTestId("attach-connector-option-sentry"));
+    fireEvent.change(within(modal).getByTestId("attach-integration-scope-input"), {
+      target: { value: "Prod Crashes" },
+    });
+    fireEvent.change(within(modal).getByTestId("attach-integration-watch-select"), {
+      target: { value: "30" },
+    });
+    fireEvent.click(within(modal).getByTestId("attach-integration-confirm-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("attach-integration-modal")).not.toBeInTheDocument();
+    });
+
+    const sentryChild = Object.values(store.getState().sessionsById).find(
+      (s) => s.parentSessionId === parent.id && s.integrationThread?.connectorId === "sentry",
+    );
+    expect(sentryChild?.integrationThread?.watchIntervalMins).toBe(30);
+
+    const railWatch = await screen.findByTestId("composer-watch-select");
+    expect(railWatch).toHaveValue("30");
+
+    // Change cadence to 60m, then turn Watch off.
+    fireEvent.change(railWatch, { target: { value: "60" } });
+    await waitFor(() => {
+      expect(
+        store.getState().sessionsById[sentryChild?.id ?? ""]?.integrationThread?.watchIntervalMins,
+      ).toBe(60);
+    });
+    fireEvent.change(railWatch, { target: { value: "" } });
+    await waitFor(() => {
+      expect(
+        store.getState().sessionsById[sentryChild?.id ?? ""]?.integrationThread?.watchIntervalMins,
+      ).toBeNull();
+    });
+  });
 });

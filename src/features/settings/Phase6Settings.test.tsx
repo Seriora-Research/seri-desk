@@ -18,6 +18,7 @@ const SAMPLE_SCHEDULE: ScheduleRecord_Serialize = {
   prompt: "Check workspace status and report anomalies.",
   targetKind: "prompt",
   reflexId: null,
+  targetSessionId: null,
   reflexParams: {},
   cadenceKind: "cron",
   cadenceValue: "0 2 * * *",

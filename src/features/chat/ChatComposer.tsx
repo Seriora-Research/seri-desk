@@ -275,6 +275,7 @@ interface ComposerIntegrationRailProps {
   onSelectSession: (sessionId: string, projectId: string) => Promise<void>;
   onAttachIntegration: (parentSessionId: string) => void;
   onToggleScopedTools: () => void;
+  onChangeWatchInterval: (mins: number | null) => void;
   onInheritParentRoute: () => void;
 }
 
@@ -286,6 +287,7 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
   onSelectSession,
   onAttachIntegration,
   onToggleScopedTools,
+  onChangeWatchInterval,
   onInheritParentRoute,
 }: ComposerIntegrationRailProps) {
   const meta = activeSession.integrationThread ?? null;
@@ -363,6 +365,23 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
                     RO
                   </span>
                 )}
+                <select
+                  aria-label={`Background watch cadence for ${activeSession.title}`}
+                  data-testid="composer-watch-select"
+                  title="Schedule periodic read-only checks on this integration using this sub-chat's pinned subscription"
+                  value={meta.watchIntervalMins ?? ""}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    onChangeWatchInterval(raw ? Number(raw) : null);
+                  }}
+                  className="ds-focus-ring h-5 shrink-0 cursor-pointer rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                >
+                  <option value="">Watch: Off</option>
+                  <option value="15">Watch: 15m</option>
+                  <option value="30">Watch: 30m</option>
+                  <option value="60">Watch: 1h</option>
+                  <option value="240">Watch: 4h</option>
+                </select>
               </>
             )}
             {integrationParent && (
@@ -422,6 +441,13 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
                     className="h-3 w-3 shrink-0"
                   />
                   <span className="max-w-[120px] truncate">{child.title}</span>
+                  {child.agentState === "working" && (
+                    <span
+                      aria-hidden="true"
+                      title={`${child.title} working`}
+                      className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--ds-status-blue)]"
+                    />
+                  )}
                   {childMeta.unreadCount > 0 && (
                     <span className="inline-flex min-w-[14px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1 font-mono text-[9px] leading-3.5 font-semibold text-[var(--ds-accent)]">
                       {childMeta.unreadCount}
@@ -1818,6 +1844,17 @@ export const ChatComposer = memo(function ChatComposer() {
     });
   }, [activeIntegrationMeta, activeSession, updateIntegrationThread]);
 
+  const handleChangeWatchInterval = useCallback(
+    (mins: number | null) => {
+      if (!activeSession || !activeIntegrationMeta) return;
+      void updateIntegrationThread({
+        sessionId: activeSession.id,
+        watchIntervalMins: mins,
+      });
+    },
+    [activeIntegrationMeta, activeSession, updateIntegrationThread],
+  );
+
   const handleInheritParentRoute = useCallback(() => {
     if (!activeSession || !activeIntegrationMeta) return;
     void inheritParentSessionRoute(activeSession.id);
@@ -1863,6 +1900,7 @@ export const ChatComposer = memo(function ChatComposer() {
           onSelectSession={selectSession}
           onAttachIntegration={openAttachIntegrationModal}
           onToggleScopedTools={handleToggleScopedTools}
+          onChangeWatchInterval={handleChangeWatchInterval}
           onInheritParentRoute={handleInheritParentRoute}
         />
       )}

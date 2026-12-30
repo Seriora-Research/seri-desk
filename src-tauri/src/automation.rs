@@ -1322,22 +1322,55 @@ pub async fn execute_claimed_schedule_run(
         return Ok(finished);
     }
 
-    let session = match state.db.create_automation_session(
-        &schedule.project_id,
-        Some(&format!("[Scheduled] {}", schedule.name)),
-    ) {
-        Ok(sess) => sess,
-        Err(err) => {
-            let outcome = RunOutcome::Failed {
-                error: format!("Failed to create scheduled session: {err}"),
-            };
-            let finished = record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
-                .map_err(|e| e.to_string())?;
-            emit_schedule_updated(state, &finished.0);
-            emit_schedule_run_updated(state, &schedule.id, &finished.1);
-            return Ok(finished);
-        }
-    };
+    let (session, is_target_integration_watch) =
+        if let Some(ref target_sid) = schedule.target_session_id {
+            match state.db.get_session(target_sid) {
+                Ok(Some(existing)) => {
+                    let is_integration = existing.integration_thread.is_some();
+                    (existing, is_integration)
+                }
+                Ok(None) => {
+                    let outcome = RunOutcome::Failed {
+                        error: format!("Target watch session '{target_sid}' no longer exists."),
+                    };
+                    let finished =
+                        record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                            .map_err(|e| e.to_string())?;
+                    emit_schedule_updated(state, &finished.0);
+                    emit_schedule_run_updated(state, &schedule.id, &finished.1);
+                    return Ok(finished);
+                }
+                Err(err) => {
+                    let outcome = RunOutcome::Failed {
+                        error: format!("Failed to load target watch session: {err}"),
+                    };
+                    let finished =
+                        record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                            .map_err(|e| e.to_string())?;
+                    emit_schedule_updated(state, &finished.0);
+                    emit_schedule_run_updated(state, &schedule.id, &finished.1);
+                    return Ok(finished);
+                }
+            }
+        } else {
+            match state.db.create_automation_session(
+                &schedule.project_id,
+                Some(&format!("[Scheduled] {}", schedule.name)),
+            ) {
+                Ok(sess) => (sess, false),
+                Err(err) => {
+                    let outcome = RunOutcome::Failed {
+                        error: format!("Failed to create scheduled session: {err}"),
+                    };
+                    let finished =
+                        record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                            .map_err(|e| e.to_string())?;
+                    emit_schedule_updated(state, &finished.0);
+                    emit_schedule_run_updated(state, &schedule.id, &finished.1);
+                    return Ok(finished);
+                }
+            }
+        };
 
     match mark_run_firing(
         &state.db,
@@ -1363,6 +1396,20 @@ pub async fn execute_claimed_schedule_run(
     }
 
     let outcome = run_scheduled_turn_inner(state, &schedule, &session.id, run_cancel, false).await;
+    if is_target_integration_watch {
+        let maybe_summary = match &outcome {
+            RunOutcome::Ok { summary } => Some(summary.as_str()),
+            RunOutcome::OkWithTelemetry { summary, .. } => Some(summary.as_str()),
+            _ => None,
+        };
+        if let Some(summary) = maybe_summary {
+            if !summary.trim().is_empty() {
+                let _ = state
+                    .db
+                    .update_integration_thread_digest(&session.id, summary, true);
+            }
+        }
+    }
     let finished = record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
         .map_err(|err| err.to_string())?;
     emit_schedule_updated(state, &finished.0);
@@ -1482,12 +1529,14 @@ pub async fn run_schedule_preview_impl(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn build_scheduled_connector_executor(
     state: &AppState,
     schedule: &ScheduleRecord,
     workspace_roots: &[PathBuf],
     effective_extensions: &seri_extensions::EffectiveExtensions,
     effective_policy: &PermissionPolicy,
+    target_integration_meta: Option<&seri_storage::models::IntegrationThreadMeta>,
     dry_run_preview: bool,
     cancel: &CancellationToken,
 ) -> (ScheduledConnectorToolExecutor, Arc<Vec<String>>) {
@@ -1575,8 +1624,36 @@ async fn build_scheduled_connector_executor(
         }
         combined
     } else if schedule.capability_grants.is_empty() {
-        seri_connectors::discover_project_connector_tools(&discovery_env, &schedule.project_id)
+        let scope_filter = target_integration_meta.and_then(|meta| {
+            if seri_connectors::custom_mcp_server_name(&meta.connector_id).is_some() {
+                None
+            } else {
+                Some(seri_connectors::ConnectorToolScopeFilter {
+                    account_id: if meta.scoped_tools_only {
+                        meta.account_id.clone()
+                    } else {
+                        None
+                    },
+                    connector_id: if meta.scoped_tools_only {
+                        Some(meta.connector_id.clone())
+                    } else {
+                        None
+                    },
+                    read_only_only: true,
+                })
+            }
+        });
+        if let Some(ref filter) = scope_filter {
+            seri_connectors::discover_session_connector_tools(
+                &discovery_env,
+                &schedule.project_id,
+                Some(filter),
+            )
             .await
+        } else {
+            seri_connectors::discover_project_connector_tools(&discovery_env, &schedule.project_id)
+                .await
+        }
     } else {
         seri_connectors::ProjectConnectorTools::default()
     };
@@ -1728,6 +1805,7 @@ async fn run_scheduled_reflex_inner(
         &workspace_roots,
         &effective_extensions,
         &effective_policy,
+        None,
         dry_run_preview,
         &run_cancel,
     )
@@ -1830,11 +1908,26 @@ async fn run_scheduled_turn_inner(
     run_cancel: CancellationToken,
     dry_run_preview: bool,
 ) -> RunOutcome {
-    let route = match resolve_scheduled_model_route_for_schedule(state, schedule) {
-        Ok(route) => route,
-        Err(error) => {
-            let kind = classify_scheduled_error(&error);
-            return RunOutcome::FailedWithKind { error, kind };
+    let target_session = state.db.get_session(session_id).ok().flatten();
+    let target_integration_meta = target_session
+        .as_ref()
+        .and_then(|s| s.integration_thread.clone());
+    let route = if target_integration_meta.is_some() {
+        match crate::connectors::resolve_bridged_turn_route(state, session_id, &schedule.project_id)
+        {
+            Ok(route) => route,
+            Err(error) => {
+                let kind = classify_scheduled_error(&error);
+                return RunOutcome::FailedWithKind { error, kind };
+            }
+        }
+    } else {
+        match resolve_scheduled_model_route_for_schedule(state, schedule) {
+            Ok(route) => route,
+            Err(error) => {
+                let kind = classify_scheduled_error(&error);
+                return RunOutcome::FailedWithKind { error, kind };
+            }
         }
     };
 
@@ -2016,6 +2109,7 @@ async fn run_scheduled_turn_inner(
         &workspace_roots,
         &effective_extensions,
         &effective_policy,
+        target_integration_meta.as_ref(),
         dry_run_preview,
         &cancel,
     )

@@ -4252,3 +4252,158 @@ async fn bridge_attach_creates_real_session_link_and_preserves_other_project_par
         Some(parent_b.id.as_str())
     );
 }
+
+#[tokio::test]
+async fn mcp_child_watch_syncs_real_schedule_and_parent_delegates_by_scope_label() {
+    let (_tmp, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Watch Delegation Test".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Release Room".to_string()),
+        })
+        .unwrap();
+
+    // 1. Attach Linear MCP sub-chat with watch_interval_mins = 30 -> real ScheduleRecord created.
+    let child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "linear".to_string(),
+            account_id: None,
+            scope_label: Some("Sprint 18".to_string()),
+            scoped_tools_only: Some(true),
+            read_only: true,
+            watch_interval_mins: Some(30),
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let sched = state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .expect("expected real watch schedule row in SQLite");
+    assert_eq!(sched.target_session_id.as_deref(), Some(child.id.as_str()));
+    assert_eq!(sched.cadence_value, "1800");
+    assert!(sched.enabled);
+
+    // 2. Updating watch interval to 60m updates the existing schedule in place.
+    let updated = crate::connectors::update_integration_thread_impl(
+        &state,
+        crate::connectors::UpdateIntegrationThreadCmdInput {
+            session_id: child.id.clone(),
+            scope_label: None,
+            scoped_tools_only: None,
+            read_only: None,
+            watch_interval_mins: Some(Some(60)),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        updated.integration_thread.unwrap().watch_interval_mins,
+        Some(60)
+    );
+    let sched_60 = state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sched_60.id, sched.id);
+    assert_eq!(sched_60.cadence_value, "3600");
+
+    // 3. Clearing watch via JSON `{"watchIntervalMins": null}` deserializes to Some(None) and removes schedule.
+    let clear_input: crate::connectors::UpdateIntegrationThreadCmdInput =
+        serde_json::from_value(json!({
+            "sessionId": child.id,
+            "scopeLabel": null,
+            "scopedToolsOnly": null,
+            "readOnly": null,
+            "watchIntervalMins": null
+        }))
+        .unwrap();
+    assert_eq!(clear_input.watch_interval_mins, Some(None));
+    let cleared = crate::connectors::update_integration_thread_impl(&state, clear_input).unwrap();
+    assert_eq!(
+        cleared.integration_thread.unwrap().watch_interval_mins,
+        None
+    );
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .is_none());
+
+    // 4. Parent can resolve and delegate a task directly to the integration child by its scope label ("Sprint 18").
+    let resolved = state
+        .db
+        .find_session_by_ref(&project.id, "Sprint 18")
+        .unwrap()
+        .expect("expected child lookup by scope label");
+    assert_eq!(resolved.id, child.id);
+
+    let parent_ctx = seri_core::ToolCallContext {
+        project_id: project.id.clone(),
+        session_id: parent.id.clone(),
+        workspace_roots: Vec::new(),
+        tool_call_id: "call-delegate".to_string(),
+    };
+    let delegated = coordinator::execute_send_session_message(
+        &state,
+        &parent_ctx,
+        &json!({
+            "target": "Sprint 18",
+            "kind": "task",
+            "body": "List P0 blockers in Sprint 18",
+            "wake": false
+        }),
+        0,
+        None,
+    );
+    match delegated {
+        seri_core::ToolExecutionOutcome::Ok { output, .. } => {
+            let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(parsed["toSessionId"], child.id);
+        }
+        other => panic!("expected Ok delegation to child by scope label, got {other:?}"),
+    }
+
+    // 5. Re-enabling watch and deleting child cascades delete to schedules via FK ON DELETE CASCADE.
+    crate::connectors::update_integration_thread_impl(
+        &state,
+        crate::connectors::UpdateIntegrationThreadCmdInput {
+            session_id: child.id.clone(),
+            scope_label: None,
+            scoped_tools_only: None,
+            read_only: None,
+            watch_interval_mins: Some(Some(15)),
+        },
+    )
+    .unwrap();
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .is_some());
+    state.db.delete_session(&child.id).unwrap();
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .is_none());
+}

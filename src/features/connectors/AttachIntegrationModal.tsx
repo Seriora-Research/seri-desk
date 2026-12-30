@@ -159,6 +159,7 @@ export function AttachIntegrationModal() {
   const [scopeLabel, setScopeLabel] = useState<string>("");
   const [scopedToolsOnly, setScopedToolsOnly] = useState<boolean>(true);
   const [readOnly, setReadOnly] = useState<boolean>(false);
+  const [watchIntervalMins, setWatchIntervalMins] = useState<number | null>(null);
   const [chosenModelKey, setChosenModelKey] = useState<string>("");
   const [externalChatId, setExternalChatId] = useState<string>("");
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -185,6 +186,7 @@ export function AttachIntegrationModal() {
         setScopedToolsOnly(!(desc?.capabilities.chatChannel ?? false));
       }
       setReadOnly(false);
+      setWatchIntervalMins(null);
       setChosenModelKey("");
       setExternalChatId("");
       setSubmitting(false);
@@ -262,6 +264,7 @@ export function AttachIntegrationModal() {
     setExternalChatId("");
     if (desc.capabilities.chatChannel) {
       setReadOnly(false);
+      setWatchIntervalMins(null);
     }
   };
 
@@ -303,7 +306,7 @@ export function AttachIntegrationModal() {
           scopeLabel: scopeLabel.trim() || pickedMcpServer.name,
           scopedToolsOnly,
           readOnly,
-          watchIntervalMins: null,
+          watchIntervalMins,
           ...routeOverride,
         });
       } else if (pickedDesc) {
@@ -317,7 +320,7 @@ export function AttachIntegrationModal() {
           scopeLabel: scopeLabel.trim() || pickedDesc.displayName,
           scopedToolsOnly: isBridge ? false : scopedToolsOnly,
           readOnly: isBridge ? false : readOnly,
-          watchIntervalMins: null,
+          watchIntervalMins: isBridge ? null : watchIntervalMins,
           externalChatId: resolvedExternalChat,
           externalThreadId: null,
           ...routeOverride,
@@ -725,6 +728,24 @@ export function AttachIntegrationModal() {
                     />
                     <Lock className="h-3 w-3 text-[var(--ds-text-muted)]" />
                     <span>Read-only</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5">
+                    <span className="text-[var(--ds-text-muted)]">Watch</span>
+                    <select
+                      data-testid="attach-integration-watch-select"
+                      value={watchIntervalMins ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setWatchIntervalMins(raw ? Number(raw) : null);
+                      }}
+                      className="ds-input h-6 bg-[var(--ds-bg-canvas)] px-1.5 text-[11px] text-[var(--ds-text-primary)]"
+                    >
+                      <option value="">Off</option>
+                      <option value="15">Every 15m</option>
+                      <option value="30">Every 30m</option>
+                      <option value="60">Every 1h</option>
+                      <option value="240">Every 4h</option>
+                    </select>
                   </label>
                 </div>
               )}

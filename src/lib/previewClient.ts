@@ -828,7 +828,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   }
   const schedulesMap = new Map<string, ScheduleRecord_Serialize>();
   for (const sched of seed.schedules ?? []) {
-    schedulesMap.set(sched.id, { ...sched });
+    schedulesMap.set(sched.id, { ...sched, targetSessionId: sched.targetSessionId ?? null });
   }
   const scheduleRunsById = new Map<string, ScheduleRunRecord_Serialize[]>();
   for (const [sid, list] of Object.entries(seed.scheduleRunsById ?? {})) {
@@ -4987,6 +4987,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         prompt: targetKind === "reflex" ? prompt : prompt,
         targetKind,
         reflexId: targetKind === "reflex" ? reflexId : null,
+        targetSessionId: null,
         reflexParams: targetKind === "reflex" ? (input.reflexParams ?? {}) : {},
         cadenceKind: input.cadenceKind,
         cadenceValue,

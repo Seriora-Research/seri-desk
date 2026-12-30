@@ -21,7 +21,7 @@ const SCHEDULE_COLUMNS: &str =
     misfire_policy, misfire_window_seconds, model_provider, model_id,
     credential_kind, credential_id, reasoning_effort,
     capability_grants_json, delivery_targets_json, notify_only_on_actionable,
-    reflex_params_json";
+    reflex_params_json, target_session_id";
 
 const SCHEDULE_RUN_COLUMNS: &str = "id, schedule_id, project_id, session_id, status,
     trigger_reason, started_at_ms, finished_at_ms, summary, error,
@@ -236,6 +236,7 @@ impl Database {
             prompt: redacted_prompt,
             target_kind,
             reflex_id: normalized_reflex_id,
+            target_session_id: None,
             reflex_params,
             cadence_kind: input.cadence_kind,
             cadence_value: cadence_value.to_string(),
@@ -691,6 +692,55 @@ impl Database {
         Ok(changed > 0)
     }
 
+    pub fn set_schedule_target_session(
+        &self,
+        schedule_id: &str,
+        target_session_id: Option<&str>,
+    ) -> Result<ScheduleRecord, StorageError> {
+        let normalized = target_session_id.map(str::trim).filter(|s| !s.is_empty());
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE schedules
+             SET target_session_id = ?1, updated_at_ms = ?2
+             WHERE id = ?3",
+            params![normalized, now_ms(), schedule_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("schedule '{schedule_id}'")));
+        }
+        get_schedule_tx(&conn, schedule_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("schedule '{schedule_id}'")))
+    }
+
+    pub fn get_schedule_by_target_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<ScheduleRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let sql = format!(
+            "SELECT {SCHEDULE_COLUMNS}
+             FROM schedules
+             WHERE target_session_id = ?1
+             ORDER BY created_at_ms DESC
+             LIMIT 1"
+        );
+        conn.query_row(&sql, params![session_id], map_schedule_row)
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn delete_schedules_for_target_session(
+        &self,
+        session_id: &str,
+    ) -> Result<usize, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM schedules WHERE target_session_id = ?1",
+            params![session_id],
+        )?;
+        Ok(changed)
+    }
+
     pub fn list_schedule_runs(
         &self,
         schedule_id: &str,
@@ -1038,6 +1088,7 @@ fn map_schedule_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRecord> {
         prompt: row.get(3)?,
         target_kind,
         reflex_id: row.get(20)?,
+        target_session_id: row.get(32)?,
         reflex_params,
         cadence_kind,
         cadence_value: row.get(5)?,

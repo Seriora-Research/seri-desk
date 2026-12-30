@@ -925,6 +925,7 @@ mod tests {
             prompt: "Check PRs".to_string(),
             target_kind: seri_storage::models::ScheduleTargetKind::Prompt,
             reflex_id: None,
+            target_session_id: None,
             reflex_params: std::collections::BTreeMap::new(),
             cadence_kind: ScheduleCadenceKind::Interval,
             cadence_value: "3600".to_string(),
