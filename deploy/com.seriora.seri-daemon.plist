@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.seriora.seri-daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/seri-daemon</string>
+    <string>serve</string>
+    <string>--bind</string>
+    <string>lan</string>
+    <string>--port</string>
+    <string>47892</string>
+    <string>--host-name</string>
+    <string>Mac Mini</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/seri-daemon.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/seri-daemon.err.log</string>
+</dict>
+</plist>
