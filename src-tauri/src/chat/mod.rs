@@ -515,11 +515,12 @@ where
 
     state
         .db
-        .update_session_route(
+        .update_session_route_with_credential(
             &session_id,
             &target.provider_id,
             input.model_id.trim(),
             credential_kind_to_str(target.credential_kind),
+            target.credential_id.as_deref(),
             input.reasoning_effort.map(ReasoningEffort::as_str),
         )
         .map_err(|err| err.to_string())?;

@@ -336,7 +336,8 @@ describe("CommandPalette (Ctrl+K)", () => {
     fireEvent.click(within(palette).getByTestId("command-palette-item-settings-extensions"));
 
     const modal = await screen.findByTestId("settings-modal");
-    expect(await within(modal).findByTestId("plugins-settings")).toBeInTheDocument();
+    expect(await within(modal).findByTestId("extensions-settings")).toBeInTheDocument();
+    expect(within(modal).getByTestId("extensions-subtab-hooks")).toBeInTheDocument();
   });
 
   it("enforces monotony across modes, actions, and all 8 settings sections without duplicates", async () => {

@@ -71,6 +71,11 @@ const AttachIntegrationModal = lazy(() =>
     default: m.AttachIntegrationModal,
   })),
 );
+const IntegrationsView = lazy(() =>
+  import("./features/integrations/IntegrationsView").then((m) => ({
+    default: m.IntegrationsView,
+  })),
+);
 
 function ErrorBanner() {
   const error = useAppSelector((s) => s.error);
@@ -107,6 +112,7 @@ function DesktopShell() {
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const activeMainView = useAppSelector((s) => s.activeMainView);
   const newProjectModalOpen = useAppSelector((s) => s.newProjectModalOpen);
   const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
@@ -165,21 +171,29 @@ function DesktopShell() {
       <ErrorBanner />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
-        <ChatView />
-        {showBrowserSplit && activeSessionId ? (
+        {activeMainView === "integrations" ? (
           <Suspense fallback={null}>
-            <BrowserSplitPane sessionId={activeSessionId} />
-          </Suspense>
-        ) : activeCodeFilePath ? (
-          <Suspense fallback={null}>
-            <CodeSplitPane />
+            <IntegrationsView />
           </Suspense>
         ) : (
-          splitSessionId && (
-            <Suspense fallback={null}>
-              <SplitSessionPane sessionId={splitSessionId} />
-            </Suspense>
-          )
+          <>
+            <ChatView />
+            {showBrowserSplit && activeSessionId ? (
+              <Suspense fallback={null}>
+                <BrowserSplitPane sessionId={activeSessionId} />
+              </Suspense>
+            ) : activeCodeFilePath ? (
+              <Suspense fallback={null}>
+                <CodeSplitPane />
+              </Suspense>
+            ) : (
+              splitSessionId && (
+                <Suspense fallback={null}>
+                  <SplitSessionPane sessionId={splitSessionId} />
+                </Suspense>
+              )
+            )}
+          </>
         )}
       </div>
       <Suspense fallback={null}>
