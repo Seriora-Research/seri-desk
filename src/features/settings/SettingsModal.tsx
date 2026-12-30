@@ -5,13 +5,12 @@ import {
   FolderKanban,
   GitPullRequest,
   Layers,
-  Link2,
   type LucideIcon,
   Menu,
-  Plug,
   Search,
   Shield,
   SlidersHorizontal,
+  Wrench,
   X,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
@@ -29,9 +28,6 @@ const ExtensionsSettings = lazy(() =>
 );
 const GeneralSettings = lazy(() =>
   import("./GeneralSettings").then((m) => ({ default: m.GeneralSettings })),
-);
-const IntegrationsSettings = lazy(() =>
-  import("../connectors/IntegrationsSettings").then((m) => ({ default: m.IntegrationsSettings })),
 );
 const ModelsAndAccountsSettings = lazy(() =>
   import("./ModelsAndAccountsSettings").then((m) => ({ default: m.ModelsAndAccountsSettings })),
@@ -200,53 +196,13 @@ const SETTINGS_CATEGORIES: readonly SettingsCategorySpec[] = [
         ],
       },
       {
-        id: "integrations",
-        label: "Integrations",
-        subtitle: "Connect Linear, GitHub, Vercel, Supabase, Slack, Telegram, WhatsApp & more.",
-        icon: Link2,
-        keywords: [
-          "integrations",
-          "connectors",
-          "linear",
-          "notion",
-          "github",
-          "sentry",
-          "vercel",
-          "cloudflare",
-          "supabase",
-          "posthog",
-          "figma",
-          "atlassian",
-          "jira",
-          "confluence",
-          "slack",
-          "telegram",
-          "whatsapp",
-          "discord",
-          "google",
-          "gmail",
-          "calendar",
-          "drive",
-          "oauth",
-          "bridge",
-          "remote",
-          "chat",
-        ],
-      },
-      {
         id: "extensions",
-        label: "Extensions & Tools",
-        subtitle: "Plugins, Custom MCP, Code Intelligence (LSP), Browser, Voice & search routing.",
-        icon: Plug,
+        label: "Tools",
+        subtitle: "Code Intelligence (LSP), Browser, Search & Routing, Voice & Hooks Trust.",
+        icon: Wrench,
         keywords: [
-          "plugins",
-          "mcp",
-          "custom mcp",
+          "tools",
           "hooks",
-          "extensions",
-          "stdio",
-          "registry",
-          "github",
           "trust",
           "lsp",
           "code intelligence",
@@ -322,8 +278,6 @@ function renderSettingsSection(activeSection: SettingsSection) {
       return <ReviewInboxSettings />;
     case "automations":
       return <AutomationsSettings />;
-    case "integrations":
-      return <IntegrationsSettings />;
     case "extensions":
       return <ExtensionsSettings />;
     case "diagnostics":
@@ -355,11 +309,6 @@ export function SettingsModal() {
   const settingsOpen = useAppSelector((s) => s.settingsOpen);
   const activeSection = useAppSelector((s) => s.activeSettingsSection);
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
-  const connectorAttentionCount = useAppSelector(
-    (s) =>
-      s.connectorAccounts.filter((a) => a.status === "error" || a.status === "reauth-required")
-        .length,
-  );
   const updateCheckResult = useAppSelector((s) => s.updateCheckResult);
   const updateInstalledVersion = useAppSelector((s) => s.updateInstalledVersion);
   const hasUpdateAvailable =
@@ -525,12 +474,6 @@ export function SettingsModal() {
                           <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ds-accent)]">
                             {pendingReviewCount}
                           </span>
-                        )}
-                        {item.id === "integrations" && connectorAttentionCount > 0 && (
-                          <span
-                            data-testid="settings-nav-integrations-attention"
-                            className="h-2 w-2 rounded-full bg-[var(--ds-status-orange)]"
-                          />
                         )}
                         {item.id === "general" && hasUpdateAvailable && (
                           <span

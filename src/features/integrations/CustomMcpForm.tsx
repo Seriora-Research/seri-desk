@@ -59,7 +59,7 @@ export function CustomMcpForm({ onCancel, onSaved, onOpenManagedConnector }: Cus
   const connectorDescriptors = useAppSelector((s) => s.connectorDescriptors);
   const connectorAccounts = useAppSelector((s) => s.connectorAccounts);
   const saveUserMcpServer = useAppSelector((s) => s.saveUserMcpServer);
-  const setActiveSettingsSection = useAppSelector((s) => s.setActiveSettingsSection);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
 
   const [mcpTransport, setMcpTransport] = useState<"http" | "stdio">("http");
   const [mcpName, setMcpName] = useState("");
@@ -242,7 +242,7 @@ export function CustomMcpForm({ onCancel, onSaved, onOpenManagedConnector }: Cus
               if (onOpenManagedConnector) {
                 onOpenManagedConnector(draftOverlap.descriptor.id);
               } else {
-                setActiveSettingsSection("integrations");
+                openIntegrations({ tab: "catalog", connectorId: draftOverlap.descriptor.id });
               }
             }}
             className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[6px] font-medium text-[var(--ds-text-primary)] transition-colors hover:text-[var(--ds-accent)]"

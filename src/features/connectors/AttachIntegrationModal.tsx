@@ -55,7 +55,7 @@ export function AttachIntegrationModal() {
   const mcpServers = useAppSelector((s) => s.mcpServers);
   const closeModal = useAppSelector((s) => s.closeAttachIntegrationModal);
   const attachIntegrationThread = useAppSelector((s) => s.attachIntegrationThread);
-  const openSettings = useAppSelector((s) => s.openSettings);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
 
   const bridges = useMemo(
     () => descriptors.filter((d) => d.capabilities.chatChannel),
@@ -205,12 +205,12 @@ export function AttachIntegrationModal() {
 
   const handleOpenSettingsIntegrations = () => {
     closeModal();
-    openSettings("integrations");
+    openIntegrations({ tab: "catalog", connectorId: pickedDesc?.id ?? null });
   };
 
   const handleOpenSettingsExtensions = () => {
     closeModal();
-    openSettings("extensions", "plugins");
+    openIntegrations({ tab: "installed", openAddMcp: sortedMcpServers.length === 0 });
   };
 
   const renderConnectorButton = (desc: ConnectorDescriptor_Serialize) => {
@@ -412,7 +412,7 @@ export function AttachIntegrationModal() {
                       Custom MCP Servers
                     </span>
                     <span className="text-[10.5px] text-[var(--ds-text-muted)]/80">
-                      · From Extensions &amp; Tools
+                      · From Integrations
                     </span>
                   </div>
                   {sortedMcpServers.length > 0 && (
@@ -458,7 +458,8 @@ export function AttachIntegrationModal() {
                           No custom MCP servers added yet
                         </div>
                         <div className="truncate text-[10.5px] text-[var(--ds-text-muted)]">
-                          Install stdio or HTTP MCP servers in Settings to attach them as sub-chats.
+                          Install stdio or HTTP MCP servers in Integrations to attach them as
+                          sub-chats.
                         </div>
                       </div>
                     </div>
@@ -558,8 +559,8 @@ export function AttachIntegrationModal() {
               {pickedDesc && !pickedAccount && (
                 <div className="flex items-center justify-between gap-2 rounded-[7px] bg-[var(--ds-bg-canvas)] px-2.5 py-1.5 text-[11px] text-[var(--ds-text-muted)]">
                   <span>
-                    {pickedDesc.displayName} is not connected yet — connect credentials in Settings
-                    to activate live calls.
+                    {pickedDesc.displayName} is not connected yet — connect credentials in
+                    Integrations to activate live calls.
                   </span>
                   <button
                     type="button"
@@ -577,8 +578,8 @@ export function AttachIntegrationModal() {
                 <div className="flex items-center justify-between gap-2 rounded-[7px] bg-[var(--ds-bg-canvas)] px-2.5 py-1.5 text-[11px] text-[var(--ds-text-muted)]">
                   <span>
                     {customMcpDisabled
-                      ? `${pickedMcpServer.name} is disabled in Extensions & Tools — enable it before running tools.`
-                      : `${pickedMcpServer.name} needs one-time stdio approval in Extensions & Tools before its tools can run.`}
+                      ? `${pickedMcpServer.name} is disabled in Integrations — enable it before running tools.`
+                      : `${pickedMcpServer.name} needs one-time stdio approval in Integrations before its tools can run.`}
                   </span>
                   <button
                     type="button"

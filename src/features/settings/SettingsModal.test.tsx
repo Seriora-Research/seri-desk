@@ -25,13 +25,13 @@ describe("SettingsModal 8-section navigation & instant search", () => {
       "permissions",
       "review",
       "automations",
-      "integrations",
       "extensions",
       "diagnostics",
     ] as const;
     for (const id of expectedSections) {
       expect(within(modal).getByTestId(`settings-nav-${id}`)).toBeInTheDocument();
     }
+    expect(within(modal).queryByTestId("settings-nav-integrations")).not.toBeInTheDocument();
     expect(within(modal).queryByTestId("settings-nav-providers")).not.toBeInTheDocument();
     expect(within(modal).queryByTestId("settings-nav-subscriptions")).not.toBeInTheDocument();
     expect(within(modal).queryByTestId("settings-nav-local")).not.toBeInTheDocument();

@@ -1,5 +1,5 @@
 import { AlertCircle, Check, Plus, RefreshCw, ShieldCheck, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, InfoTooltip, InlineConfirm } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
@@ -12,6 +12,7 @@ export interface CustomMcpSectionProps {
   onRefreshAll?: () => void;
   refreshing?: boolean;
   defaultFormOpen?: boolean;
+  openFormNonce?: number;
   showIcons?: boolean;
 }
 
@@ -20,6 +21,7 @@ export function CustomMcpSection({
   onRefreshAll,
   refreshing = false,
   defaultFormOpen = false,
+  openFormNonce = 0,
   showIcons = false,
 }: CustomMcpSectionProps) {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -29,15 +31,21 @@ export function CustomMcpSection({
   const connectorAccounts = useAppSelector((s) => s.connectorAccounts);
 
   const loadPluginsAndMcp = useAppSelector((s) => s.loadPluginsAndMcp);
-  const setActiveSettingsSection = useAppSelector((s) => s.setActiveSettingsSection);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
   const approveMcpStdioServer = useAppSelector((s) => s.approveMcpStdioServer);
   const refreshMcpServerTools = useAppSelector((s) => s.refreshMcpServerTools);
   const setUserMcpServerEnabled = useAppSelector((s) => s.setUserMcpServerEnabled);
   const deleteUserMcpServer = useAppSelector((s) => s.deleteUserMcpServer);
 
-  const [addMcpOpen, setAddMcpOpen] = useState(defaultFormOpen);
+  const [addMcpOpen, setAddMcpOpen] = useState(defaultFormOpen || openFormNonce > 0);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (openFormNonce > 0) {
+      setAddMcpOpen(true);
+    }
+  }, [openFormNonce]);
 
   const handleToggleMcp = async (serverName: string, enabled: boolean) => {
     setBusyKey(`mcp-toggle:${serverName}`);
@@ -91,7 +99,7 @@ export function CustomMcpSection({
     if (onOpenManagedConnector) {
       onOpenManagedConnector(connectorId);
     } else {
-      setActiveSettingsSection("integrations");
+      openIntegrations({ tab: "catalog", connectorId });
     }
   };
 
