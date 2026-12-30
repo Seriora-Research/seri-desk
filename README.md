@@ -2,7 +2,7 @@
 
 Seri es una aplicación de escritorio **local-first** para conversar con modelos de IA y trabajar con proyectos locales. Está construida con **Tauri v2, Rust, React y TypeScript**. No requiere una cuenta de Seri ni un servicio alojado: la aplicación guarda sus datos localmente y usa el almacén seguro del sistema operativo para las API keys y los tokens OAuth.
 
-Versión actual **`v0.6.0`** (pre-1.0 en desarrollo activo). Algunas funciones necesitan un proveedor, un modelo local o una herramienta externa configurada por el usuario.
+Versión actual **`v0.7.0`** (pre-1.0 en desarrollo activo). Algunas funciones necesitan un proveedor, un modelo local o una herramienta externa configurada por el usuario.
 
 ## Descarga (Beta)
 
@@ -12,18 +12,20 @@ Los instaladores precompilados para Windows (`.exe`), macOS (`.dmg`) y Linux (`.
 
 ## Capacidades principales
 
-- **Proyectos y sesiones:** organiza conversaciones y carpetas raíz por proyecto; también incluye el proyecto `General`.
-- **Chat:** streaming, cambio de modelo, imágenes cuando el proveedor las admite, búsqueda de historial, compactación y fork de sesiones.
+- **Proyectos, sesiones e hilos integrados (Rail × Spine):** organiza conversaciones y carpetas raíz por proyecto (más `General`), adjunta integraciones o servidores MCP custom como sub-hilos con delegación activa, guarda **Blueprints** reutilizables de árboles de agentes, personaliza el Sidebar (agrupación, orden, filtros, menú contextual y tarjeta de estado) y conserva borradores por conversación.
+- **Diseño global borderless (`Obsidian Deep` & `Paper Exact`):** paleta cálida unificada en modo oscuro (`#060605`) y modo papel claro (`#f4f1ea`) sin bordes decorativos en toda la aplicación, incluyendo la ventana de arranque/updater, Settings, modales, Sidebar y hubs.
+- **Chat:** streaming, cambio de modelo, imágenes cuando el proveedor las admite, búsqueda de historial, compactación, fork de sesiones y cola de mensajes con steering cooperativo.
 - **Trabajo con código:** lectura, búsqueda, creación y edición de archivos con diffs; ejecución controlada de shell; checkpoints y `/undo`.
-- **Permisos:** modos `Read-Only`, `Ask` y `Auto`, con reglas separadas para archivos, shell, red, MCP y conectores (`Connector Read` / `Connector Write`).
+- **Permisos:** modos `Read-Only`, `Ask`, `Auto` y `Turbo` (con presets por conversación), y reglas separadas para archivos, shell, red, MCP y conectores (`Connector Read` / `Connector Write`).
 - **Modelos:** API keys, agregadores, suscripciones OAuth y endpoints locales compatibles con OpenAI.
 - **Voz y dictado:** dictado local con Whisper o remoto BYOK (OpenAI, Groq, Gemini o endpoint compatible), reutilizado también para transcribir notas de voz entrantes desde mensajería.
-- **Integraciones externas (`Settings → Integrations`, 15 conectores nativos y Remote MCP):**
-  - **Apps SaaS Remote MCP en 1 click (OAuth 2.1 CIMD + DCR):** **Linear** *(Read-Only + API Key)*, **Notion**, **GitHub** *(import 1-click desde `gh auth token` o OAuth)*, **Sentry**, **Vercel**, **Cloudflare**, **Supabase** *(Read-Only)*, **PostHog** *(EU + API Key)*, **Figma** y **Atlassian** *(Jira + Confluence)* — sin backend alojado.
+- **Workspace de Integraciones (`Sidebar → Integrations`, 40 conectores nativos y Remote MCP):**
+  - **35 apps SaaS/Dev/Data/Design/Research en 1 click (OAuth 2.1 CIMD + DCR):** catálogo paginado por categorías con búsqueda por nombre y palabras clave cubriendo **Developer & Cloud** (GitHub, GitLab, Sentry, Vercel, Cloudflare, Supabase, Neon, Netlify, Render, PostHog, Datadog, Honeycomb), **Productivity & Knowledge** (Linear, Notion, Atlassian Jira/Confluence, Asana, ClickUp, Monday.com, Airtable, Todoist, Granola, Dropbox, Box), **Business & Support** (Stripe, HubSpot, Intercom, Zapier, Calendly), **Design & Creative** (Figma, Canva, Miro, Webflow) y **Research & Docs** (Context7, Firecrawl, Exa) — sin backend alojado.
   - **Google Workspace (`Gmail`, `Calendar`, `Drive`, `Tasks`):** OAuth 2.0 PKCE local en 1 click (con toggle Read-Only, importación local desde `gws`/`gcloud` y override BYO), borradores seguros en Gmail (nunca auto-envía) y refresh automático en el llavero del SO.
-  - **Chat Bridges bidireccionales:** **Telegram** *(long-polling outbound)*, **Slack** *(Socket Mode + App Manifest 1-click + Block Kit o Slack MCP)*, **Discord** *(Gateway WSS v10 + botones nativos)* y **WhatsApp** *(WhatsApp Agent Platform oficial)* — todos outbound, sin webhooks ni puertos abiertos.
+  - **Chat Bridges bidireccionales:** **Telegram** *(long-polling outbound)*, **Slack** *(Socket Mode + App Manifest 1-click + Block Kit o Slack MCP)*, **Discord** *(Gateway WSS v10 + botones nativos)* y **WhatsApp** *(WhatsApp Agent Platform oficial)* — con vinculación 2-way a sub-hilos, enrutamiento por proyecto y switchboard de 1 bot, todos outbound sin webhooks ni puertos abiertos.
   - **Aprobaciones remotas, notas de voz y cero duplicación MCP:** chatea desde el móvil, envía notas de voz y resuelve aprobaciones puntuales (`Allow Once` / `Deny`) en DM; `Plugins & Custom MCP` detecta automáticamente endpoints ya cubiertos por `Integrations` (incluyendo subdominios `*.mcp.*` y los 8 endpoints oficiales `*.googleapis.com/mcp/v1`) para evitar duplicar herramientas.
-- **Planificación y automatización:** `/plan`, Todo List, artifacts, skills, memoria, hooks, tareas programadas (incluyendo consultas `read-only` a conectores), plugins y MCP.
+- **Automations Hub (`Sidebar → Automations` y `/schedule`):** creación en lenguaje natural en cualquier idioma (drafter LLM-first con validación determinista en Rust, título editable inline y fallback offline instantáneo), plantillas, selector visual de horarios, entrega proactiva a Seri Inbox / Telegram / WhatsApp / Slack, soporte read-only para conectores y Custom MCP aprobados, mutaciones en espera vía **Review Inbox** con aprobación en 1 click, watchers de integraciones a 0 tokens, paridad con Reflexes y bandeja del sistema activa por defecto con recuperación ante suspensión.
+- **Planificación y extensiones:** `/plan`, Todo List, artifacts, skills, memoria, hooks, plugins y Custom MCP.
 - **Sesiones avanzadas:** `/arena`, `/persistent`, `/swarm` y `/reflex`.
 - **Herramientas opcionales:** LSP para diagnósticos y símbolos, navegador mediante CDP, búsqueda web, Google Antigravity mediante `agy acp` y notificaciones/tray del sistema.
 
@@ -49,9 +51,9 @@ Para las funciones opcionales, instala además solo lo que vayas a usar:
 | LSP | Instala el servidor del lenguaje que quieras analizar y configúralo en `Settings → LSP`. La compatibilidad incluye Rust, TypeScript, Python, Go y C/C++. |
 | Navegador CDP | Instala Chrome, Edge, Brave o Chromium y configura el navegador en `Settings → Browser`. Seri se conecta al navegador instalado; no descarga otro. |
 | Búsqueda web | Configura el proveedor disponible en `Settings → Models & Accounts` (por ejemplo, Tavily, Brave o una instancia SearXNG). |
-| Integraciones SaaS (Linear, Notion, GitHub, Sentry, Vercel, Cloudflare, Supabase, PostHog, Figma, Atlassian) | Conéctalas en `Settings → Integrations` con OAuth 2.1 en el navegador (o `gh auth token` para GitHub). Los tokens se guardan en el llavero del SO. |
-| Google Workspace (Gmail, Calendar, Drive, Tasks) | Conéctalo en `Settings → Integrations` con *Sign in with Google* (OAuth 2.0 PKCE local) o importa tu sesión de `gws` / `gcloud` CLI en 1 click. |
-| Chat Bridges (Telegram, Slack, Discord, WhatsApp) | Configúralos en `Settings → Integrations` sin abrir puertos ni webhooks: token de `@BotFather` (Telegram), App Manifest + Socket Mode (Slack), Bot Token sobre Gateway WSS (Discord) o API key de *WhatsApp → Settings → Agents* (beta oficial de Meta). |
+| Integraciones SaaS (35 apps Remote MCP) | Conéctalas en `Sidebar → Integrations` con OAuth 2.1 en el navegador (o `gh auth token` para GitHub / API Key donde aplique). Los tokens se guardan en el llavero del SO. |
+| Google Workspace (Gmail, Calendar, Drive, Tasks) | Conéctalo en `Sidebar → Integrations` con *Sign in with Google* (OAuth 2.0 PKCE local) o importa tu sesión de `gws` / `gcloud` CLI en 1 click. |
+| Chat Bridges (Telegram, Slack, Discord, WhatsApp) | Configúralos en `Sidebar → Integrations` sin abrir puertos ni webhooks: token de `@BotFather` (Telegram), App Manifest + Socket Mode (Slack), Bot Token sobre Gateway WSS (Discord) o API key de *WhatsApp → Settings → Agents* (beta oficial de Meta). |
 | Voz y notas de voz | Configura Whisper local o STT BYOK (OpenAI, Groq, Gemini o Custom) en `Settings → Extensions & Tools → Voice`. |
 | Plugins y Custom MCP | Añade servidores MCP `stdio`/HTTP custom, plugins y skills en `Settings → Extensions & Tools → Plugins & Custom MCP` y revisa sus permisos antes de activarlos. |
 
@@ -80,7 +82,9 @@ Después de abrir Seri:
 ## Comandos slash disponibles
 
 - `/plan <tarea>`: prepara un plan antes de ejecutar cambios.
-- `/ask <tarea>`, `/auto <tarea>` y `/readonly <tarea>`: ejecutan la tarea con el modo de permisos indicado.
+- `/ask <tarea>`, `/auto <tarea>`, `/turbo <tarea>` y `/readonly <tarea>`: ejecutan la tarea con el modo de permisos indicado.
+- `/schedule <descripción>` y `/automate <descripción>`: diseñan y proponen una automatización desde el chat.
+- `/agent`: crea una sesión de agente con `@handle`, modelo dedicado o aislamiento en Git worktree.
 - `/compact`: compacta el historial de la conversación.
 - `/undo`: intenta deshacer el último cambio registrado en un checkpoint.
 - `/new`: crea una sesión nueva.
