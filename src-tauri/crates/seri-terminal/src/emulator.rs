@@ -355,7 +355,7 @@ fn parse_authenticated_osc7(expected_nonce: &str, args: &[&[u8]]) -> Option<Stri
         return None;
     }
     if let Ok(path) = parsed.to_file_path() {
-        return Some(path.to_string_lossy().into_owned());
+        return Some(normalize_osc7_path(&path.to_string_lossy()));
     }
     let decoded = percent_decode(parsed.path());
     if decoded.is_empty() {
