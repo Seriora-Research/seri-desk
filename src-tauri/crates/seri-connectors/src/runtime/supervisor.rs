@@ -936,6 +936,11 @@ async fn handle_inbound_message(
                         scoped_tools_only: false,
                         read_only: false,
                         watch_interval_mins: None,
+                        model_provider: None,
+                        model_id: None,
+                        credential_kind: None,
+                        credential_id: None,
+                        reasoning_effort: None,
                     })
                 else {
                     return;

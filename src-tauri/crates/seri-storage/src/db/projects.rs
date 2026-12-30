@@ -726,6 +726,25 @@ impl Database {
         credential_kind: &str,
         reasoning_effort: Option<&str>,
     ) -> Result<SessionSummary, StorageError> {
+        self.update_session_route_with_credential(
+            session_id,
+            provider_id,
+            model_id,
+            credential_kind,
+            None,
+            reasoning_effort,
+        )
+    }
+
+    pub fn update_session_route_with_credential(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        credential_kind: &str,
+        credential_id: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> Result<SessionSummary, StorageError> {
         let provider_id = provider_id.trim();
         if provider_id.is_empty() {
             return Err(StorageError::InvalidInput(
@@ -744,6 +763,9 @@ impl Database {
                 "session route credential_kind must not be empty".to_string(),
             ));
         }
+        let credential_id = credential_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
         let reasoning_effort = reasoning_effort
             .map(str::trim)
             .filter(|value| !value.is_empty());
@@ -754,13 +776,15 @@ impl Database {
              SET model_provider = ?1,
                  model_id = ?2,
                  credential_kind = ?3,
-                 reasoning_effort = ?4,
-                 updated_at_ms = ?5
-             WHERE id = ?6",
+                 credential_id = ?4,
+                 reasoning_effort = ?5,
+                 updated_at_ms = ?6
+             WHERE id = ?7",
             params![
                 provider_id,
                 model_id,
                 credential_kind,
+                credential_id,
                 reasoning_effort,
                 now_ms(),
                 session_id

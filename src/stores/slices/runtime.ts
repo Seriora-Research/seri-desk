@@ -878,6 +878,7 @@ export function createStoreSliceContext(
     const initialState = get();
     if (
       navUpdate === "record" &&
+      initialState.activeMainView === "chat" &&
       initialState.activeProjectId === targetProjectId &&
       initialState.activeSessionId === sessionId &&
       !initialState.checkpointsOpen &&
@@ -914,6 +915,7 @@ export function createStoreSliceContext(
       return {
         ...lruPatch,
         ...navPatch,
+        activeMainView: "chat",
         activeProjectId: targetProjectId,
         activeSessionId: sessionId,
         checkpointsOpen: false,

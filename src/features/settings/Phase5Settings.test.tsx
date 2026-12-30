@@ -292,134 +292,133 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
     render(<App store={store} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("settings-btn")).toBeInTheDocument();
+      expect(screen.getByTestId("sidebar-integrations-btn")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTestId("settings-btn"));
-    const modal = await screen.findByTestId("settings-modal");
-    fireEvent.click(within(modal).getByTestId("settings-nav-extensions"));
+    fireEvent.click(screen.getByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
+    fireEvent.click(within(view).getByTestId("integrations-tab-installed"));
 
     await waitFor(() => {
-      expect(within(modal).getByTestId("plugins-settings")).toBeInTheDocument();
-      expect(within(modal).getByTestId("plugin-card-bundle-alpha")).toBeInTheDocument();
+      expect(within(view).getByTestId("integrations-installed-tab")).toBeInTheDocument();
+      expect(within(view).getByTestId("plugin-card-bundle-alpha")).toBeInTheDocument();
     });
 
     // Trust review badge & Global toggle.
-    expect(within(modal).getByTestId("plugin-trust-warning-bundle-alpha")).toBeInTheDocument();
-    const globalToggle = within(modal).getByTestId("plugin-toggle-global-bundle-alpha");
+    expect(within(view).getByTestId("plugin-trust-warning-bundle-alpha")).toBeInTheDocument();
+    const globalToggle = within(view).getByTestId("plugin-toggle-global-bundle-alpha");
     expect(globalToggle).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(globalToggle);
     await waitFor(() => {
-      expect(within(modal).getByTestId("plugin-toggle-global-bundle-alpha")).toHaveAttribute(
+      expect(within(view).getByTestId("plugin-toggle-global-bundle-alpha")).toHaveAttribute(
         "aria-pressed",
         "true",
       );
     });
 
     // Install a new plugin via manual path input.
-    fireEvent.change(within(modal).getByTestId("plugin-install-path"), {
+    fireEvent.change(within(view).getByTestId("plugin-install-path"), {
       target: { value: "/plugins/git-helper" },
     });
-    fireEvent.click(within(modal).getByTestId("plugin-install-submit"));
+    fireEvent.click(within(view).getByTestId("plugin-install-submit"));
     await waitFor(() => {
-      expect(within(modal).getByTestId("plugin-card-git-helper")).toBeInTheDocument();
+      expect(within(view).getByTestId("plugin-card-git-helper")).toBeInTheDocument();
     });
 
-    fireEvent.click(within(modal).getByTestId("plugin-uninstall-git-helper"));
-    expect(within(modal).getByText("Removes plugin files.")).toBeInTheDocument();
-    expect(within(modal).getByTestId("plugin-card-git-helper")).toBeInTheDocument();
-    fireEvent.click(within(modal).getByRole("button", { name: "Cancel" }));
-    expect(within(modal).getByTestId("plugin-card-git-helper")).toBeInTheDocument();
+    fireEvent.click(within(view).getByTestId("plugin-uninstall-git-helper"));
+    expect(within(view).getByText("Removes plugin files.")).toBeInTheDocument();
+    expect(within(view).getByTestId("plugin-card-git-helper")).toBeInTheDocument();
+    fireEvent.click(within(view).getByRole("button", { name: "Cancel" }));
+    expect(within(view).getByTestId("plugin-card-git-helper")).toBeInTheDocument();
 
-    fireEvent.click(within(modal).getByTestId("plugin-uninstall-git-helper"));
-    fireEvent.click(within(modal).getByTestId("confirm-plugin-uninstall-git-helper"));
+    fireEvent.click(within(view).getByTestId("plugin-uninstall-git-helper"));
+    fireEvent.click(within(view).getByTestId("confirm-plugin-uninstall-git-helper"));
     await waitFor(() => {
-      expect(within(modal).queryByTestId("plugin-card-git-helper")).not.toBeInTheDocument();
+      expect(within(view).queryByTestId("plugin-card-git-helper")).not.toBeInTheDocument();
     });
 
     // Install a plugin bundle directly from a GitHub repo shorthand.
-    fireEvent.change(within(modal).getByTestId("plugin-install-path"), {
+    fireEvent.change(within(view).getByTestId("plugin-install-path"), {
       target: { value: "Seriora-Research/github-bundle" },
     });
-    fireEvent.click(within(modal).getByTestId("plugin-install-submit"));
+    fireEvent.click(within(view).getByTestId("plugin-install-submit"));
     await waitFor(() => {
-      expect(within(modal).getByTestId("plugin-card-github-bundle")).toBeInTheDocument();
-      expect(within(modal).getByTestId("plugin-source-github-bundle")).toHaveTextContent(
+      expect(within(view).getByTestId("plugin-card-github-bundle")).toBeInTheDocument();
+      expect(within(view).getByTestId("plugin-source-github-bundle")).toHaveTextContent(
         "github.com/Seriora-Research/github-bundle",
       );
     });
-    fireEvent.click(within(modal).getByTestId("plugin-uninstall-github-bundle"));
-    fireEvent.click(within(modal).getByTestId("confirm-plugin-uninstall-github-bundle"));
+    fireEvent.click(within(view).getByTestId("plugin-uninstall-github-bundle"));
+    fireEvent.click(within(view).getByTestId("confirm-plugin-uninstall-github-bundle"));
     await waitFor(() => {
-      expect(within(modal).queryByTestId("plugin-card-github-bundle")).not.toBeInTheDocument();
+      expect(within(view).queryByTestId("plugin-card-github-bundle")).not.toBeInTheDocument();
     });
 
     // Approve stdio MCP server and refresh its tools.
-    expect(within(modal).getByTestId("mcp-server-local-fs")).toHaveTextContent("9a8b7c6d5e4f");
-    fireEvent.click(within(modal).getByTestId("mcp-approve-local-fs"));
+    expect(within(view).getByTestId("mcp-server-local-fs")).toHaveTextContent("9a8b7c6d5e4f");
+    fireEvent.click(within(view).getByTestId("mcp-approve-local-fs"));
     await waitFor(() => {
       expect(approvedStdio).toHaveBeenCalledWith(GENERAL_PROJECT_ID, "local-fs");
-      expect(within(modal).queryByTestId("mcp-approve-local-fs")).not.toBeInTheDocument();
+      expect(within(view).queryByTestId("mcp-approve-local-fs")).not.toBeInTheDocument();
     });
 
-    fireEvent.click(within(modal).getByTestId("mcp-refresh-local-fs"));
+    fireEvent.click(within(view).getByTestId("mcp-refresh-local-fs"));
     await waitFor(() => {
-      expect(within(modal).getByTestId("mcp-tool-fp-search_notes")).toHaveTextContent(
+      expect(within(view).getByTestId("mcp-tool-fp-search_notes")).toHaveTextContent(
         "112233445566",
       );
     });
 
     // Add a manual HTTP MCP server with a secret header, toggle it, and delete it.
-    fireEvent.click(within(modal).getByTestId("mcp-add-toggle"));
-    fireEvent.change(within(modal).getByTestId("mcp-name-input"), {
+    fireEvent.click(within(view).getByTestId("mcp-add-toggle"));
+    fireEvent.change(within(view).getByTestId("mcp-name-input"), {
       target: { value: "context7" },
     });
-    fireEvent.change(within(modal).getByTestId("mcp-url-input"), {
+    fireEvent.change(within(view).getByTestId("mcp-url-input"), {
       target: { value: "https://mcp.context7.com/mcp" },
     });
-    fireEvent.click(within(modal).getByTestId("mcp-add-kv-btn"));
-    fireEvent.change(within(modal).getByTestId("mcp-kv-key-1"), {
+    fireEvent.click(within(view).getByTestId("mcp-add-kv-btn"));
+    fireEvent.change(within(view).getByTestId("mcp-kv-key-1"), {
       target: { value: "Authorization" },
     });
-    fireEvent.change(within(modal).getByTestId("mcp-kv-value-1"), {
+    fireEvent.change(within(view).getByTestId("mcp-kv-value-1"), {
       target: { value: "Bearer secret-ctx" },
     });
-    fireEvent.click(within(modal).getByTestId("mcp-save-submit"));
+    fireEvent.click(within(view).getByTestId("mcp-save-submit"));
 
     await waitFor(() => {
-      expect(within(modal).getByTestId("mcp-server-context7")).toBeInTheDocument();
+      expect(within(view).getByTestId("mcp-server-context7")).toBeInTheDocument();
     });
-    const toggle = within(modal).getByTestId("mcp-toggle-context7");
+    const toggle = within(view).getByTestId("mcp-toggle-context7");
     expect(toggle).toHaveAttribute("aria-checked", "true");
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(within(modal).getByTestId("mcp-toggle-context7")).toHaveAttribute(
+      expect(within(view).getByTestId("mcp-toggle-context7")).toHaveAttribute(
         "aria-checked",
         "false",
       );
     });
-    fireEvent.click(within(modal).getByTestId("mcp-delete-context7"));
-    expect(within(modal).getByText("Removes MCP server.")).toBeInTheDocument();
-    expect(within(modal).getByTestId("mcp-server-context7")).toBeInTheDocument();
-    fireEvent.click(within(modal).getByTestId("confirm-mcp-delete-context7"));
+    fireEvent.click(within(view).getByTestId("mcp-delete-context7"));
+    expect(within(view).getByText("Removes MCP server.")).toBeInTheDocument();
+    expect(within(view).getByTestId("mcp-server-context7")).toBeInTheDocument();
+    fireEvent.click(within(view).getByTestId("confirm-mcp-delete-context7"));
     await waitFor(() => {
-      expect(within(modal).queryByTestId("mcp-server-context7")).not.toBeInTheDocument();
+      expect(within(view).queryByTestId("mcp-server-context7")).not.toBeInTheDocument();
     });
 
-    // Search Official MCP Registry tab and install a server into Installed MCP list.
-    fireEvent.click(within(modal).getByTestId("plugins-tab-registry"));
-    const regSearch = await within(modal).findByTestId("mcp-registry-search");
-    fireEvent.change(regSearch, { target: { value: "context7" } });
-    fireEvent.submit(regSearch.closest("form") as HTMLFormElement);
+    // Search Community MCP Registry shelf inside Catalog and install a server into Installed MCP list.
+    fireEvent.click(within(view).getByTestId("integrations-tab-catalog"));
+    const catalogSearch = await within(view).findByTestId("connector-catalog-search");
+    fireEvent.change(catalogSearch, { target: { value: "context7" } });
 
-    const installBtn = await within(modal).findByTestId("mcp-registry-install-context7-docs");
+    const installBtn = await within(view).findByTestId("mcp-registry-install-context7-docs");
     fireEvent.click(installBtn);
-    const authField = await within(modal).findByTestId("mcp-registry-field-Authorization");
+    const authField = await within(view).findByTestId("mcp-registry-field-Authorization");
     fireEvent.change(authField, { target: { value: "Bearer reg-token" } });
-    fireEvent.click(within(modal).getByTestId("mcp-registry-confirm-context7-docs"));
+    fireEvent.click(within(view).getByTestId("mcp-registry-confirm-context7-docs"));
 
     await waitFor(() => {
-      expect(within(modal).getByTestId("mcp-server-context7-docs")).toBeInTheDocument();
+      expect(within(view).getByTestId("mcp-server-context7-docs")).toBeInTheDocument();
     });
   });
 
