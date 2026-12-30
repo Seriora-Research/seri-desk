@@ -3736,6 +3736,11 @@ fn migration_v22_sidebar_metadata_pin_archive_unread_and_reorder() {
             scoped_tools_only: true,
             read_only: false,
             watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
         })
         .unwrap();
     db.update_integration_thread_digest(&child.id, "Mark replied", true)
