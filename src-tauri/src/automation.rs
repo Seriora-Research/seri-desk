@@ -2472,6 +2472,97 @@ pub fn spawn_scheduler_loop(
     });
 }
 
+/// Runs the scheduled automation & integration watcher loop without a Tauri GUI `AppHandle`
+/// (used by `seri-daemon` on headless 24/7 hosts).
+pub fn spawn_headless_scheduler_loop(state: AppState, cancel: CancellationToken) {
+    tokio::spawn(async move {
+        let concurrency = Arc::new(Semaphore::new(MAX_CONCURRENT_AUTOMATION_RUNS));
+        let boot_now = now_ms();
+        let _ = recover_and_skip_missed_schedules(&state.db, boot_now);
+        let _ = prune_old_runs(&state.db, boot_now);
+
+        let mut last_tick_ms = boot_now;
+        let mut last_prune_ms = boot_now;
+        let mut last_watcher_poll_ms = 0i64;
+        let mut interval = tokio::time::interval(SCHEDULER_TICK_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = interval.tick() => {
+                    let tick_now = now_ms();
+                    let wake_report = recover_on_tick_if_wake_jump(
+                        &state.db,
+                        last_tick_ms,
+                        tick_now,
+                        DEFAULT_WAKE_JUMP_THRESHOLD_MS,
+                    )
+                    .ok()
+                    .flatten();
+                    if tick_now.saturating_sub(last_prune_ms) >= SCHEDULER_PRUNE_INTERVAL_MS {
+                        let _ = prune_old_runs(&state.db, tick_now);
+                        last_prune_ms = tick_now;
+                    }
+                    last_tick_ms = tick_now;
+
+                    if wake_report.is_some() {
+                        tokio::select! {
+                            _ = cancel.cancelled() => break,
+                            _ = tokio::time::sleep(POST_WAKE_GRACE_DELAY) => {}
+                        }
+                    }
+
+                    if tick_now.saturating_sub(last_watcher_poll_ms) >= WATCHER_POLL_INTERVAL_MS {
+                        last_watcher_poll_ms = tick_now;
+                        let watcher_state = state.clone();
+                        let watcher_cancel = cancel.clone();
+                        tokio::spawn(async move {
+                            let _ = poll_due_integration_watchers(&watcher_state, &watcher_cancel).await;
+                        });
+                    }
+
+                    let claim_now = now_ms();
+                    let due = claim_due_schedules(&state.db, claim_now).unwrap_or_default();
+                    let batch_len = due.len();
+
+                    for claimed in due {
+                        let run_state = state.clone();
+                        let semaphore = Arc::clone(&concurrency);
+                        let loop_cancel = cancel.clone();
+                        let schedule_id = claimed.schedule.id.clone();
+                        let run_id = claimed.run.id.clone();
+                        tokio::spawn(async move {
+                            if batch_len > 1 {
+                                let jitter = schedule_batch_jitter_delay(&schedule_id);
+                                if !jitter.is_zero() {
+                                    tokio::select! {
+                                        _ = loop_cancel.cancelled() => return,
+                                        _ = tokio::time::sleep(jitter) => {}
+                                    }
+                                }
+                            }
+                            let Ok(_permit) = semaphore.acquire_owned().await else {
+                                return;
+                            };
+                            if let Err(err) = execute_claimed_schedule_run(&run_state, claimed).await {
+                                let _ = record_run_outcome(
+                                    &run_state.db,
+                                    &schedule_id,
+                                    &run_id,
+                                    RunOutcome::Failed { error: err },
+                                    now_ms(),
+                                );
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
