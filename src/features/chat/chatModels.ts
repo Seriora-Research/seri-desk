@@ -802,7 +802,10 @@ export function groupAvailableModels(
 export function resolveSelectedModelForSession(
   availableModels: readonly AvailableModelOption[],
   current: SelectedModel | null,
-  session: SessionSummary | null,
+  session: Pick<
+    SessionSummary,
+    "modelProvider" | "modelId" | "credentialKind" | "credentialId"
+  > | null,
 ): SelectedModel | null {
   if (session?.modelProvider && session.modelId) {
     const pinnedCredentialId = session.credentialId ?? null;

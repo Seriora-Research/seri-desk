@@ -39,7 +39,18 @@ interface ParsedBridgePolicy {
   allowedChannelIds: string[];
   implicitPrivateOwner: boolean;
   remoteApprovalsEnabled: boolean;
+  parentSessionId: string | null;
+  extraFields: Record<string, unknown>;
 }
+
+const KNOWN_POLICY_KEYS = new Set([
+  "allowedSenderIds",
+  "ownerDmChatId",
+  "allowedChannelIds",
+  "implicitPrivateOwner",
+  "remoteApprovalsEnabled",
+  "parentSessionId",
+]);
 
 function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
   if (!raw) {
@@ -49,10 +60,20 @@ function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
       allowedChannelIds: [],
       implicitPrivateOwner: false,
       remoteApprovalsEnabled: true,
+      parentSessionId: null,
+      extraFields: {},
     };
   }
   try {
-    const parsed = JSON.parse(raw) as Partial<ParsedBridgePolicy>;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const extraFields: Record<string, unknown> = {};
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [key, val] of Object.entries(parsed)) {
+        if (!KNOWN_POLICY_KEYS.has(key)) {
+          extraFields[key] = val;
+        }
+      }
+    }
     return {
       allowedSenderIds: Array.isArray(parsed.allowedSenderIds)
         ? parsed.allowedSenderIds.filter((s): s is string => typeof s === "string")
@@ -63,6 +84,11 @@ function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
         : [],
       implicitPrivateOwner: Boolean(parsed.implicitPrivateOwner),
       remoteApprovalsEnabled: parsed.remoteApprovalsEnabled !== false,
+      parentSessionId:
+        typeof parsed.parentSessionId === "string" && parsed.parentSessionId.trim().length > 0
+          ? parsed.parentSessionId
+          : null,
+      extraFields,
     };
   } catch {
     return {
@@ -71,8 +97,18 @@ function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
       allowedChannelIds: [],
       implicitPrivateOwner: false,
       remoteApprovalsEnabled: true,
+      parentSessionId: null,
+      extraFields: {},
     };
   }
+}
+
+function serializeBridgePolicy(policy: ParsedBridgePolicy): string {
+  const { extraFields, ...known } = policy;
+  return JSON.stringify({
+    ...extraFields,
+    ...known,
+  });
 }
 
 function statusDotColor(status: ConnectorAccountView_Serialize["status"]): string {
@@ -294,7 +330,7 @@ export function ConnectorConfigureView({
         kind: "channel",
         enabled,
         externalScopeJson: channelBinding?.externalScopeJson ?? "{}",
-        routingPolicyJson: JSON.stringify(nextPolicy),
+        routingPolicyJson: serializeBridgePolicy(nextPolicy),
       });
     } catch (err) {
       setFeedback({ kind: "error", text: formatError(err) });

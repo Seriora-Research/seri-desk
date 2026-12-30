@@ -594,11 +594,8 @@ impl Database {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
-        if get_project_tx(&tx, project_id)?.is_none() {
-            return Err(StorageError::NotFound(format!(
-                "project '{project_id}' not found"
-            )));
-        }
+        let project = get_project_tx(&tx, project_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("project '{project_id}' not found")))?;
 
         // Flatten parent to root if caller passed a child integration thread, preventing 3-level nesting.
         let resolved_parent: Option<SessionSummary> = match input
@@ -638,6 +635,7 @@ impl Database {
         let explicit_provider = clean_opt(input.model_provider.as_deref());
         let explicit_model = clean_opt(input.model_id.as_deref());
         let has_explicit_route = explicit_provider.is_some() && explicit_model.is_some();
+        let route_inherited = !has_explicit_route;
 
         let (model_provider, model_id, credential_kind, credential_id, reasoning_effort) =
             if has_explicit_route {
@@ -648,7 +646,9 @@ impl Database {
                     clean_opt(input.credential_id.as_deref()),
                     clean_opt(input.reasoning_effort.as_deref()),
                 )
-            } else if let Some(ref parent) = resolved_parent {
+            } else if let Some(parent) = resolved_parent.as_ref().filter(|p| {
+                p.model_provider.is_some() && p.model_id.is_some() && p.credential_kind.is_some()
+            }) {
                 (
                     parent.model_provider.clone(),
                     parent.model_id.clone(),
@@ -656,6 +656,14 @@ impl Database {
                     parent.credential_id.clone(),
                     clean_opt(input.reasoning_effort.as_deref())
                         .or_else(|| parent.reasoning_effort.clone()),
+                )
+            } else if let Some(def) = project.default_route {
+                (
+                    Some(def.provider_id),
+                    Some(def.model_id),
+                    Some(def.credential_kind),
+                    def.credential_id,
+                    clean_opt(input.reasoning_effort.as_deref()).or(def.reasoning_effort),
                 )
             } else {
                 (
@@ -701,8 +709,8 @@ impl Database {
                 (session_id, connector_id, account_id, kind, scope_label,
                  scoped_tools_only, read_only, watch_interval_mins,
                  unread_count, digest_summary, digest_updated_at_ms,
-                 created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, '', 0, ?9, ?9)",
+                 route_inherited, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, '', 0, ?9, ?10, ?10)",
             params![
                 session_id,
                 connector_id,
@@ -712,6 +720,7 @@ impl Database {
                 i64::from(input.scoped_tools_only),
                 i64::from(input.read_only),
                 watch_mins,
+                i64::from(route_inherited),
                 now,
             ],
         )?;

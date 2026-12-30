@@ -95,11 +95,8 @@ impl Database {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
-        if get_project_tx(&tx, project_id)?.is_none() {
-            return Err(StorageError::NotFound(format!(
-                "project '{project_id}' not found"
-            )));
-        }
+        let project = get_project_tx(&tx, project_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("project '{project_id}' not found")))?;
 
         if let Some(ref parent_id) = input.parent_session_id {
             let parent_trimmed = parent_id.trim();
@@ -131,6 +128,40 @@ impl Database {
             }
         }
 
+        let clean_opt = |v: Option<&str>| -> Option<String> {
+            v.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        let explicit_provider = clean_opt(input.model_provider.as_deref());
+        let explicit_model = clean_opt(input.model_id.as_deref());
+        let has_explicit_route = explicit_provider.is_some() && explicit_model.is_some();
+        let (eff_provider, eff_model, eff_kind, eff_cred_id, eff_effort) = if has_explicit_route {
+            (
+                explicit_provider,
+                explicit_model,
+                clean_opt(input.credential_kind.as_deref()),
+                clean_opt(input.credential_id.as_deref()),
+                clean_opt(input.reasoning_effort.as_deref()),
+            )
+        } else if let Some(def) = project.default_route {
+            (
+                Some(def.provider_id),
+                Some(def.model_id),
+                Some(def.credential_kind),
+                def.credential_id,
+                clean_opt(input.reasoning_effort.as_deref()).or(def.reasoning_effort),
+            )
+        } else {
+            (
+                explicit_provider,
+                explicit_model,
+                clean_opt(input.credential_kind.as_deref()),
+                clean_opt(input.credential_id.as_deref()),
+                clean_opt(input.reasoning_effort.as_deref()),
+            )
+        };
+
         tx.execute(
             "INSERT INTO sessions (
                 id, project_id, parent_session_id, fork_from_seq, title,
@@ -152,31 +183,11 @@ impl Database {
                     .map(str::trim)
                     .filter(|s| !s.is_empty()),
                 title,
-                input
-                    .model_provider
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty()),
-                input
-                    .model_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty()),
-                input
-                    .credential_kind
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty()),
-                input
-                    .credential_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty()),
-                input
-                    .reasoning_effort
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty()),
+                eff_provider,
+                eff_model,
+                eff_kind,
+                eff_cred_id,
+                eff_effort,
                 agent_name,
                 system_prompt_override,
                 input.workspace_mode.as_str(),

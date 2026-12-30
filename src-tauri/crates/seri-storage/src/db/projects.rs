@@ -8,9 +8,10 @@ use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CreateProjectInput, CreateSessionInput, DbIntegrityReport,
     IntegrationThreadKind, IntegrationThreadMeta, MarkReadOutcome, MessageSearchHit, Project,
-    ProjectKind, RawStoredMessage, RawToolTraceRow, ScrubReport, SessionAgentState,
-    SessionCompactState, SessionRuntimeKind, SessionSummary, SessionWorkspaceMode, StoredMessage,
-    UpdateProjectInput, UpdateSessionMetadataInput, GENERAL_PROJECT_ID,
+    ProjectDefaultRoute, ProjectKind, RawStoredMessage, RawToolTraceRow, ScrubReport,
+    SessionAgentState, SessionCompactState, SessionRuntimeKind, SessionSummary,
+    SessionWorkspaceMode, StoredMessage, UpdateProjectInput, UpdateSessionMetadataInput,
+    UpdateSessionRouteResult, GENERAL_PROJECT_ID,
 };
 use crate::redact::{
     redact_json_cow, redact_text, redact_text_cow, redact_value_in_place, SecretKind,
@@ -34,7 +35,8 @@ macro_rules! session_select_sql {
                 sit.scoped_tools_only, sit.read_only, sit.watch_interval_mins,
                 sit.unread_count, sit.digest_summary, sit.digest_updated_at_ms,
                 s.pinned, s.archived, s.marked_unread, s.sort_order,
-                (SELECT MAX(m.created_at_ms) FROM messages m WHERE m.session_id = s.id) AS last_message_at_ms
+                (SELECT MAX(m.created_at_ms) FROM messages m WHERE m.session_id = s.id) AS last_message_at_ms,
+                COALESCE(sit.route_inherited, 1) AS route_inherited
          FROM sessions s
          LEFT JOIN session_integration_threads sit ON sit.session_id = s.id"
     };
@@ -96,14 +98,14 @@ impl Database {
     pub fn list_projects(&self, include_archived: bool) -> Result<Vec<Project>, StorageError> {
         let conn = self.read_lock()?;
         let sql = if include_archived {
-            "SELECT id, name, kind, roots_json, archived, pinned, created_at_ms, updated_at_ms
+            "SELECT id, name, kind, roots_json, archived, pinned, created_at_ms, updated_at_ms, settings_json
              FROM projects
              ORDER BY CASE WHEN kind = 'general' THEN 0 ELSE 1 END,
                       pinned DESC,
                       updated_at_ms DESC,
                       created_at_ms DESC"
         } else {
-            "SELECT id, name, kind, roots_json, archived, pinned, created_at_ms, updated_at_ms
+            "SELECT id, name, kind, roots_json, archived, pinned, created_at_ms, updated_at_ms, settings_json
              FROM projects
              WHERE archived = 0
              ORDER BY CASE WHEN kind = 'general' THEN 0 ELSE 1 END,
@@ -147,6 +149,7 @@ impl Database {
             roots,
             archived: false,
             pinned: false,
+            default_route: None,
             created_at_ms: now,
             updated_at_ms: now,
         })
@@ -181,6 +184,15 @@ impl Database {
             }
         }
 
+        let existing_settings_json: String = conn.query_row(
+            "SELECT settings_json FROM projects WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        let mut settings_obj =
+            serde_json::from_str::<serde_json::Map<String, Value>>(&existing_settings_json)
+                .unwrap_or_default();
+
         let mut touch_updated_at = false;
         if let Some(name) = input.name {
             project.name = validate_project_name(&name)?;
@@ -197,20 +209,38 @@ impl Database {
         if let Some(pinned) = input.pinned {
             project.pinned = pinned;
         }
+        if let Some(default_route_opt) = input.default_route {
+            let normalized_route = match default_route_opt {
+                Some(route) => Some(validate_project_default_route(route)?),
+                None => None,
+            };
+            match &normalized_route {
+                Some(route) => {
+                    settings_obj.insert("defaultRoute".to_string(), serde_json::to_value(route)?);
+                }
+                None => {
+                    settings_obj.remove("defaultRoute");
+                }
+            }
+            project.default_route = normalized_route;
+            touch_updated_at = true;
+        }
         if touch_updated_at {
             project.updated_at_ms = now_ms();
         }
 
         let roots_json = serde_json::to_string(&project.roots)?;
+        let next_settings_json = serde_json::to_string(&Value::Object(settings_obj))?;
         conn.execute(
             "UPDATE projects
-             SET name = ?1, roots_json = ?2, archived = ?3, pinned = ?4, updated_at_ms = ?5
-             WHERE id = ?6",
+             SET name = ?1, roots_json = ?2, archived = ?3, pinned = ?4, settings_json = ?5, updated_at_ms = ?6
+             WHERE id = ?7",
             params![
                 project.name,
                 roots_json,
                 i64::from(project.archived),
                 i64::from(project.pinned),
+                next_settings_json,
                 project.updated_at_ms,
                 project.id
             ],
@@ -279,12 +309,8 @@ impl Database {
         input: CreateSessionInput,
     ) -> Result<SessionSummary, StorageError> {
         let conn = self.lock()?;
-        if get_project_tx(&conn, &input.project_id)?.is_none() {
-            return Err(StorageError::NotFound(format!(
-                "project '{}'",
-                input.project_id
-            )));
-        }
+        let project = get_project_tx(&conn, &input.project_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("project '{}'", input.project_id)))?;
 
         let title = input
             .title
@@ -295,11 +321,33 @@ impl Database {
             .to_string();
         let id = Uuid::new_v4().to_string();
         let now = now_ms();
+        let default_route = project.default_route;
+        let model_provider = default_route.as_ref().map(|r| r.provider_id.clone());
+        let model_id = default_route.as_ref().map(|r| r.model_id.clone());
+        let credential_kind = default_route.as_ref().map(|r| r.credential_kind.clone());
+        let credential_id = default_route.as_ref().and_then(|r| r.credential_id.clone());
+        let reasoning_effort = default_route
+            .as_ref()
+            .and_then(|r| r.reasoning_effort.clone());
 
         conn.execute(
-            "INSERT INTO sessions (id, project_id, title, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![id, input.project_id, title, now],
+            "INSERT INTO sessions (
+                 id, project_id, title,
+                 model_provider, model_id, credential_kind, credential_id, reasoning_effort,
+                 created_at_ms, updated_at_ms
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            params![
+                id,
+                input.project_id,
+                title,
+                model_provider,
+                model_id,
+                credential_kind,
+                credential_id,
+                reasoning_effort,
+                now
+            ],
         )?;
 
         Ok(SessionSummary {
@@ -308,13 +356,13 @@ impl Database {
             parent_session_id: None,
             fork_from_seq: None,
             title,
-            model_provider: None,
-            model_id: None,
-            credential_kind: None,
-            reasoning_effort: None,
+            model_provider,
+            model_id,
+            credential_kind,
+            reasoning_effort,
             agent_name: None,
             system_prompt_override: None,
-            credential_id: None,
+            credential_id,
             workspace_mode: SessionWorkspaceMode::Inherit,
             worktree_path: None,
             worktree_branch: None,
@@ -611,7 +659,6 @@ impl Database {
         get_session_tx(&conn, session_id)?
             .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))
     }
-
     pub fn delete_session(&self, id: &str) -> Result<bool, StorageError> {
         let conn = self.lock()?;
         let changed = conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
@@ -642,7 +689,6 @@ impl Database {
         get_session_tx(&conn, session_id)?
             .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))
     }
-
     pub fn update_session_route(
         &self,
         session_id: &str,
@@ -721,6 +767,201 @@ impl Database {
 
         get_session_tx(&conn, session_id)?
             .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_session_route_and_cascade(
+        &self,
+        session_id: &str,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+        credential_kind: Option<&str>,
+        credential_id: Option<&str>,
+        reasoning_effort: Option<&str>,
+        inherit_from_parent: bool,
+    ) -> Result<UpdateSessionRouteResult, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let target = get_session_tx(&tx, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))?;
+        let now = now_ms();
+
+        if inherit_from_parent {
+            if target.integration_thread.is_none() {
+                return Err(StorageError::InvalidInput(
+                    "only integration sub-threads can inherit a route from a parent".to_string(),
+                ));
+            }
+            let parent = target
+                .parent_session_id
+                .as_deref()
+                .and_then(|pid| get_session_tx(&tx, pid).ok().flatten());
+            let project_default =
+                get_project_tx(&tx, &target.project_id)?.and_then(|p| p.default_route);
+
+            let (next_provider, next_model, next_kind, next_cred_id, next_effort) = if let Some(p) =
+                parent.as_ref().filter(|p| {
+                    p.model_provider.is_some()
+                        && p.model_id.is_some()
+                        && p.credential_kind.is_some()
+                }) {
+                (
+                    p.model_provider.clone(),
+                    p.model_id.clone(),
+                    p.credential_kind.clone(),
+                    p.credential_id.clone(),
+                    p.reasoning_effort.clone(),
+                )
+            } else if let Some(def) = project_default {
+                (
+                    Some(def.provider_id),
+                    Some(def.model_id),
+                    Some(def.credential_kind),
+                    def.credential_id,
+                    def.reasoning_effort,
+                )
+            } else {
+                (None, None, None, None, None)
+            };
+
+            tx.execute(
+                "UPDATE sessions
+                 SET model_provider = ?1,
+                     model_id = ?2,
+                     credential_kind = ?3,
+                     credential_id = ?4,
+                     reasoning_effort = ?5,
+                     updated_at_ms = ?6
+                 WHERE id = ?7",
+                params![
+                    next_provider,
+                    next_model,
+                    next_kind,
+                    next_cred_id,
+                    next_effort,
+                    now,
+                    session_id
+                ],
+            )?;
+            tx.execute(
+                "UPDATE session_integration_threads
+                 SET route_inherited = 1, updated_at_ms = ?2
+                 WHERE session_id = ?1",
+                params![session_id, now],
+            )?;
+
+            let updated = get_session_tx(&tx, session_id)?
+                .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))?;
+            tx.commit()?;
+            return Ok(UpdateSessionRouteResult {
+                session: updated,
+                cascaded_children: Vec::new(),
+            });
+        }
+
+        let provider_id = provider_id.map(str::trim).unwrap_or("");
+        if provider_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "session route provider_id must not be empty".to_string(),
+            ));
+        }
+        let model_id = model_id.map(str::trim).unwrap_or("");
+        if model_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "session route model_id must not be empty".to_string(),
+            ));
+        }
+        let credential_kind = credential_kind.map(str::trim).unwrap_or("");
+        if credential_kind.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "session route credential_kind must not be empty".to_string(),
+            ));
+        }
+        let credential_id = credential_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let reasoning_effort = reasoning_effort
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+
+        tx.execute(
+            "UPDATE sessions
+             SET model_provider = ?1,
+                 model_id = ?2,
+                 credential_kind = ?3,
+                 credential_id = ?4,
+                 reasoning_effort = ?5,
+                 updated_at_ms = ?6
+             WHERE id = ?7",
+            params![
+                provider_id,
+                model_id,
+                credential_kind,
+                credential_id,
+                reasoning_effort,
+                now,
+                session_id
+            ],
+        )?;
+
+        let mut cascaded_children = Vec::new();
+        if target.integration_thread.is_some() {
+            tx.execute(
+                "UPDATE session_integration_threads
+                 SET route_inherited = 0, updated_at_ms = ?2
+                 WHERE session_id = ?1",
+                params![session_id, now],
+            )?;
+        } else {
+            let child_ids: Vec<String> = {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT s.id
+                     FROM sessions s
+                     INNER JOIN session_integration_threads sit ON sit.session_id = s.id
+                     WHERE s.parent_session_id = ?1
+                       AND sit.route_inherited != 0",
+                )?;
+                let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0))?;
+                let mut ids = Vec::new();
+                for row in rows {
+                    ids.push(row?);
+                }
+                ids
+            };
+            for child_id in &child_ids {
+                tx.execute(
+                    "UPDATE sessions
+                     SET model_provider = ?1,
+                         model_id = ?2,
+                         credential_kind = ?3,
+                         credential_id = ?4,
+                         reasoning_effort = ?5,
+                         updated_at_ms = ?6
+                     WHERE id = ?7",
+                    params![
+                        provider_id,
+                        model_id,
+                        credential_kind,
+                        credential_id,
+                        reasoning_effort,
+                        now,
+                        child_id
+                    ],
+                )?;
+                if let Some(updated_child) = get_session_tx(&tx, child_id)? {
+                    cascaded_children.push(updated_child);
+                }
+            }
+        }
+
+        let updated = get_session_tx(&tx, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))?;
+        tx.commit()?;
+        Ok(UpdateSessionRouteResult {
+            session: updated,
+            cascaded_children,
+        })
     }
 
     pub fn fork_session(
@@ -1801,7 +2042,7 @@ pub fn build_fts5_query(raw: &str) -> Option<String> {
 
 pub(super) fn get_project_tx(conn: &Connection, id: &str) -> Result<Option<Project>, StorageError> {
     conn.prepare_cached(
-        "SELECT id, name, kind, roots_json, archived, pinned, created_at_ms, updated_at_ms
+        "SELECT id, name, kind, roots_json, archived, pinned, created_at_ms, updated_at_ms, settings_json
          FROM projects
          WHERE id = ?1",
     )?
@@ -1983,6 +2224,46 @@ pub fn render_session_markdown(session: &SessionSummary, messages: &[StoredMessa
     out
 }
 
+fn parse_project_default_route(settings_json: &str) -> Option<ProjectDefaultRoute> {
+    let parsed: Value = serde_json::from_str(settings_json).ok()?;
+    let route_val = parsed.get("defaultRoute")?;
+    let route: ProjectDefaultRoute = serde_json::from_value(route_val.clone()).ok()?;
+    validate_project_default_route(route).ok()
+}
+
+fn validate_project_default_route(
+    route: ProjectDefaultRoute,
+) -> Result<ProjectDefaultRoute, StorageError> {
+    let provider_id = route.provider_id.trim().to_string();
+    let model_id = route.model_id.trim().to_string();
+    let credential_kind = route.credential_kind.trim().to_string();
+    if provider_id.is_empty() || model_id.is_empty() || credential_kind.is_empty() {
+        return Err(StorageError::InvalidInput(
+            "project default route requires non-empty provider_id, model_id, and credential_kind"
+                .to_string(),
+        ));
+    }
+    let credential_id = route
+        .credential_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let reasoning_effort = route
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    Ok(ProjectDefaultRoute {
+        provider_id,
+        model_id,
+        credential_kind,
+        credential_id,
+        reasoning_effort,
+    })
+}
+
 fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     let kind_str: String = row.get(2)?;
     let kind = ProjectKind::from_db_str(&kind_str).ok_or_else(|| {
@@ -2003,6 +2284,8 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
 
     let archived_int: i64 = row.get(4)?;
     let pinned_int: i64 = row.get(5)?;
+    let settings_json: String = row.get(8)?;
+    let default_route = parse_project_default_route(&settings_json);
 
     Ok(Project {
         id: row.get(0)?,
@@ -2011,6 +2294,7 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         roots,
         archived: archived_int != 0,
         pinned: pinned_int != 0,
+        default_route,
         created_at_ms: row.get(6)?,
         updated_at_ms: row.get(7)?,
     })
@@ -2047,6 +2331,7 @@ pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary>
                 unread_count: u32::try_from(unread_it_raw.max(0)).unwrap_or(u32::MAX),
                 digest_summary: row.get(30)?,
                 digest_updated_at_ms: row.get(31)?,
+                route_inherited: row.get::<_, i64>(37)? != 0,
             })
         }
         None => None,

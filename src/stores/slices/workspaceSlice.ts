@@ -301,6 +301,9 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
           client.listActiveSkills(projectId).catch(() => []),
         ]);
         set({ activeSkills });
+        if (!get().activeSessionId) {
+          reconcileSelectedModel();
+        }
         recordNavEntry(projectId, get().activeSessionId);
       } catch (err) {
         set({ error: formatError(err) });
@@ -340,6 +343,8 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         set({ projects, activeProjectId: nextActiveId });
         if (nextActiveId !== previousActiveId) {
           await loadSessionsForProject(nextActiveId);
+        } else if (id === nextActiveId && !get().activeSessionId) {
+          reconcileSelectedModel();
         }
         return updated;
       } catch (err) {
@@ -476,6 +481,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         checkpointsOpen: false,
         error: null,
       });
+      reconcileSelectedModel();
       recordNavEntry(projectId, null);
       if (switchingProject) {
         try {

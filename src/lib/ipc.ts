@@ -141,6 +141,8 @@ import {
   type UpdateScheduleInput_Deserialize,
   type UpdateSessionAgentConfigRequest_Deserialize,
   type UpdateSessionMetadataInput_Deserialize,
+  type UpdateSessionRouteInput_Deserialize,
+  type UpdateSessionRouteResult_Serialize,
   type UpsertConnectorBindingInput_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
   type VoiceConfigView_Serialize,
@@ -225,6 +227,9 @@ export interface DesktopClient {
     newTitle?: string | null,
   ): Promise<SessionSummary_Serialize>;
   updateSessionTitle(sessionId: string, title: string): Promise<SessionSummary_Serialize>;
+  updateSessionRoute(
+    input: UpdateSessionRouteInput_Deserialize,
+  ): Promise<UpdateSessionRouteResult_Serialize>;
   updateSessionMetadata(
     sessionId: string,
     input: UpdateSessionMetadataInput_Deserialize,
@@ -647,6 +652,7 @@ export function createTauriClient(): DesktopClient {
     forkSession: (sessionId, upToSeq, newTitle = null) =>
       commands.forkSession(sessionId, upToSeq, newTitle ?? null),
     updateSessionTitle: (sessionId, title) => commands.updateSessionTitle(sessionId, title),
+    updateSessionRoute: (input) => commands.updateSessionRoute(input),
     updateSessionMetadata: (sessionId, input) => commands.updateSessionMetadata(sessionId, input),
     markSessionRead: (sessionId, includeChildren = true) =>
       commands.markSessionRead(sessionId, includeChildren),

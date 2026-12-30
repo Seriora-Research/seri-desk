@@ -34,6 +34,7 @@ export const commands = {
 	compactSession: (sessionId: string, instructions: string | null, options?: InvokeOptions) => __TAURI_INVOKE<CompactionOutcomeView>("compact_session", { sessionId, instructions }, options),
 	forkSession: (sessionId: string, upToSeq: number, newTitle: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("fork_session", { sessionId, upToSeq, newTitle }, options),
 	updateSessionTitle: (sessionId: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_session_title", { sessionId, title }, options),
+	updateSessionRoute: (input: UpdateSessionRouteInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateSessionRouteResult_Serialize>("update_session_route", { input }, options),
 	updateSessionMetadata: (sessionId: string, input: UpdateSessionMetadataInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_session_metadata", { sessionId, input }, options),
 	markSessionRead: (sessionId: string, includeChildren: boolean, options?: InvokeOptions) => __TAURI_INVOKE<MarkReadOutcome>("mark_session_read", { sessionId, includeChildren }, options),
 	markProjectRead: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<MarkReadOutcome>("mark_project_read", { projectId }, options),
@@ -1512,6 +1513,7 @@ export type IntegrationThreadMeta_Deserialize = {
 	unreadCount: number,
 	digestSummary: string,
 	digestUpdatedAtMs: number,
+	routeInherited?: boolean,
 };
 
 export type IntegrationThreadMeta_Serialize = {
@@ -1525,6 +1527,7 @@ export type IntegrationThreadMeta_Serialize = {
 	unreadCount: number,
 	digestSummary: string,
 	digestUpdatedAtMs: number,
+	routeInherited: boolean,
 };
 
 export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Deserialize;
@@ -2465,6 +2468,24 @@ export type PolicyVersionRecord_Serialize = {
 
 export type Project = Project_Serialize | Project_Deserialize;
 
+export type ProjectDefaultRoute = ProjectDefaultRoute_Serialize | ProjectDefaultRoute_Deserialize;
+
+export type ProjectDefaultRoute_Deserialize = {
+	providerId: string,
+	modelId: string,
+	credentialKind: string,
+	credentialId?: string | null,
+	reasoningEffort?: string | null,
+};
+
+export type ProjectDefaultRoute_Serialize = {
+	providerId: string,
+	modelId: string,
+	credentialKind: string,
+	credentialId: string | null,
+	reasoningEffort: string | null,
+};
+
 export type ProjectKind = "general" | "workspace";
 
 export type Project_Deserialize = {
@@ -2474,6 +2495,7 @@ export type Project_Deserialize = {
 	roots: string[],
 	archived: boolean,
 	pinned?: boolean,
+	defaultRoute?: ProjectDefaultRoute_Deserialize | null,
 	createdAtMs: number,
 	updatedAtMs: number,
 };
@@ -2485,6 +2507,7 @@ export type Project_Serialize = {
 	roots: string[],
 	archived: boolean,
 	pinned: boolean,
+	defaultRoute: ProjectDefaultRoute_Serialize | null,
 	createdAtMs: number,
 	updatedAtMs: number,
 };
@@ -3848,6 +3871,7 @@ export type UpdateProjectInput_Deserialize = {
 	roots?: string[] | null,
 	archived?: boolean | null,
 	pinned?: boolean | null,
+	defaultRoute?: ProjectDefaultRoute_Deserialize | null,
 };
 
 export type UpdateProjectInput_Serialize = {
@@ -3855,6 +3879,7 @@ export type UpdateProjectInput_Serialize = {
 	roots: string[] | null,
 	archived: boolean | null,
 	pinned: boolean | null,
+	defaultRoute: ProjectDefaultRoute_Serialize | null,
 };
 
 export type UpdateScheduleInput = UpdateScheduleInput_Serialize | UpdateScheduleInput_Deserialize;
@@ -3917,6 +3942,40 @@ export type UpdateSessionMetadataInput_Serialize = {
 	pinned: boolean | null,
 	archived: boolean | null,
 	markedUnread: boolean | null,
+};
+
+export type UpdateSessionRouteInput = UpdateSessionRouteInput_Serialize | UpdateSessionRouteInput_Deserialize;
+
+export type UpdateSessionRouteInput_Deserialize = {
+	sessionId: string,
+	providerId?: string | null,
+	modelId?: string | null,
+	credentialKind?: CredentialKind | null,
+	credentialId?: string | null,
+	reasoningEffort?: ReasoningEffort | null,
+	inheritFromParent?: boolean,
+};
+
+export type UpdateSessionRouteInput_Serialize = {
+	sessionId: string,
+	providerId: string | null,
+	modelId: string | null,
+	credentialKind: CredentialKind | null,
+	credentialId: string | null,
+	reasoningEffort: ReasoningEffort | null,
+	inheritFromParent: boolean,
+};
+
+export type UpdateSessionRouteResult = UpdateSessionRouteResult_Serialize | UpdateSessionRouteResult_Deserialize;
+
+export type UpdateSessionRouteResult_Deserialize = {
+	session: SessionSummary_Deserialize,
+	cascadedChildren: SessionSummary_Deserialize[],
+};
+
+export type UpdateSessionRouteResult_Serialize = {
+	session: SessionSummary_Serialize,
+	cascadedChildren: SessionSummary_Serialize[],
 };
 
 export type UpdateStatusKind = "unconfigured" | "up-to-date" | "available" | "error";

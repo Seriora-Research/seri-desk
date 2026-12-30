@@ -4038,4 +4038,46 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
         parent_fail_closed.is_err(),
         "expected fail-closed error when parent subscription is disconnected"
     );
+
+    // 7. Project default_route is respected for unrouted sessions and fails closed when disconnected.
+    let project_def = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Project Default Route".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+    state
+        .db
+        .update_project(
+            &project_def.id,
+            seri_storage::models::UpdateProjectInput {
+                default_route: Some(Some(seri_storage::models::ProjectDefaultRoute {
+                    provider_id: GROK_PROVIDER_ID.to_string(),
+                    model_id: "grok-4.7".to_string(),
+                    credential_kind: "subscription".to_string(),
+                    credential_id: None,
+                    reasoning_effort: None,
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let orphan_session = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project_def.id.clone(),
+            title: Some("Inherited Default".to_string()),
+        })
+        .unwrap();
+    assert_eq!(
+        orphan_session.model_provider.as_deref(),
+        Some(GROK_PROVIDER_ID)
+    );
+    let proj_fail_closed =
+        crate::connectors::resolve_bridged_turn_route(&state, &orphan_session.id, &project_def.id);
+    assert!(
+        proj_fail_closed.is_err(),
+        "expected fail-closed error when project default subscription is disconnected"
+    );
 }

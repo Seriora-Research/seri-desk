@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 22;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 23;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -817,6 +817,11 @@ CREATE INDEX IF NOT EXISTS idx_sessions_project_archived
     ON sessions(project_id, archived, pinned DESC, updated_at_ms DESC);
 "#;
 
+pub(super) const MIGRATION_V23_SQL: &str = r#"
+ALTER TABLE session_integration_threads
+    ADD COLUMN route_inherited INTEGER NOT NULL DEFAULT 1;
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1012,6 +1017,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V22_SQL)?;
         tx.pragma_update(None, "user_version", 22i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 23 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V23_SQL)?;
+        tx.pragma_update(None, "user_version", 23i64)?;
         tx.commit()?;
         migrated = true;
     }
