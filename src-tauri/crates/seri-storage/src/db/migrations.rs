@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 22;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 23;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -817,6 +817,62 @@ CREATE INDEX IF NOT EXISTS idx_sessions_project_archived
     ON sessions(project_id, archived, pinned DESC, updated_at_ms DESC);
 "#;
 
+pub(super) const MIGRATION_V23_SQL: &str = r#"
+ALTER TABLE schedules ADD COLUMN misfire_policy TEXT NOT NULL DEFAULT 'catch-up-once'
+    CHECK (misfire_policy IN ('catch-up-once', 'skip-missed'));
+ALTER TABLE schedules ADD COLUMN misfire_window_seconds INTEGER NOT NULL DEFAULT 43200;
+ALTER TABLE schedules ADD COLUMN model_provider TEXT;
+ALTER TABLE schedules ADD COLUMN model_id TEXT;
+ALTER TABLE schedules ADD COLUMN credential_kind TEXT;
+ALTER TABLE schedules ADD COLUMN credential_id TEXT;
+ALTER TABLE schedules ADD COLUMN reasoning_effort TEXT;
+
+CREATE TABLE schedule_runs_v23 (
+    id TEXT PRIMARY KEY NOT NULL,
+    schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('claimed', 'running', 'ok', 'timed-out', 'failed', 'paused', 'skipped')),
+    trigger_reason TEXT NOT NULL DEFAULT 'scheduled' CHECK (trigger_reason IN ('scheduled', 'catch-up', 'manual')),
+    started_at_ms INTEGER NOT NULL,
+    finished_at_ms INTEGER,
+    summary TEXT,
+    error TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    slot_scheduled_at_ms INTEGER,
+    dedupe_hash TEXT,
+    created_at_ms INTEGER NOT NULL
+);
+
+INSERT INTO schedule_runs_v23 (
+    id, schedule_id, project_id, session_id, status, trigger_reason,
+    started_at_ms, finished_at_ms, summary, error,
+    input_tokens, output_tokens, cost_usd, slot_scheduled_at_ms, dedupe_hash, created_at_ms
+)
+SELECT
+    id, schedule_id, project_id, session_id, status, 'scheduled',
+    started_at_ms, finished_at_ms, summary, error,
+    0, 0, 0.0, NULL, NULL, created_at_ms
+FROM schedule_runs;
+
+DROP TABLE schedule_runs;
+ALTER TABLE schedule_runs_v23 RENAME TO schedule_runs;
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule_started
+    ON schedule_runs(schedule_id, started_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_status
+    ON schedule_runs(status);
+
+ALTER TABLE sessions ADD COLUMN session_origin TEXT NOT NULL DEFAULT 'user'
+    CHECK (session_origin IN ('user', 'automation'));
+
+CREATE INDEX IF NOT EXISTS idx_sessions_project_origin_archived
+    ON sessions(project_id, session_origin, archived, pinned DESC, updated_at_ms DESC);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1012,6 +1068,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V22_SQL)?;
         tx.pragma_update(None, "user_version", 22i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 23 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V23_SQL)?;
+        tx.pragma_update(None, "user_version", 23i64)?;
         tx.commit()?;
         migrated = true;
     }

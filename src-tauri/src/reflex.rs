@@ -838,6 +838,7 @@ pub(crate) async fn run_reflex_scheduled_impl(
     state: &AppState,
     reflex_id: &str,
     max_duration_seconds: u32,
+    run_cancel: CancellationToken,
 ) -> Result<ScheduledReflexOutcome, String> {
     let trimmed = reflex_id.trim();
     if trimmed.is_empty() {
@@ -894,7 +895,6 @@ pub(crate) async fn run_reflex_scheduled_impl(
 
     let ui_state = state.clone();
     let timeout_dur = Duration::from_secs(u64::from(max_duration_seconds.max(1)));
-    let run_cancel = state.scheduler_cancel.child_token();
     let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let active_run_id: Arc<std::sync::Mutex<Option<String>>> =
         Arc::new(std::sync::Mutex::new(None));

@@ -383,6 +383,8 @@ export interface DesktopClient {
   pauseSchedule(id: string, reason?: string | null): Promise<ScheduleRecord_Serialize>;
   resumeSchedule(id: string): Promise<ScheduleRecord_Serialize>;
   runScheduleNow(id: string): Promise<ScheduleRunRecord_Serialize>;
+  cancelScheduleRun(id: string): Promise<boolean>;
+  promoteAutomationSession(sessionId: string): Promise<SessionSummary>;
   listScheduleRuns(
     scheduleId: string,
     limit?: number | null,
@@ -796,6 +798,8 @@ export function createTauriClient(): DesktopClient {
     pauseSchedule: (id, reason = null) => commands.pauseSchedule(id, reason ?? null),
     resumeSchedule: (id) => commands.resumeSchedule(id),
     runScheduleNow: (id) => commands.runScheduleNow(id),
+    cancelScheduleRun: (id) => commands.cancelScheduleRun(id),
+    promoteAutomationSession: (sessionId) => commands.promoteAutomationSession(sessionId),
     listScheduleRuns: (scheduleId, limit = 50) =>
       commands.listScheduleRuns(scheduleId, limit ?? null),
     listProjectHooks: (projectId) => commands.listProjectHooks(projectId),

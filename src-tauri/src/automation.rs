@@ -10,8 +10,8 @@ use seri_core::{
     recover_on_tick_if_wake_jump, resume_schedule, run_turn_with_guard, trigger_schedule_now,
     update_validated_schedule, ClaimedScheduleRun, ConversationArchive, DoneReason, InterruptGate,
     MaxDuration, NoopToolExecutor, PromptMode, PromptTiers, ProviderModelStreamer,
-    ProviderSummaryGenerator, RunOutcome, RuntimePromptContext, ScheduledToolExecutor,
-    ToolExecutor, TurnConfig, TurnContext, DEFAULT_WAKE_JUMP_THRESHOLD_MS,
+    ProviderSummaryGenerator, RunFailureKind, RunOutcome, RunTelemetry, RuntimePromptContext,
+    ScheduledToolExecutor, ToolExecutor, TurnConfig, TurnContext, DEFAULT_WAKE_JUMP_THRESHOLD_MS,
 };
 use seri_extensions::{
     discover_hook_dirs, normalize_dir_key, render_always_rules_tier, HookRunner, HooksTrustManager,
@@ -22,13 +22,14 @@ use seri_providers::{
     ReasoningEffort, StallConfig, StreamRequest, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
-    CreateScheduleInput, CreateSessionInput, CredentialAccountKind, ReflexRunStatus,
-    ScheduleRecord, ScheduleRunRecord, ScheduleTargetKind, UpdateScheduleInput,
+    CreateScheduleInput, CredentialAccountKind, ReflexRunStatus, ScheduleRecord, ScheduleRunRecord,
+    ScheduleTargetKind, SessionSummary, UpdateScheduleInput,
 };
 use seri_tools::{
     CategoryAction, PermissionMode, PermissionPolicy, PostToolHook, PreToolHook, ToolSuite,
 };
 use tauri::{AppHandle, Manager};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::chat::{
@@ -39,12 +40,15 @@ use crate::credentials::{
 };
 use crate::permissions::resolve_effective_policy;
 use crate::settings::resolve_web_search_config;
-use crate::state::AppState;
+use crate::state::{AppState, SCHEDULE_RUN_UPDATED_EVENT, SCHEDULE_UPDATED_EVENT};
 
 pub const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(15);
 const SCHEDULER_PRUNE_INTERVAL_MS: i64 = 60 * 60 * 1_000;
-const SCHEDULED_SUMMARY_MAX_CHARS: usize = 500;
+const SCHEDULED_SUMMARY_MAX_CHARS: usize = 4_000;
 const SCHEDULED_CONNECTOR_TOOL_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CONCURRENT_AUTOMATION_RUNS: usize = 2;
+const POST_WAKE_GRACE_DELAY: Duration = Duration::from_secs(10);
+const MAX_BATCH_JITTER_SECS: u64 = 15;
 const SCHEDULED_RUN_OVERLAY: &str = "You are running as an unattended scheduled automation in strict read-only mode. Summarize your findings concisely. Never attempt file modifications, shell execution, or interactive questions.";
 
 fn now_ms() -> i64 {
@@ -148,6 +152,24 @@ pub fn list_schedules_impl(
         .map_err(|err| err.to_string())
 }
 
+fn emit_schedule_updated(state: &AppState, schedule: &ScheduleRecord) {
+    state.emit_ui_event(SCHEDULE_UPDATED_EVENT, schedule);
+}
+
+fn emit_schedule_deleted(state: &AppState, schedule_id: &str) {
+    state.emit_ui_event(
+        SCHEDULE_UPDATED_EVENT,
+        &serde_json::json!({ "id": schedule_id, "deleted": true }),
+    );
+}
+
+fn emit_schedule_run_updated(state: &AppState, schedule_id: &str, run: &ScheduleRunRecord) {
+    state.emit_ui_event(
+        SCHEDULE_RUN_UPDATED_EVENT,
+        &serde_json::json!({ "scheduleId": schedule_id, "run": run }),
+    );
+}
+
 pub fn create_schedule_impl(
     state: &AppState,
     mut input: CreateScheduleInput,
@@ -169,7 +191,10 @@ pub fn create_schedule_impl(
         }
         input.allow_web_tools = false;
     }
-    create_validated_schedule(&state.db, input, now_ms()).map_err(|err| err.to_string())
+    let created =
+        create_validated_schedule(&state.db, input, now_ms()).map_err(|err| err.to_string())?;
+    emit_schedule_updated(state, &created);
+    Ok(created)
 }
 
 pub fn update_schedule_impl(
@@ -205,7 +230,10 @@ pub fn update_schedule_impl(
         }
         input.allow_web_tools = Some(false);
     }
-    update_validated_schedule(&state.db, trimmed, input, now_ms()).map_err(|err| err.to_string())
+    let updated = update_validated_schedule(&state.db, trimmed, input, now_ms())
+        .map_err(|err| err.to_string())?;
+    emit_schedule_updated(state, &updated);
+    Ok(updated)
 }
 
 pub fn delete_schedule_impl(state: &AppState, id: &str) -> Result<bool, String> {
@@ -213,10 +241,15 @@ pub fn delete_schedule_impl(state: &AppState, id: &str) -> Result<bool, String> 
     if trimmed.is_empty() {
         return Err("Schedule ID cannot be empty.".to_string());
     }
-    state
+    let _ = cancel_schedule_run_impl(state, trimmed);
+    let deleted = state
         .db
         .delete_schedule(trimmed)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    if deleted {
+        emit_schedule_deleted(state, trimmed);
+    }
+    Ok(deleted)
 }
 
 pub fn pause_schedule_impl(
@@ -228,7 +261,10 @@ pub fn pause_schedule_impl(
     if trimmed.is_empty() {
         return Err("Schedule ID cannot be empty.".to_string());
     }
-    pause_schedule(&state.db, trimmed, reason, now_ms()).map_err(|err| err.to_string())
+    let paused =
+        pause_schedule(&state.db, trimmed, reason, now_ms()).map_err(|err| err.to_string())?;
+    emit_schedule_updated(state, &paused);
+    Ok(paused)
 }
 
 pub fn resume_schedule_impl(state: &AppState, id: &str) -> Result<ScheduleRecord, String> {
@@ -236,7 +272,41 @@ pub fn resume_schedule_impl(state: &AppState, id: &str) -> Result<ScheduleRecord
     if trimmed.is_empty() {
         return Err("Schedule ID cannot be empty.".to_string());
     }
-    resume_schedule(&state.db, trimmed, now_ms()).map_err(|err| err.to_string())
+    let resumed = resume_schedule(&state.db, trimmed, now_ms()).map_err(|err| err.to_string())?;
+    emit_schedule_updated(state, &resumed);
+    Ok(resumed)
+}
+
+pub fn cancel_schedule_run_impl(state: &AppState, schedule_id: &str) -> Result<bool, String> {
+    let trimmed = schedule_id.trim();
+    if trimmed.is_empty() {
+        return Err("Schedule ID cannot be empty.".to_string());
+    }
+    let token = state
+        .schedule_cancels
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(trimmed).cloned());
+    if let Some(tok) = token {
+        tok.cancel();
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+pub fn promote_automation_session_impl(
+    state: &AppState,
+    session_id: &str,
+) -> Result<SessionSummary, String> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return Err("Session ID cannot be empty.".to_string());
+    }
+    state
+        .db
+        .promote_session_to_user(trimmed)
+        .map_err(|err| err.to_string())
 }
 
 pub fn list_schedule_runs_impl(
@@ -258,6 +328,7 @@ pub(crate) struct ScheduledModelRoute {
     pub(crate) provider_id: String,
     pub(crate) model_id: String,
     pub(crate) credential_kind: CredentialKind,
+    pub(crate) credential_id: Option<String>,
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
 }
 
@@ -345,6 +416,7 @@ fn find_route_in_sessions(state: &AppState, project_id: &str) -> SessionRouteLoo
                 provider_id: provider_id.to_string(),
                 model_id: model_id.to_string(),
                 credential_kind,
+                credential_id: session.credential_id,
                 reasoning_effort: session
                     .reasoning_effort
                     .as_deref()
@@ -360,6 +432,53 @@ fn find_route_in_sessions(state: &AppState, project_id: &str) -> SessionRouteLoo
         checked_latest_routed = true;
     }
     SessionRouteLookup::None
+}
+
+pub(crate) fn resolve_scheduled_model_route_for_schedule(
+    state: &AppState,
+    schedule: &ScheduleRecord,
+) -> Result<ScheduledModelRoute, String> {
+    if let (Some(provider), Some(model)) = (
+        schedule
+            .model_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        schedule
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        let credential_kind = schedule
+            .credential_kind
+            .as_deref()
+            .and_then(parse_credential_kind)
+            .unwrap_or(CredentialKind::ApiKey);
+        if !credential_available_for_route(state, provider, credential_kind) {
+            if credential_kind == CredentialKind::Subscription {
+                return Err(format!(
+                    "Scheduled run blocked: pinned {} subscription ({provider}/{model}) is expired or disconnected. Reconnect your subscription in Settings; scheduled automations never silently fall back to a metered API key.",
+                    subscription_service_display_name(provider),
+                ));
+            }
+            return Err(format!(
+                "Scheduled run blocked: pinned model route ({provider}/{model}) is unavailable. Check Settings -> Models & Accounts."
+            ));
+        }
+        return Ok(ScheduledModelRoute {
+            provider_id: provider.to_string(),
+            model_id: model.to_string(),
+            credential_kind,
+            credential_id: schedule.credential_id.clone(),
+            reasoning_effort: schedule
+                .reasoning_effort
+                .as_deref()
+                .and_then(parse_reasoning_effort),
+        });
+    }
+
+    resolve_scheduled_model_route(state, &schedule.project_id)
 }
 
 pub(crate) fn resolve_scheduled_model_route(
@@ -402,6 +521,7 @@ pub(crate) fn resolve_scheduled_model_route(
                     provider_id: model.provider_id.clone(),
                     model_id: model.model_id.clone(),
                     credential_kind: CredentialKind::Subscription,
+                    credential_id: None,
                     reasoning_effort: None,
                 });
             }
@@ -419,6 +539,27 @@ pub(crate) fn resolve_scheduled_model_route(
                     provider_id: model.provider_id.clone(),
                     model_id: model.model_id.clone(),
                     credential_kind: CredentialKind::ApiKey,
+                    credential_id: None,
+                    reasoning_effort: None,
+                });
+            }
+        }
+    }
+
+    if let Ok(local_endpoints) = state.db.list_local_endpoints() {
+        for ep in local_endpoints {
+            if !ep.enabled {
+                continue;
+            }
+            if let Some(model) = catalog
+                .models_iter()
+                .find(|m| m.provider_id == ep.id && m.credential_kind == CredentialKind::Local)
+            {
+                return Ok(ScheduledModelRoute {
+                    provider_id: model.provider_id.clone(),
+                    model_id: model.model_id.clone(),
+                    credential_kind: CredentialKind::Local,
+                    credential_id: None,
                     reasoning_effort: None,
                 });
             }
@@ -669,60 +810,144 @@ fn extract_assistant_summary(archive: &ConversationArchive) -> String {
     }
 }
 
+fn classify_scheduled_error(error: &str) -> RunFailureKind {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("reconnect your subscription")
+        || lower.contains("expired or disconnected")
+        || lower.contains("unauthorized")
+        || lower.contains("invalid api key")
+        || lower.contains("status 401")
+        || lower.contains("http 401")
+        || lower.contains("status 403")
+        || lower.contains("http 403")
+    {
+        return RunFailureKind::AuthOrConfig;
+    }
+    if lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("dns")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("timed out")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("network")
+    {
+        return RunFailureKind::Transient;
+    }
+    RunFailureKind::Generic
+}
+
+struct ScheduleCancelGuard {
+    state: AppState,
+    schedule_id: String,
+}
+
+impl Drop for ScheduleCancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.schedule_cancels.lock() {
+            guard.remove(&self.schedule_id);
+        }
+    }
+}
+
 pub async fn execute_claimed_schedule_run(
     state: &AppState,
     claimed: ClaimedScheduleRun,
 ) -> Result<(ScheduleRecord, ScheduleRunRecord), String> {
+    let _wake_guard = state.wake_lock.acquire();
     let schedule = claimed.schedule;
     let run = claimed.run;
+    let run_cancel = state.scheduler_cancel.child_token();
+    if let Ok(mut guard) = state.schedule_cancels.lock() {
+        guard.insert(schedule.id.clone(), run_cancel.clone());
+    }
+    let _cancel_guard = ScheduleCancelGuard {
+        state: state.clone(),
+        schedule_id: schedule.id.clone(),
+    };
 
     if schedule.target_kind == ScheduleTargetKind::Reflex {
-        if let Err(err) = mark_run_firing(&state.db, &schedule.id, &run.id, None, now_ms()) {
-            let outcome = RunOutcome::Failed {
-                error: format!("Failed to start scheduled Reflex run: {err}"),
-            };
-            return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
-                .map_err(|e| e.to_string());
+        match mark_run_firing(&state.db, &schedule.id, &run.id, None, now_ms()) {
+            Ok((firing_sched, firing_run)) => {
+                emit_schedule_updated(state, &firing_sched);
+                emit_schedule_run_updated(state, &schedule.id, &firing_run);
+            }
+            Err(err) => {
+                let outcome = RunOutcome::Failed {
+                    error: format!("Failed to start scheduled Reflex run: {err}"),
+                };
+                let finished =
+                    record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                        .map_err(|e| e.to_string())?;
+                emit_schedule_updated(state, &finished.0);
+                emit_schedule_run_updated(state, &schedule.id, &finished.1);
+                return Ok(finished);
+            }
         }
-        let outcome = run_scheduled_reflex_inner(state, &schedule).await;
-        return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
-            .map_err(|err| err.to_string());
+        let outcome = run_scheduled_reflex_inner(state, &schedule, run_cancel).await;
+        let finished = record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+            .map_err(|err| err.to_string())?;
+        emit_schedule_updated(state, &finished.0);
+        emit_schedule_run_updated(state, &schedule.id, &finished.1);
+        return Ok(finished);
     }
 
-    let session = match state.db.create_session(CreateSessionInput {
-        project_id: schedule.project_id.clone(),
-        title: Some(format!("[Scheduled] {}", schedule.name)),
-    }) {
+    let session = match state.db.create_automation_session(
+        &schedule.project_id,
+        Some(&format!("[Scheduled] {}", schedule.name)),
+    ) {
         Ok(sess) => sess,
         Err(err) => {
             let outcome = RunOutcome::Failed {
                 error: format!("Failed to create scheduled session: {err}"),
             };
-            return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
-                .map_err(|e| e.to_string());
+            let finished = record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                .map_err(|e| e.to_string())?;
+            emit_schedule_updated(state, &finished.0);
+            emit_schedule_run_updated(state, &schedule.id, &finished.1);
+            return Ok(finished);
         }
     };
 
-    if let Err(err) = mark_run_firing(
+    match mark_run_firing(
         &state.db,
         &schedule.id,
         &run.id,
         Some(&session.id),
         now_ms(),
     ) {
-        let outcome = RunOutcome::Failed {
-            error: format!("Failed to start scheduled run: {err}"),
-        };
-        return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
-            .map_err(|e| e.to_string());
+        Ok((firing_sched, firing_run)) => {
+            emit_schedule_updated(state, &firing_sched);
+            emit_schedule_run_updated(state, &schedule.id, &firing_run);
+        }
+        Err(err) => {
+            let outcome = RunOutcome::Failed {
+                error: format!("Failed to start scheduled run: {err}"),
+            };
+            let finished = record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                .map_err(|e| e.to_string())?;
+            emit_schedule_updated(state, &finished.0);
+            emit_schedule_run_updated(state, &schedule.id, &finished.1);
+            return Ok(finished);
+        }
     }
 
-    let outcome = run_scheduled_turn_inner(state, &schedule, &session.id).await;
-    record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
-        .map_err(|err| err.to_string())
+    let outcome = run_scheduled_turn_inner(state, &schedule, &session.id, run_cancel).await;
+    let finished = record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+        .map_err(|err| err.to_string())?;
+    emit_schedule_updated(state, &finished.0);
+    emit_schedule_run_updated(state, &schedule.id, &finished.1);
+    Ok(finished)
 }
 
-async fn run_scheduled_reflex_inner(state: &AppState, schedule: &ScheduleRecord) -> RunOutcome {
+async fn run_scheduled_reflex_inner(
+    state: &AppState,
+    schedule: &ScheduleRecord,
+    run_cancel: CancellationToken,
+) -> RunOutcome {
     let Some(reflex_id) = schedule
         .reflex_id
         .as_deref()
@@ -734,8 +959,13 @@ async fn run_scheduled_reflex_inner(state: &AppState, schedule: &ScheduleRecord)
         };
     };
 
-    match crate::reflex::run_reflex_scheduled_impl(state, reflex_id, schedule.max_duration_seconds)
-        .await
+    match crate::reflex::run_reflex_scheduled_impl(
+        state,
+        reflex_id,
+        schedule.max_duration_seconds,
+        run_cancel,
+    )
+    .await
     {
         Ok(crate::reflex::ScheduledReflexOutcome::TimedOut { reflex_name }) => {
             RunOutcome::TimedOut {
@@ -791,17 +1021,17 @@ async fn run_scheduled_turn_inner(
     state: &AppState,
     schedule: &ScheduleRecord,
     session_id: &str,
+    run_cancel: CancellationToken,
 ) -> RunOutcome {
-    let route = match resolve_scheduled_model_route(state, &schedule.project_id) {
+    let route = match resolve_scheduled_model_route_for_schedule(state, schedule) {
         Ok(route) => route,
-        Err(error) => return RunOutcome::Failed { error },
+        Err(error) => {
+            let kind = classify_scheduled_error(&error);
+            return RunOutcome::FailedWithKind { error, kind };
+        }
     };
 
-    let Some(turn_guard) = state
-        .turns
-        .acquire(session_id, state.scheduler_cancel.child_token())
-        .await
-    else {
+    let Some(turn_guard) = state.turns.acquire(session_id, run_cancel).await else {
         return RunOutcome::Failed {
             error: "Scheduled turn was cancelled before starting.".to_string(),
         };
@@ -828,14 +1058,17 @@ async fn run_scheduled_turn_inner(
         &route.provider_id,
         &route.model_id,
         route.credential_kind,
-        None,
+        route.credential_id.as_deref(),
         &seri_providers::TurnExecutionOptions::default(),
         &cancel,
     )
     .await
     {
         Ok(target) => target,
-        Err(error) => return RunOutcome::Failed { error },
+        Err(error) => {
+            let kind = classify_scheduled_error(&error);
+            return RunOutcome::FailedWithKind { error, kind };
+        }
     };
 
     let _ = state.db.update_session_route(
@@ -1052,14 +1285,32 @@ async fn run_scheduled_turn_inner(
             DoneReason::Aborted => RunOutcome::Failed {
                 error: "Scheduled run was cancelled.".to_string(),
             },
-            _ => RunOutcome::Ok {
-                summary: extract_assistant_summary(&archive),
-            },
+            _ => {
+                let summary = extract_assistant_summary(&archive);
+                let dedupe_hash = Some(blake3::hash(summary.as_bytes()).to_hex().to_string());
+                RunOutcome::OkWithTelemetry {
+                    summary,
+                    telemetry: RunTelemetry {
+                        input_tokens: outcome.total_usage.input_tokens,
+                        output_tokens: outcome.total_usage.output_tokens,
+                        cost_usd: outcome.total_cost.amount_usd.unwrap_or(0.0),
+                        dedupe_hash,
+                    },
+                }
+            }
         },
-        Err(err) => RunOutcome::Failed {
-            error: err.to_string(),
-        },
+        Err(err) => {
+            let error = err.to_string();
+            let kind = classify_scheduled_error(&error);
+            RunOutcome::FailedWithKind { error, kind }
+        }
     }
+}
+
+fn schedule_batch_jitter_delay(schedule_id: &str) -> Duration {
+    let digest = blake3::hash(schedule_id.as_bytes());
+    let secs = u64::from(digest.as_bytes()[0]) % (MAX_BATCH_JITTER_SECS + 1);
+    Duration::from_secs(secs)
 }
 
 pub async fn run_schedule_now_impl(
@@ -1085,6 +1336,7 @@ pub fn spawn_scheduler_loop(
     on_run_finished: ScheduledRunFinishedCallback,
 ) {
     tauri::async_runtime::spawn(async move {
+        let concurrency = Arc::new(Semaphore::new(MAX_CONCURRENT_AUTOMATION_RUNS));
         let boot_now = now_ms();
         {
             let state = app.state::<AppState>();
@@ -1105,28 +1357,58 @@ pub fn spawn_scheduler_loop(
                 }
                 _ = interval.tick() => {
                     let tick_now = now_ms();
-                    let due = {
+                    let wake_report = {
                         let state = app.state::<AppState>();
-                        let _ = recover_on_tick_if_wake_jump(
+                        let report = recover_on_tick_if_wake_jump(
                             &state.db,
                             last_tick_ms,
                             tick_now,
                             DEFAULT_WAKE_JUMP_THRESHOLD_MS,
-                        );
+                        )
+                        .ok()
+                        .flatten();
                         if tick_now.saturating_sub(last_prune_ms) >= SCHEDULER_PRUNE_INTERVAL_MS {
                             let _ = prune_old_runs(&state.db, tick_now);
                             last_prune_ms = tick_now;
                         }
-                        claim_due_schedules(&state.db, tick_now).unwrap_or_default()
+                        report
                     };
                     last_tick_ms = tick_now;
+
+                    if wake_report.is_some() {
+                        tokio::select! {
+                            _ = cancel.cancelled() => break,
+                            _ = tokio::time::sleep(POST_WAKE_GRACE_DELAY) => {}
+                        }
+                    }
+
+                    let claim_now = now_ms();
+                    let due = {
+                        let state = app.state::<AppState>();
+                        claim_due_schedules(&state.db, claim_now).unwrap_or_default()
+                    };
+                    let batch_len = due.len();
 
                     for claimed in due {
                         let app_handle = app.clone();
                         let notify = Arc::clone(&on_run_finished);
+                        let semaphore = Arc::clone(&concurrency);
+                        let loop_cancel = cancel.clone();
                         let schedule_id = claimed.schedule.id.clone();
                         let run_id = claimed.run.id.clone();
                         tauri::async_runtime::spawn(async move {
+                            if batch_len > 1 {
+                                let jitter = schedule_batch_jitter_delay(&schedule_id);
+                                if !jitter.is_zero() {
+                                    tokio::select! {
+                                        _ = loop_cancel.cancelled() => return,
+                                        _ = tokio::time::sleep(jitter) => {}
+                                    }
+                                }
+                            }
+                            let Ok(_permit) = semaphore.acquire_owned().await else {
+                                return;
+                            };
                             let state = app_handle.state::<AppState>();
                             match execute_claimed_schedule_run(&state, claimed).await {
                                 Ok((schedule, run)) => {
@@ -1157,8 +1439,8 @@ mod tests {
 
     use seri_extensions::{HookFileChangeKind, HooksSource, HooksTrustStatus};
     use seri_storage::models::{
-        CreateProjectInput, ScheduleCadenceKind, SchedulePhase, ScheduleRunStatus,
-        GENERAL_PROJECT_ID,
+        CreateProjectInput, CreateSessionInput, ScheduleCadenceKind, SchedulePhase,
+        ScheduleRunStatus, GENERAL_PROJECT_ID,
     };
     use seri_storage::secrets::MemorySecretStore;
     use tempfile::tempdir;
@@ -1247,6 +1529,7 @@ mod tests {
                 max_duration_seconds: Some(60),
                 enabled: Some(true),
                 next_run_at_ms: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1423,6 +1706,7 @@ mod tests {
                 max_duration_seconds: Some(60),
                 enabled: Some(true),
                 next_run_at_ms: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1603,6 +1887,7 @@ mod tests {
                 max_duration_seconds: Some(60),
                 enabled: Some(true),
                 next_run_at_ms: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1632,5 +1917,105 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .contains("0 tokens"));
+    }
+
+    #[tokio::test]
+    async fn automation_sessions_stay_hidden_until_promoted_and_pinned_sub_fails_closed() {
+        use seri_storage::models::{NewScheduleRunInput, ScheduleRunTriggerReason};
+        use seri_storage::secrets::SecretKey;
+
+        let (_dir, state) = test_state();
+        let project = state
+            .db
+            .create_project(CreateProjectInput {
+                name: "Hidden Run Proj".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+
+        let auto_sess = state
+            .db
+            .create_automation_session(&project.id, Some("[Scheduled] Daily"))
+            .unwrap();
+        // Routine automation sessions do not spam the user's primary sidebar list.
+        assert!(state.db.list_sessions(&project.id).unwrap().is_empty());
+        assert!(state.db.get_session(&auto_sess.id).unwrap().is_some());
+
+        // Pruning old runs removes unpromoted automation sessions cleanly.
+        let sched = create_schedule_impl(
+            &state,
+            CreateScheduleInput {
+                project_id: project.id.clone(),
+                name: "Prune Check".to_string(),
+                prompt: "Check".to_string(),
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                allow_web_tools: false,
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let old_ts = now_ms() - 60 * 24 * 60 * 60 * 1_000;
+        state
+            .db
+            .insert_schedule_run(NewScheduleRunInput {
+                schedule_id: sched.id.clone(),
+                project_id: project.id.clone(),
+                session_id: Some(auto_sess.id.clone()),
+                status: ScheduleRunStatus::Ok,
+                trigger_reason: ScheduleRunTriggerReason::Scheduled,
+                started_at_ms: old_ts,
+                finished_at_ms: Some(old_ts + 1_000),
+                summary: Some("Old".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(prune_old_runs(&state.db, now_ms()).unwrap(), 1);
+        assert!(state.db.get_session(&auto_sess.id).unwrap().is_none());
+
+        // Promoting an automation session makes it appear in list_sessions and survive pruning.
+        let kept_sess = state
+            .db
+            .create_automation_session(&project.id, Some("[Scheduled] Keep Me"))
+            .unwrap();
+        let promoted = promote_automation_session_impl(&state, &kept_sess.id).unwrap();
+        assert_eq!(promoted.id, kept_sess.id);
+        assert_eq!(state.db.list_sessions(&project.id).unwrap().len(), 1);
+
+        // Pinned expired subscription fails closed even when a metered API key exists.
+        state
+            .secrets
+            .set(
+                &SecretKey::provider_api_key("openai").unwrap(),
+                "sk-metered-openai-key-1234567890",
+            )
+            .unwrap();
+        let pinned_sub = create_schedule_impl(
+            &state,
+            CreateScheduleInput {
+                project_id: project.id.clone(),
+                name: "Pinned Sub".to_string(),
+                prompt: "Check".to_string(),
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                model_provider: Some(GROK_PROVIDER_ID.to_string()),
+                model_id: Some("grok-4.7".to_string()),
+                credential_kind: Some("subscription".to_string()),
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let err = match resolve_scheduled_model_route_for_schedule(&state, &pinned_sub) {
+            Ok(route) => panic!(
+                "expected fail-closed error, got {}/{}",
+                route.provider_id, route.model_id
+            ),
+            Err(err) => err,
+        };
+        assert!(err.contains("never silently fall back to a metered API key"));
     }
 }

@@ -101,7 +101,8 @@ export function GeneralSettings() {
   const [shortcutFeedback, setShortcutFeedback] = useState<string | null>(null);
   const latestPrefsRef = useRef<DesktopPreferences_Serialize>({
     notificationsEnabled: true,
-    trayEnabled: false,
+    trayEnabled: true,
+    autostartEnabled: true,
     quickLauncherShortcut: null,
     autoUpdateOnStartup: true,
     autoResumeInterruptedTasks: true,
@@ -123,6 +124,7 @@ export function GeneralSettings() {
     field:
       | "notificationsEnabled"
       | "trayEnabled"
+      | "autostartEnabled"
       | "autoUpdateOnStartup"
       | "autoResumeInterruptedTasks",
   ) => {
@@ -183,7 +185,8 @@ export function GeneralSettings() {
   };
 
   const notificationsEnabled = desktopPreferences?.notificationsEnabled ?? true;
-  const trayEnabled = desktopPreferences?.trayEnabled ?? false;
+  const trayEnabled = desktopPreferences?.trayEnabled ?? true;
+  const autostartEnabled = desktopPreferences?.autostartEnabled ?? true;
   const autoUpdateOnStartup = desktopPreferences?.autoUpdateOnStartup ?? true;
   const autoResumeInterruptedTasks = desktopPreferences?.autoResumeInterruptedTasks ?? true;
   const isUpdating =
@@ -330,6 +333,36 @@ export function GeneralSettings() {
               }`}
             >
               {trayEnabled ? "ON" : "OFF"}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 py-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <Monitor
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                strokeWidth={1.5}
+              />
+              <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+                Launch at login (background)
+              </span>
+              <InfoTooltip
+                label="Launch at login"
+                text="Start Seri minimized in the system tray when you log in so automations run reliably after reboots."
+              />
+            </div>
+            <button
+              type="button"
+              data-testid="pref-autostart-toggle"
+              aria-pressed={autostartEnabled}
+              disabled={busyKey === "pref:autostartEnabled"}
+              onClick={() => void handleTogglePreference("autostartEnabled")}
+              className={`ds-focus-ring shrink-0 rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                autostartEnabled
+                  ? "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                  : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text-primary)]"
+              }`}
+            >
+              {autostartEnabled ? "ON" : "OFF"}
             </button>
           </div>
 

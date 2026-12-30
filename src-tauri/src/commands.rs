@@ -37,9 +37,10 @@ use url::Url;
 
 use crate::acp::{AcpLoginOutcome, AcpRuntimeManager, AcpRuntimeStatus};
 use crate::automation::{
-    approve_hooks_dir_impl, create_schedule_impl, delete_schedule_impl, list_project_hooks_impl,
-    list_schedule_runs_impl, list_schedules_impl, pause_schedule_impl, resume_schedule_impl,
-    revoke_hooks_dir_impl, run_schedule_now_impl, update_schedule_impl,
+    approve_hooks_dir_impl, cancel_schedule_run_impl, create_schedule_impl, delete_schedule_impl,
+    list_project_hooks_impl, list_schedule_runs_impl, list_schedules_impl, pause_schedule_impl,
+    promote_automation_session_impl, resume_schedule_impl, revoke_hooks_dir_impl,
+    run_schedule_now_impl, update_schedule_impl,
 };
 use crate::chat::{
     apply_session_worktree_impl, attach_session_image_impl, cancel_turn_impl,
@@ -68,9 +69,10 @@ use crate::credentials::{
 };
 use crate::desktop::{
     check_for_updates_impl, finish_startup_impl, get_desktop_preferences_impl,
-    install_available_update_impl, normalize_desktop_preferences, notify_if_unfocused,
-    relaunch_app_impl, sync_quick_launcher_shortcut, sync_system_tray,
-    update_desktop_preferences_impl, DesktopPreferences, UpdateCheckResult, UpdateInstallResult,
+    install_available_update_impl, normalize_desktop_preferences, notify_automation_event,
+    notify_if_unfocused, relaunch_app_impl, sync_autostart, sync_quick_launcher_shortcut,
+    sync_system_tray, update_desktop_preferences_impl, DesktopPreferences, UpdateCheckResult,
+    UpdateInstallResult,
 };
 use crate::diagnostics::{
     clear_trajectories_impl, export_trajectories_jsonl_impl, get_trajectory_config_impl,
@@ -1976,8 +1978,30 @@ pub async fn run_schedule_now(
                 .unwrap_or("Scheduled run did not complete."),
         ),
     };
-    notify_if_unfocused(&app, &state, title, body);
+    let failed = !matches!(
+        run.status,
+        ScheduleRunStatus::Ok | ScheduleRunStatus::Skipped
+    );
+    notify_automation_event(&app, &state, title, body, failed);
     Ok(run)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_schedule_run(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    run_blocking(&state, move |state| cancel_schedule_run_impl(&state, &id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn promote_automation_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionSummary, String> {
+    run_blocking(&state, move |state| {
+        promote_automation_session_impl(&state, &session_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2114,6 +2138,7 @@ pub fn update_desktop_preferences(
     sync_quick_launcher_shortcut(&app, normalized.quick_launcher_shortcut.as_deref())?;
     let saved = update_desktop_preferences_impl(&state, normalized)?;
     sync_system_tray(&app, saved.tray_enabled);
+    sync_autostart(&app, saved.autostart_enabled);
     Ok(saved)
 }
 

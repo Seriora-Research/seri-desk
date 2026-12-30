@@ -976,7 +976,9 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
         error: null,
         desktopPreferences: {
           notificationsEnabled: preferences.notificationsEnabled,
-          trayEnabled: preferences.trayEnabled,
+          trayEnabled: preferences.trayEnabled ?? get().desktopPreferences?.trayEnabled ?? true,
+          autostartEnabled:
+            preferences.autostartEnabled ?? get().desktopPreferences?.autostartEnabled ?? true,
           quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
           autoUpdateOnStartup:
             preferences.autoUpdateOnStartup ??

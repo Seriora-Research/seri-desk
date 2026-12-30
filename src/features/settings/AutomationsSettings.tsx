@@ -56,6 +56,8 @@ function runStatusDotColor(status: ScheduleRunStatus): string {
     case "paused":
     case "timed-out":
       return "var(--ds-status-orange)";
+    case "skipped":
+      return "var(--ds-text-muted)";
     case "failed":
       return "var(--ds-status-red)";
   }

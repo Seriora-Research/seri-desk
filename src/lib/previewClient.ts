@@ -877,7 +877,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     ? { ...seed.desktopPreferences }
     : {
         notificationsEnabled: true,
-        trayEnabled: false,
+        trayEnabled: true,
+        autostartEnabled: true,
         quickLauncherShortcut: null,
         autoUpdateOnStartup: true,
         autoResumeInterruptedTasks: true,
@@ -4849,6 +4850,10 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         }
       }
       const now = nextTimestamp();
+      const defaultMisfirePolicy =
+        input.cadenceKind === "interval" && Number(cadenceValue) < 1800
+          ? ("skip-missed" as const)
+          : ("catch-up-once" as const);
       const record: ScheduleRecord_Serialize = {
         id: nextId("sched"),
         projectId: input.projectId,
@@ -4862,6 +4867,13 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         allowWebTools: targetKind === "reflex" ? false : input.allowWebTools,
         retentionDays: input.retentionDays ?? 30,
         maxDurationSeconds: input.maxDurationSeconds ?? 300,
+        misfirePolicy: input.misfirePolicy ?? defaultMisfirePolicy,
+        misfireWindowSeconds: input.misfireWindowSeconds ?? 43_200,
+        modelProvider: input.modelProvider ?? null,
+        modelId: input.modelId ?? null,
+        credentialKind: input.credentialKind ?? null,
+        credentialId: input.credentialId ?? null,
+        reasoningEffort: input.reasoningEffort ?? null,
         enabled: input.enabled ?? true,
         phase: "idle",
         nextRunAtMs: input.nextRunAtMs ?? now + 60_000,
@@ -4901,6 +4913,33 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           nextTargetKind === "reflex" ? false : (input.allowWebTools ?? existing.allowWebTools),
         retentionDays: input.retentionDays ?? existing.retentionDays,
         maxDurationSeconds: input.maxDurationSeconds ?? existing.maxDurationSeconds,
+        misfirePolicy: input.misfirePolicy ?? existing.misfirePolicy,
+        misfireWindowSeconds: input.misfireWindowSeconds ?? existing.misfireWindowSeconds,
+        modelProvider: input.clearModelRoute
+          ? null
+          : input.modelProvider !== undefined
+            ? (input.modelProvider ?? null)
+            : existing.modelProvider,
+        modelId: input.clearModelRoute
+          ? null
+          : input.modelId !== undefined
+            ? (input.modelId ?? null)
+            : existing.modelId,
+        credentialKind: input.clearModelRoute
+          ? null
+          : input.credentialKind !== undefined
+            ? (input.credentialKind ?? null)
+            : existing.credentialKind,
+        credentialId: input.clearModelRoute
+          ? null
+          : input.credentialId !== undefined
+            ? (input.credentialId ?? null)
+            : existing.credentialId,
+        reasoningEffort: input.clearModelRoute
+          ? null
+          : input.reasoningEffort !== undefined
+            ? (input.reasoningEffort ?? null)
+            : existing.reasoningEffort,
         enabled: input.enabled ?? existing.enabled,
         nextRunAtMs: input.nextRunAtMs !== undefined ? input.nextRunAtMs : existing.nextRunAtMs,
         updatedAtMs: nextTimestamp(),
@@ -4965,10 +5004,16 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             projectId: existing.projectId,
             sessionId: null,
             status: "ok" as const,
+            triggerReason: "manual" as const,
             startedAtMs: nextTimestamp(),
             finishedAtMs: nextTimestamp(),
             summary: defaultSummary,
             error: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 0,
+            slotScheduledAtMs: null,
+            dedupeHash: null,
             createdAtMs: nextTimestamp(),
           };
       const prev = scheduleRunsById.get(id) ?? [];
@@ -4979,6 +5024,48 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         updatedAtMs: nextTimestamp(),
       });
       return { ...run };
+    },
+    async cancelScheduleRun() {
+      return false;
+    },
+    async promoteAutomationSession(sessionId) {
+      const existing = sessions.get(sessionId);
+      if (existing) {
+        return { ...existing };
+      }
+      const now = nextTimestamp();
+      const created: SessionSummary_Serialize = {
+        id: sessionId,
+        projectId: GENERAL_PROJECT_ID,
+        parentSessionId: null,
+        forkFromSeq: null,
+        title: "Automation Run",
+        modelProvider: null,
+        modelId: null,
+        credentialKind: null,
+        reasoningEffort: null,
+        agentName: null,
+        systemPromptOverride: null,
+        credentialId: null,
+        workspaceMode: "inherit",
+        worktreePath: null,
+        worktreeBranch: null,
+        agentState: "idle",
+        unreadMailCount: 0,
+        runtimeKind: "native",
+        acpAgentId: null,
+        acpSessionId: null,
+        integrationThread: null,
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        lastMessageAtMs: null,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      sessions.set(sessionId, created);
+      return { ...created };
     },
     async listScheduleRuns(scheduleId, limit = 50) {
       const list = scheduleRunsById.get(scheduleId) ?? [];
@@ -5223,7 +5310,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async updateDesktopPreferences(preferences) {
       desktopPreferences = {
         notificationsEnabled: preferences.notificationsEnabled,
-        trayEnabled: preferences.trayEnabled,
+        trayEnabled: preferences.trayEnabled ?? desktopPreferences.trayEnabled,
+        autostartEnabled: preferences.autostartEnabled ?? desktopPreferences.autostartEnabled,
         quickLauncherShortcut: preferences.quickLauncherShortcut ?? null,
         autoUpdateOnStartup:
           preferences.autoUpdateOnStartup ?? desktopPreferences.autoUpdateOnStartup,
