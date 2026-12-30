@@ -904,6 +904,7 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
         &mcp_client,
         &state.db,
         &[http_spec, unapproved_stdio_spec],
+        None,
         &cancel,
     )
     .await;
@@ -3605,4 +3606,154 @@ async fn integration_sub_thread_parent_awareness_and_mailbox_isolation() {
         }
         other => panic!("expected Ok for child-to-parent mail, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn custom_mcp_sub_thread_attaches_validates_and_scopes_cleanly() {
+    let (_tmp, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Custom MCP Workspace".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Billing Investigation".to_string()),
+        })
+        .unwrap();
+
+    // Attaching an unconfigured custom MCP server is rejected.
+    let unknown = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "mcp:missing-db".to_string(),
+            account_id: None,
+            scope_label: None,
+            scoped_tools_only: Some(true),
+            read_only: true,
+            watch_interval_mins: None,
+        },
+    )
+    .await;
+    assert!(unknown.is_err());
+
+    // Register a custom user MCP server and verify attach succeeds.
+    crate::extensions::save_user_mcp_server_impl(
+        &state,
+        crate::extensions::SaveUserMcpServerInput {
+            name: "postgres-prod".to_string(),
+            transport_kind: "http".to_string(),
+            url: Some("https://mcp.example.internal/postgres".to_string()),
+            command: None,
+            args: Vec::new(),
+            headers: Vec::new(),
+            env: Vec::new(),
+            source_label: Some("user".to_string()),
+        },
+    )
+    .unwrap();
+
+    let mcp_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "mcp:postgres-prod".to_string(),
+            account_id: None,
+            scope_label: Some("Prod Replica".to_string()),
+            scoped_tools_only: Some(true),
+            read_only: true,
+            watch_interval_mins: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        mcp_child.parent_session_id.as_deref(),
+        Some(parent.id.as_str())
+    );
+    assert_eq!(mcp_child.title, "Prod Replica");
+    let meta = mcp_child.integration_thread.as_ref().unwrap();
+    assert_eq!(meta.connector_id, "mcp:postgres-prod");
+    assert_eq!(meta.account_id, None);
+    assert_eq!(
+        meta.kind,
+        seri_storage::models::IntegrationThreadKind::McpThread
+    );
+    assert!(meta.scoped_tools_only);
+    assert!(meta.read_only);
+
+    // Check read-only & server scoping in discover_turn_mcp_tools against cached approved tools.
+    let spec_pg = seri_extensions::McpServerSpec {
+        name: "postgres-prod".to_string(),
+        source: "user".to_string(),
+        transport: seri_extensions::McpTransportConfig::Http {
+            url: "https://mcp.example.internal/postgres".to_string(),
+            headers: std::collections::BTreeMap::new(),
+            oauth: None,
+        },
+    };
+    let spec_stripe = seri_extensions::McpServerSpec {
+        name: "stripe".to_string(),
+        source: "user".to_string(),
+        transport: seri_extensions::McpTransportConfig::Http {
+            url: "https://mcp.example.internal/stripe".to_string(),
+            headers: std::collections::BTreeMap::new(),
+            oauth: None,
+        },
+    };
+    let pg_tools = vec![
+        seri_extensions::McpToolDescriptor::new(
+            "postgres-prod",
+            "query_tables",
+            "Read tables",
+            json!({ "type": "object" }),
+        ),
+        seri_extensions::McpToolDescriptor::new(
+            "postgres-prod",
+            "drop_table",
+            "Drop table",
+            json!({ "type": "object" }),
+        ),
+    ];
+    let stripe_tools = vec![seri_extensions::McpToolDescriptor::new(
+        "stripe",
+        "list_invoices",
+        "List invoices",
+        json!({ "type": "object" }),
+    )];
+    seri_extensions::approve_mcp_server(&state.db, &spec_pg).unwrap();
+    seri_extensions::cache_server_catalog(&state.db, &spec_pg, &pg_tools).unwrap();
+    seri_extensions::approve_mcp_server(&state.db, &spec_stripe).unwrap();
+    seri_extensions::cache_server_catalog(&state.db, &spec_stripe, &stripe_tools).unwrap();
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let scoped_ro = router::discover_turn_mcp_tools(
+        &state.mcp,
+        &state.db,
+        &[spec_pg.clone(), spec_stripe.clone()],
+        Some(&router::McpToolScopeFilter {
+            server_name: Some("postgres-prod".to_string()),
+            read_only_only: true,
+        }),
+        &cancel,
+    )
+    .await;
+    assert_eq!(scoped_ro.definitions.len(), 1);
+    assert!(scoped_ro.definitions[0].name.contains("query_tables"));
+
+    let unscoped = router::discover_turn_mcp_tools(
+        &state.mcp,
+        &state.db,
+        &[spec_pg, spec_stripe],
+        None,
+        &cancel,
+    )
+    .await;
+    assert_eq!(unscoped.definitions.len(), 3);
 }

@@ -83,7 +83,7 @@ pub use coordinator::{
 };
 use router::{
     discover_turn_mcp_tools, AgentToolRouter, AppSubagentRouteResolver, HydratingModelStreamer,
-    McpToolRegistry,
+    McpToolRegistry, McpToolScopeFilter,
 };
 pub(crate) use routing::{
     credential_kind_to_str, parse_credential_kind, parse_reasoning_effort, resolve_turn_target,
@@ -604,15 +604,22 @@ where
                 }
             }
         };
+        let (source_kind, source_name) =
+            if let Some(mcp_name) = seri_connectors::custom_mcp_server_name(&meta.connector_id) {
+                ("MCP Server", mcp_name)
+            } else {
+                ("Connector", meta.connector_id.as_str())
+            };
         format!(
-            "# Attached Integration Sub-Thread ({}){}\n\nConnector: `{}`{}.\n{}\nYour progress is automatically indexed for the parent conversation.",
+            "# Attached Integration Sub-Thread ({}){}\n\n{}: `{}`{}.\n{}\nYour progress is automatically indexed for the parent conversation.",
             meta.kind.as_str(),
             if parent_ref.is_empty() {
                 String::new()
             } else {
                 format!(" —{parent_ref}")
             },
-            meta.connector_id,
+            source_kind,
+            source_name,
             scope_note,
             mode_note
         )
@@ -993,17 +1000,54 @@ where
 
     let router_emit = Arc::clone(&shared_on_event);
 
-    let mcp_tools = if input.plan_mode || !mcp_allowed_by_policy {
-        McpToolRegistry::default()
-    } else {
-        discover_turn_mcp_tools(
-            &state.mcp,
-            &state.db,
-            &effective_extensions.mcp_servers,
-            &cancel,
-        )
-        .await
-    };
+    let custom_mcp_target = session
+        .integration_thread
+        .as_ref()
+        .and_then(|meta| seri_connectors::custom_mcp_server_name(&meta.connector_id))
+        .map(ToOwned::to_owned);
+
+    let skip_custom_mcp_for_scoped_connector = session
+        .integration_thread
+        .as_ref()
+        .is_some_and(|meta| meta.scoped_tools_only && custom_mcp_target.is_none());
+
+    let mcp_scope_filter = session.integration_thread.as_ref().and_then(|meta| {
+        if let Some(ref target_server) = custom_mcp_target {
+            if meta.scoped_tools_only || meta.read_only {
+                Some(McpToolScopeFilter {
+                    server_name: if meta.scoped_tools_only {
+                        Some(target_server.clone())
+                    } else {
+                        None
+                    },
+                    read_only_only: meta.read_only,
+                })
+            } else {
+                None
+            }
+        } else if meta.read_only {
+            Some(McpToolScopeFilter {
+                server_name: None,
+                read_only_only: true,
+            })
+        } else {
+            None
+        }
+    });
+
+    let mcp_tools =
+        if input.plan_mode || !mcp_allowed_by_policy || skip_custom_mcp_for_scoped_connector {
+            McpToolRegistry::default()
+        } else {
+            discover_turn_mcp_tools(
+                &state.mcp,
+                &state.db,
+                &effective_extensions.mcp_servers,
+                mcp_scope_filter.as_ref(),
+                &cancel,
+            )
+            .await
+        };
 
     let rule_injector = RuleInjector::new(effective_extensions.rules).unwrap_or_else(|err| {
         eprintln!("[seri-rules] failed compiling glob rules: {err}");
@@ -1025,8 +1069,20 @@ where
         reasoning_effort: input.reasoning_effort,
     };
 
+    let skip_managed_connectors_for_scoped_mcp = session
+        .integration_thread
+        .as_ref()
+        .is_some_and(|meta| meta.scoped_tools_only && custom_mcp_target.is_some());
+
     let connector_scope_filter = session.integration_thread.as_ref().and_then(|meta| {
-        if meta.scoped_tools_only || meta.read_only {
+        if custom_mcp_target.is_some() {
+            meta.read_only
+                .then_some(seri_connectors::ConnectorToolScopeFilter {
+                    account_id: None,
+                    connector_id: None,
+                    read_only_only: true,
+                })
+        } else if meta.scoped_tools_only || meta.read_only {
             Some(seri_connectors::ConnectorToolScopeFilter {
                 account_id: if meta.scoped_tools_only {
                     meta.account_id.clone()
@@ -1044,20 +1100,24 @@ where
             None
         }
     });
-    let connector_tools = seri_connectors::discover_session_connector_tools(
-        &seri_connectors::ConnectorDiscoveryEnv {
-            registry: &state.connectors_registry,
-            db: &state.db,
-            secrets: &state.secrets,
-            oauth: &state.oauth,
-            mcp: &state.mcp,
-            http: state.provider_client.http_client(),
-            allow_http_loopback: cfg!(debug_assertions),
-        },
-        &session.project_id,
-        connector_scope_filter.as_ref(),
-    )
-    .await;
+    let connector_tools = if skip_managed_connectors_for_scoped_mcp {
+        seri_connectors::ProjectConnectorTools::default()
+    } else {
+        seri_connectors::discover_session_connector_tools(
+            &seri_connectors::ConnectorDiscoveryEnv {
+                registry: &state.connectors_registry,
+                db: &state.db,
+                secrets: &state.secrets,
+                oauth: &state.oauth,
+                mcp: &state.mcp,
+                http: state.provider_client.http_client(),
+                allow_http_loopback: cfg!(debug_assertions),
+            },
+            &session.project_id,
+            connector_scope_filter.as_ref(),
+        )
+        .await
+    };
 
     let agent_router = AgentToolRouter {
         app_state: state.clone(),

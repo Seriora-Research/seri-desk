@@ -924,11 +924,11 @@ export function createStoreSliceContext(
       cleanupSessionSideEffects(id);
     }
 
-    if (sessionId && (get().sessionsById[sessionId]?.integrationThread?.unreadCount ?? 0) > 0) {
-      void get().markIntegrationThreadRead(sessionId);
-    }
-
     try {
+      if (sessionId && (get().sessionsById[sessionId]?.integrationThread?.unreadCount ?? 0) > 0) {
+        await get().markIntegrationThreadRead(sessionId);
+      }
+
       if (switchingProject && !(targetProjectId in get().sessionsByProject)) {
         const sessions = await client.listSessions(targetProjectId);
         set((state) => ({

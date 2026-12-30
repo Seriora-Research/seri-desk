@@ -1188,6 +1188,56 @@ pub async fn attach_integration_thread_impl(
         parent.id.clone()
     };
 
+    if let Some(server_name) = seri_connectors::custom_mcp_server_name(&input.connector_id) {
+        let project = state
+            .db
+            .get_project(&parent.project_id)
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| format!("Project '{}' not found.", parent.project_id))?;
+        let workspace_roots: Vec<std::path::PathBuf> =
+            project.roots.iter().map(std::path::PathBuf::from).collect();
+        let mut effective = state
+            .plugins
+            .resolve_effective_extensions(&state.db, &parent.project_id, &workspace_roots)
+            .unwrap_or_default();
+        crate::extensions::merge_user_mcp_servers(state, &mut effective.mcp_servers);
+
+        let matched = effective
+            .mcp_servers
+            .iter()
+            .find(|spec| spec.name == server_name)
+            .ok_or_else(|| format!("Unknown MCP server '{server_name}'."))?;
+
+        let scoped_tools_only = input.scoped_tools_only.unwrap_or(true);
+        let scope_label = input
+            .scope_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| matched.name.clone());
+
+        return state
+            .db
+            .create_integration_thread_session(CreateIntegrationThreadInput {
+                project_id: parent.project_id.clone(),
+                parent_session_id: Some(root_parent_id),
+                title: Some(scope_label.clone()),
+                connector_id: format!(
+                    "{}{}",
+                    seri_connectors::CUSTOM_MCP_CONNECTOR_PREFIX,
+                    matched.name
+                ),
+                account_id: None,
+                kind: IntegrationThreadKind::McpThread,
+                scope_label,
+                scoped_tools_only,
+                read_only: input.read_only,
+                watch_interval_mins: input.watch_interval_mins,
+            })
+            .map_err(|err| err.to_string());
+    }
+
     let connector = state
         .connectors_registry
         .get(&input.connector_id)

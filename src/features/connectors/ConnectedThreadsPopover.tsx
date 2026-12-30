@@ -1,9 +1,9 @@
 import { Check, ChevronDown, Plus } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { SessionSummary } from "../../bindings/tauri";
 import { RelativeTime } from "../../lib/relativeTime";
 import { useAppSelector } from "../../stores/appStore";
-import { ConnectorIcon } from "./ConnectorIcon";
+import { ConnectorIcon, formatIntegrationDisplayName } from "./ConnectorIcon";
 
 interface ConnectedThreadsPopoverProps {
   parentSession: SessionSummary;
@@ -31,14 +31,6 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
       setOpen(false);
     }
   }, [activeSessionId]);
-
-  const descriptorNames = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const d of descriptors) {
-      map.set(d.id, d.displayName);
-    }
-    return map;
-  }, [descriptors]);
 
   useEffect(() => {
     if (!open) return;
@@ -146,7 +138,7 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
               const meta = child.integrationThread;
               if (!meta) return null;
               const isSelected = child.id === activeSessionId;
-              const connectorName = descriptorNames.get(meta.connectorId) ?? meta.connectorId;
+              const connectorName = formatIntegrationDisplayName(meta.connectorId, descriptors);
               const digestText =
                 meta.digestSummary.trim() ||
                 (meta.kind === "bridge"

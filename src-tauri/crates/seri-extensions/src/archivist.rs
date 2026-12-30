@@ -775,6 +775,7 @@ pub fn is_external_untrusted_tool_name(name: &str) -> bool {
 fn text_contains_external_untrusted_envelope(text: &str) -> bool {
     text.contains("<external_message")
         || text.contains("<connector_tool_output")
+        || text.contains("<mcp_tool_output")
         || text.contains("<child_thread_excerpt")
 }
 

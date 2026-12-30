@@ -8,7 +8,7 @@ External Integrations connect Seri Desktop to SaaS MCP servers (Linear, Notion, 
 - `integrations-setup-flows`: Launches descriptor-driven setup screens for OAuth 2.1 (CIMD/DCR), `gh auth token` local import, Slack Hybrid (`socket-mode` + `mcp-oauth` mode switch and smart `xoxb-`/`xapp-` prefix routing), Telegram `@BotFather` paste, and WhatsApp Agent API key paste.
 - `integrations-chat-bridge`: Surfaces `BridgesHeaderPill` in `ChatHeader` only when at least one chat-bridge account exists, and renders capability-gated Chat Bridge & Owner Pairing controls inside `ConnectorConfigureView`.
 - `integrations-permissions`: Exposes `Connector Read` and `Connector Write` permission categories under `Settings -> Permissions`.
-- `integrations-sub-threads`: Attaches Bridge or MCP integration sub-threads to any conversation via `AttachIntegrationModal`, renders Rail × Spine nesting in `Sidebar`, surfaces breadcrumb + `ConnectedThreadsPopover` in `ChatHeader`, renders the slim docked integration rail + persisted `Scoped` toggle in `ChatComposer`, and reloads hierarchy + toggle state from SQLite after `restart-app`.
+- `integrations-sub-threads`: Attaches Bridge, built-in Integration, or Custom MCP (`mcp:<server_name>`) sub-threads to any conversation via `AttachIntegrationModal`, renders Rail × Spine nesting in `Sidebar` (brand glyphs for built-ins, teal `McpServerGlyph` for Custom MCPs), surfaces breadcrumb + `ConnectedThreadsPopover` in `ChatHeader`, renders the slim docked integration rail + persisted `Scoped` toggle in `ChatComposer`, and reloads hierarchy + toggle state from SQLite after `restart-app`.
 
 ## How to get to it (user POV)
 

@@ -1,5 +1,52 @@
 import { Link2 } from "lucide-react";
 
+export const CUSTOM_MCP_CONNECTOR_PREFIX = "mcp:";
+
+export function isCustomMcpConnectorId(connectorId: string): boolean {
+  return connectorId.startsWith(CUSTOM_MCP_CONNECTOR_PREFIX);
+}
+
+export function parseCustomMcpName(connectorId: string): string | null {
+  if (!connectorId.startsWith(CUSTOM_MCP_CONNECTOR_PREFIX)) {
+    return null;
+  }
+  const name = connectorId.slice(CUSTOM_MCP_CONNECTOR_PREFIX.length).trim();
+  return name.length > 0 ? name : null;
+}
+
+const BUILTIN_CONNECTOR_LABELS: Readonly<Record<string, string>> = {
+  telegram: "Telegram",
+  slack: "Slack",
+  discord: "Discord",
+  whatsapp: "WhatsApp",
+  linear: "Linear",
+  github: "GitHub",
+  sentry: "Sentry",
+  supabase: "Supabase",
+  "google-workspace": "Google Workspace",
+  vercel: "Vercel",
+  notion: "Notion",
+  figma: "Figma",
+  cloudflare: "Cloudflare",
+  posthog: "PostHog",
+  atlassian: "Atlassian",
+};
+
+export function formatIntegrationDisplayName(
+  connectorId: string,
+  descriptors?: readonly { id: string; displayName: string }[],
+): string {
+  const customMcp = parseCustomMcpName(connectorId);
+  if (customMcp) {
+    return customMcp;
+  }
+  return (
+    descriptors?.find((d) => d.id === connectorId)?.displayName ??
+    BUILTIN_CONNECTOR_LABELS[connectorId] ??
+    connectorId
+  );
+}
+
 export interface ConnectorBrandTheme {
   fg: string;
   tint: string;
@@ -8,6 +55,11 @@ export interface ConnectorBrandTheme {
 const DEFAULT_BRAND_THEME: ConnectorBrandTheme = {
   fg: "var(--ds-text-secondary)",
   tint: "var(--ds-bg-recessed)",
+};
+
+const CUSTOM_MCP_BRAND_THEME: ConnectorBrandTheme = {
+  fg: "#14B8A6",
+  tint: "rgba(20, 184, 166, 0.14)",
 };
 
 export const CONNECTOR_BRAND_THEMES: Readonly<Record<string, ConnectorBrandTheme>> = {
@@ -74,7 +126,30 @@ export const CONNECTOR_BRAND_THEMES: Readonly<Record<string, ConnectorBrandTheme
 };
 
 export function getConnectorBrandTheme(iconKey: string): ConnectorBrandTheme {
+  if (iconKey === "mcp-custom" || isCustomMcpConnectorId(iconKey)) {
+    return CUSTOM_MCP_BRAND_THEME;
+  }
   return CONNECTOR_BRAND_THEMES[iconKey] ?? DEFAULT_BRAND_THEME;
+}
+
+export function McpServerGlyph({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <circle cx="12" cy="5.5" r="2.2" />
+      <circle cx="6" cy="17" r="2.2" />
+      <circle cx="18" cy="17" r="2.2" />
+      <path d="M10.8 7.5 7.2 15M13.2 7.5 16.8 15M8.2 17h7.6" />
+    </svg>
+  );
 }
 
 interface ConnectorIconProps {
@@ -84,6 +159,9 @@ interface ConnectorIconProps {
 }
 
 function renderBrandSvg(iconKey: string, className: string) {
+  if (iconKey === "mcp-custom" || isCustomMcpConnectorId(iconKey)) {
+    return <McpServerGlyph className={className} />;
+  }
   switch (iconKey) {
     case "telegram":
       return (

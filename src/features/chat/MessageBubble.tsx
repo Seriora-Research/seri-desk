@@ -21,6 +21,7 @@ import type {
 import { ArtifactPreviewModal } from "../../components/ArtifactPreviewModal";
 import { RelativeTime } from "../../lib/relativeTime";
 import { useAppSelector } from "../../stores/appStore";
+import { ConnectorIcon, formatIntegrationDisplayName } from "../connectors/ConnectorIcon";
 import {
   type ActiveStreamState,
   formatAccountRoutePill,
@@ -41,6 +42,7 @@ import {
   buildFallbackMailRoute,
   type ParsedSessionMailBlock,
   type ParsedSessionMailReply,
+  parseExternalMessage,
   parseSessionMailBlocks,
   parseSessionMailReply,
 } from "./sessionMail";
@@ -695,10 +697,12 @@ export const MessageBubble = memo(function MessageBubble({
 
   if (message.role === "user") {
     const hasUserTimestamp = message.createdAtMs > 0;
+    const parsedExternal = parseExternalMessage(fullText);
+    const displayUserText = parsedExternal ? parsedExternal.body : fullText;
     const handleCopyUser = async () => {
-      if (!fullText) return;
+      if (!displayUserText) return;
       try {
-        await navigator.clipboard?.writeText(fullText);
+        await navigator.clipboard?.writeText(displayUserText);
         setUserCopied(true);
         window.setTimeout(() => setUserCopied(false), 1500);
       } catch {
@@ -755,8 +759,26 @@ export const MessageBubble = memo(function MessageBubble({
         data-testid={`message-user-${message.seq}`}
         className="group flex flex-col items-end gap-1"
       >
+        {parsedExternal && (
+          <div
+            data-testid={`external-bridge-badge-${message.seq}`}
+            className="flex items-center gap-1.5 px-1 text-[11px] text-[var(--ds-text-muted)]"
+          >
+            <ConnectorIcon
+              iconKey={parsedExternal.connector}
+              variant="brand"
+              className="h-3 w-3 shrink-0"
+            />
+            <span className="font-medium text-[var(--ds-text-secondary)]">
+              {parsedExternal.sender}
+            </span>
+            <span>· via {formatIntegrationDisplayName(parsedExternal.connector)}</span>
+          </div>
+        )}
         <div className="ds-border max-w-[85%] rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--ds-text-primary)]">
-          {fullText.length > 0 && <div className="whitespace-pre-wrap break-words">{fullText}</div>}
+          {displayUserText.length > 0 && (
+            <div className="whitespace-pre-wrap break-words">{displayUserText}</div>
+          )}
           <ImageAttachments images={imageParts} />
         </div>
 

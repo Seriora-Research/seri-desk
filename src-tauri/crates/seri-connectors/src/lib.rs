@@ -40,7 +40,10 @@ pub use descriptor::{
     DEFAULT_CIMD_CLIENT_ID_URL, DEFAULT_OAUTH_CALLBACK_PATH, DEFAULT_OAUTH_LOOPBACK_PORT,
 };
 pub use error::ConnectorError;
-pub use mcp_adapter::{McpBackedConnector, McpConnectorAccountConfig};
+pub use mcp_adapter::{
+    custom_mcp_server_name, infer_tool_read_only, McpBackedConnector, McpConnectorAccountConfig,
+    CUSTOM_MCP_CONNECTOR_PREFIX,
+};
 pub use presets::builtin_mcp_connectors;
 pub use registry::ConnectorRegistry;
 pub use runtime::{
