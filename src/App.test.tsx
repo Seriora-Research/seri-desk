@@ -68,6 +68,7 @@ describe("App desktop shell", () => {
     fireEvent.click(screen.getByTestId("new-project-btn"));
     const modal = await screen.findByTestId("new-project-modal");
 
+    fireEvent.click(within(modal).getByTestId("new-project-manual-toggle"));
     fireEvent.change(within(modal).getByTestId("project-name-input"), {
       target: { value: "Seri Core" },
     });
