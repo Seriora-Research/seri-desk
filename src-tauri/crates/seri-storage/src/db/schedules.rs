@@ -548,6 +548,7 @@ impl Database {
                    AND next_run_at_ms IS NOT NULL
                    AND next_run_at_ms <= ?1
                    AND (backoff_until_ms IS NULL OR backoff_until_ms <= ?1)
+                   AND (owner_device_id IS NULL OR owner_device_id = (SELECT device_id FROM sync_device_state WHERE singleton = 1))
                  ORDER BY next_run_at_ms ASC, created_at_ms ASC"
             );
             let mut stmt = tx.prepare(&sql)?;

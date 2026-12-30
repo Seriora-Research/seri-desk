@@ -36,6 +36,7 @@ import type {
   GenerateSessionTitleInput_Deserialize,
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
+  InitSyncVaultResult,
   InstantiateTreeBlueprintResult_Serialize,
   InterruptResponse_Deserialize,
   KeyValidationResult_Serialize,
@@ -103,6 +104,7 @@ import type {
   SubscriptionStatus_Serialize,
   SwarmDefaultsConfig_Serialize,
   SwarmRunView_Serialize,
+  SyncStatusView_Serialize,
   TerminalCreateInput_Deserialize,
   TerminalMeta_Serialize,
   TerminalStreamEvent_Deserialize,
@@ -1738,6 +1740,18 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   >();
   const connectorAuthListeners = new Set<(event: ConnectorAuthProgressEvent_Deserialize) => void>();
   const remoteStatusListeners = new Set<(status: RemoteHostStatus_Serialize) => void>();
+  const syncStatusListeners = new Set<(status: SyncStatusView_Serialize) => void>();
+  let previewSyncStatus: SyncStatusView_Serialize = {
+    configured: false,
+    deviceId: "dev-preview-local",
+    deviceName: "This computer",
+    vaultId: null,
+    transportKind: "none",
+    transportLabel: null,
+    lastSyncAtMs: null,
+    lastError: null,
+  };
+  let previewSyncRecoveryCode: string | null = null;
   let previewRemoteConfig: RemoteHostConfig_Serialize = {
     enabled: false,
     bindMode: "lan",
@@ -8563,6 +8577,67 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       remoteStatusListeners.add(listener);
       return () => {
         remoteStatusListeners.delete(listener);
+      };
+    },
+    async getSyncStatus(): Promise<SyncStatusView_Serialize> {
+      return { ...previewSyncStatus };
+    },
+    async initializeSyncVault(deviceName): Promise<InitSyncVaultResult> {
+      const vaultId = `vault-preview-${Date.now()}`;
+      previewSyncRecoveryCode = "SERI-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN";
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId,
+        deviceName: deviceName?.trim() || previewSyncStatus.deviceName,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return {
+        vaultId,
+        recoveryCode: previewSyncRecoveryCode,
+        deviceId: previewSyncStatus.deviceId,
+      };
+    },
+    async joinSyncVault(vaultId, recoveryCode, deviceName): Promise<SyncStatusView_Serialize> {
+      previewSyncRecoveryCode = recoveryCode.trim();
+      previewSyncStatus = {
+        ...previewSyncStatus,
+        configured: true,
+        vaultId: vaultId.trim(),
+        deviceName: deviceName?.trim() || previewSyncStatus.deviceName,
+      };
+      for (const l of syncStatusListeners) l({ ...previewSyncStatus });
+      return { ...previewSyncStatus };
+    },
+    async getSyncRecoveryCode(): Promise<string> {
+      if (!previewSyncRecoveryCode) {
+        throw new Error("Sync vault has not been set up on this computer.");
+      }
+      return previewSyncRecoveryCode;
+    },
+    async bindProjectLocalRoots(projectId, roots): Promise<Project> {
+      const proj = projects.get(projectId);
+      if (!proj) {
+        throw new Error(`Project '${projectId}' not found.`);
+      }
+      const updated: Project = {
+        ...proj,
+        roots: dedupeRoots(roots),
+        updatedAtMs: Date.now(),
+      };
+      projects.set(projectId, updated);
+      return { ...updated, roots: [...updated.roots] };
+    },
+    async claimScheduleOwnership(): Promise<boolean> {
+      return true;
+    },
+    async claimConnectorOwnership(): Promise<boolean> {
+      return true;
+    },
+    subscribeSyncStatusEvents(listener) {
+      syncStatusListeners.add(listener);
+      return () => {
+        syncStatusListeners.delete(listener);
       };
     },
     async terminalListShells(): Promise<ShellProfile_Serialize[]> {

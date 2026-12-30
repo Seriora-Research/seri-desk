@@ -177,6 +177,7 @@ impl ArtifactStore {
         }
 
         let referenced = db.list_all_artifact_rel_paths()?;
+        let protected_shas = db.list_protected_sync_blob_shas().unwrap_or_default();
         let mut removed = 0usize;
 
         for entry in fs::read_dir(&self.root)? {
@@ -204,7 +205,12 @@ impl ArtifactStore {
 
                 let child_name = child.file_name().to_string_lossy().into_owned();
                 let rel_path = format!("{session_dir_name}/{child_name}");
-                if !referenced.contains(&rel_path) {
+                let sha_stem = child_name
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if !referenced.contains(&rel_path) && !protected_shas.contains(&sha_stem) {
                     fs::remove_file(&child_path)?;
                     removed += 1;
                 }

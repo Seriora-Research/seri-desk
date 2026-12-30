@@ -22,6 +22,7 @@ use seri_storage::db::Database;
 use seri_storage::models::SessionAgentState;
 use seri_storage::secrets::{MemorySecretStore, OsKeychainStore, SecretStore};
 use seri_storage::StorageError;
+use seri_sync::SyncEngine;
 use seri_terminal::TerminalManager;
 use seri_tools::{BrowserConfig, BrowserManager, CheckpointStore, EolCache, LspConfig, LspManager};
 use seri_voice::VoiceManager;
@@ -281,6 +282,7 @@ pub struct AppState {
     pub terminals: Arc<TerminalManager>,
     pub voice: Arc<VoiceManager>,
     pub remote: Arc<RemoteAccessManager>,
+    pub sync: Arc<SyncEngine>,
 }
 
 impl AppState {
@@ -370,6 +372,15 @@ impl AppState {
         let voice = Arc::new(VoiceManager::new(data_dir.join("voice-models")));
         let remote_config = crate::remote::load_remote_host_config(&db);
         let remote = Arc::new(RemoteAccessManager::new(remote_config));
+        let _ = db.ensure_sync_device_state(&crate::sync::default_device_name());
+        let sync = Arc::new(SyncEngine::new(
+            db.clone(),
+            artifacts.clone(),
+            memories.clone(),
+            policies.clone(),
+            data_dir.join("skills"),
+            Arc::clone(&secrets),
+        ));
         {
             let session_emitter = Arc::clone(&ui_events);
             voice.set_on_session_event(Arc::new(move |evt| {
@@ -454,6 +465,7 @@ impl AppState {
             terminals: Arc::new(TerminalManager::new(terminal_runtime_dir)),
             voice,
             remote,
+            sync,
         };
         let wl_for_terms = state.wake_lock.clone();
         state

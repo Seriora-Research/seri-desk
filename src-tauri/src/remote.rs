@@ -58,6 +58,7 @@ pub fn should_forward_event_to_remote(event_name: &str) -> bool {
     !matches!(
         event_name,
         REMOTE_STATUS_CHANGED_EVENT
+            | crate::sync::SYNC_STATUS_CHANGED_EVENT
             | crate::state::TRAY_CHECK_UPDATES_EVENT
             | crate::state::UPDATE_PROGRESS_EVENT
             | crate::state::BROWSER_SCREENCAST_FRAME_EVENT
