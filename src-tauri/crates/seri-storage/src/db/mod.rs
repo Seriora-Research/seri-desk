@@ -22,6 +22,7 @@ mod recovery;
 mod reflexes;
 mod schedules;
 mod swarm;
+mod sync;
 mod trajectories;
 
 #[cfg(test)]

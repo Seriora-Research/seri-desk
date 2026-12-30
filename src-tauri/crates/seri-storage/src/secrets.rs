@@ -78,6 +78,8 @@ pub enum SecretKey {
     McpOAuthToken(SecretId),
     ToolApiKey(SecretId),
     ConnectorCredential(SecretId),
+    SyncVaultKey(SecretId),
+    SyncTransportCred(SecretId),
 }
 
 impl SecretKey {
@@ -101,13 +103,23 @@ impl SecretKey {
         Ok(Self::ConnectorCredential(SecretId::new(id)?))
     }
 
+    pub fn sync_vault_key(id: impl Into<String>) -> Result<Self, StorageError> {
+        Ok(Self::SyncVaultKey(SecretId::new(id)?))
+    }
+
+    pub fn sync_transport_cred(id: impl Into<String>) -> Result<Self, StorageError> {
+        Ok(Self::SyncTransportCred(SecretId::new(id)?))
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::ProviderApiKey(id)
             | Self::SubscriptionToken(id)
             | Self::McpOAuthToken(id)
             | Self::ToolApiKey(id)
-            | Self::ConnectorCredential(id) => id.as_str(),
+            | Self::ConnectorCredential(id)
+            | Self::SyncVaultKey(id)
+            | Self::SyncTransportCred(id) => id.as_str(),
         }
     }
 
@@ -118,6 +130,8 @@ impl SecretKey {
             Self::McpOAuthToken(id) => format!("mcp:{}", id.as_str()),
             Self::ToolApiKey(id) => format!("tool:{}:api_key", id.as_str()),
             Self::ConnectorCredential(id) => format!("connector:{}", id.as_str()),
+            Self::SyncVaultKey(id) => format!("sync:vault:{}", id.as_str()),
+            Self::SyncTransportCred(id) => format!("sync:transport:{}", id.as_str()),
         }
     }
 }

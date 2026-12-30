@@ -213,10 +213,16 @@ impl ChatBridgeSupervisor {
             return;
         };
 
+        let local_device_id = self.db.get_sync_device_id().ok().flatten();
         let mut desired: HashMap<String, ConnectorAccountRecord> = HashMap::new();
         for acc in accounts {
             if !acc.enabled {
                 continue;
+            }
+            if let Ok(Some(owner_id)) = self.db.get_connector_owner_device(&acc.id) {
+                if local_device_id.as_deref() != Some(owner_id.as_str()) {
+                    continue;
+                }
             }
             let Some(connector) = self.registry.get(&acc.connector_id) else {
                 continue;
