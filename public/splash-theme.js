@@ -1,7 +1,7 @@
 (() => {
   try {
     const saved = window.localStorage.getItem("seri.theme");
-    const pref = saved === "dark" || saved === "light" || saved === "system" ? saved : "dark";
+    const pref = saved === "dark" || saved === "light" || saved === "system" ? saved : "light";
     const resolved =
       pref === "system"
         ? window.matchMedia("(prefers-color-scheme: dark)").matches
@@ -10,7 +10,7 @@
         : pref;
     document.documentElement.dataset.theme = resolved;
   } catch {
-    document.documentElement.dataset.theme = "dark";
+    document.documentElement.dataset.theme = "light";
   }
 
   let pendingStatus = null;

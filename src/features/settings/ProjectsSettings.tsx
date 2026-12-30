@@ -161,7 +161,7 @@ function ProjectRow({ project }: ProjectRowProps) {
   return (
     <article
       data-testid={`project-settings-row-${project.id}`}
-      className="flex flex-col gap-3 py-3.5 first:pt-1 last:pb-1"
+      className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-[180px] flex-1 items-center gap-2">
@@ -295,7 +295,7 @@ function ProjectRow({ project }: ProjectRowProps) {
         )}
       </div>
 
-      <div className="ml-1 flex flex-col gap-1.5 pl-3">
+      <div className="flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
             Default model &amp; account
@@ -319,7 +319,7 @@ function ProjectRow({ project }: ProjectRowProps) {
       </div>
 
       {!isGeneral && (
-        <div className="ml-1 flex flex-col gap-2 border-l border-[var(--ds-border-color)] pl-3">
+        <div className="flex flex-col gap-2 pt-1">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
               Mounted folder roots
@@ -422,7 +422,7 @@ export function ProjectsSettings() {
         </Button>
       </div>
 
-      <div className="divide-y divide-[var(--ds-border-color)] border-t border-[var(--ds-border-color)] pt-2">
+      <div className="flex flex-col gap-3">
         {projects.map((project) => (
           <ProjectRow key={project.id} project={project} />
         ))}

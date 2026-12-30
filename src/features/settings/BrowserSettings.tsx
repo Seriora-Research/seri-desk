@@ -182,7 +182,7 @@ export function BrowserSettings() {
         </div>
       )}
 
-      <section className="divide-y divide-[var(--ds-border-color)]">
+      <section className="divide-y divide-[var(--ds-border-color)] rounded-[12px] bg-[var(--ds-bg-surface)] px-4">
         <div className="flex items-center justify-between gap-4 py-3">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="text-[13px] font-medium text-[var(--ds-text-primary)]">
@@ -209,7 +209,7 @@ export function BrowserSettings() {
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                 (browserStatus?.enabled ?? true) ? "translate-x-[16px]" : "translate-x-[2px]"
               }`}
             />
@@ -266,7 +266,7 @@ export function BrowserSettings() {
             >
               <span
                 aria-hidden="true"
-                className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+                className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                   (browserStatus?.profileMode ?? "persistent") === "persistent" &&
                   (browserStatus?.enabled ?? true)
                     ? "translate-x-[16px]"
@@ -303,7 +303,7 @@ export function BrowserSettings() {
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                 (browserStatus?.headless ?? true) && (browserStatus?.enabled ?? true)
                   ? "translate-x-[16px]"
                   : "translate-x-[2px]"
@@ -338,7 +338,7 @@ export function BrowserSettings() {
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+              className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                 (browserStatus?.allowLocalhost ?? true) && (browserStatus?.enabled ?? true)
                   ? "translate-x-[16px]"
                   : "translate-x-[2px]"

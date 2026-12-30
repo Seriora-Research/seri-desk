@@ -37,9 +37,10 @@ describe("Automations Hub — non-technical UI, Magic builder, Templates, /sched
     fireEvent.click(screen.getByTestId("sidebar-automations-btn"));
     const hub = await screen.findByTestId("automations-hub");
     expect(within(hub).getByTestId("automations-empty-hero")).toBeInTheDocument();
+    expect(hub).not.toHaveTextContent(/English or Spanish/i);
     expect(screen.getByTestId("header-automations-breadcrumb")).toHaveTextContent("Automations");
 
-    // Describe an automation in Spanish via the empty hero bar
+    // Describe an automation in natural language via the empty hero bar
     fireEvent.change(within(hub).getByTestId("automations-hero-input"), {
       target: {
         value:
@@ -49,6 +50,7 @@ describe("Automations Hub — non-technical UI, Magic builder, Templates, /sched
     fireEvent.click(within(hub).getByTestId("automations-hero-submit"));
 
     const modal = await screen.findByTestId("automation-create-modal");
+    expect(modal).not.toHaveTextContent(/English or Spanish/i);
     const draftPreview = await within(modal).findByTestId("automation-draft-preview");
     expect(draftPreview).toHaveTextContent("Weekdays at 9:00 AM");
     expect(draftPreview).toHaveTextContent("Web search");
@@ -56,12 +58,19 @@ describe("Automations Hub — non-technical UI, Magic builder, Templates, /sched
       within(draftPreview).getByTestId("automation-draft-missing-connections"),
     ).toHaveTextContent("Connect Telegram");
 
+    // Edit title inline directly in the preview card before turning on
+    const inlineTitleInput = within(draftPreview).getByTestId("automation-draft-title-input");
+    fireEvent.change(inlineTitleInput, { target: { value: "AI News Morning Brief" } });
+
     // Turn on directly from the 1-screen draft card
     fireEvent.click(within(draftPreview).getByTestId("automation-draft-turn-on-btn"));
 
     await waitFor(() => {
       expect(screen.queryByTestId("automation-create-modal")).not.toBeInTheDocument();
       expect(screen.getByTestId("automation-detail-pane")).toBeInTheDocument();
+      expect(screen.getByTestId("automation-detail-title")).toHaveTextContent(
+        "AI News Morning Brief",
+      );
     });
 
     // Test preview runs a dry run without external delivery

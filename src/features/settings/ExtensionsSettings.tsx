@@ -67,7 +67,7 @@ export function ExtensionsSettings() {
               onClick={() => handleSelectTab(tab.id)}
               className={`ds-focus-ring cursor-pointer rounded-[6px] px-3 py-1 text-xs transition-colors ${
                 selected
-                  ? "bg-[var(--ds-bg-elevated)] font-medium text-[var(--ds-text-primary)]"
+                  ? "ds-border-small bg-[var(--ds-bg-elevated)] font-medium text-[var(--ds-text-primary)]"
                   : "font-normal text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
               }`}
             >

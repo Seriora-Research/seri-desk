@@ -126,17 +126,18 @@ export function InlineConfirm({
       >
         {cancelLabel}
       </Button>
-      <button
+      <Button
         ref={confirmButtonRef}
-        type="button"
+        variant="danger-solid"
+        size="sm"
+        className="h-6 px-2.5 text-[11px]"
         data-testid={confirmTestId}
         aria-label={confirmAriaLabel}
         disabled={isBusy}
         onClick={() => void handleConfirm()}
-        className="ds-focus-ring inline-flex h-6 shrink-0 items-center rounded-[5px] bg-[var(--ds-status-red)] px-2.5 text-[11px] font-medium text-white transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-45"
       >
         {confirmLabel}
-      </button>
+      </Button>
     </fieldset>
   );
 }

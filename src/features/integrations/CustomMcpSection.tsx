@@ -286,7 +286,7 @@ export function CustomMcpSection({
                         >
                           <span
                             aria-hidden="true"
-                            className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-white shadow-sm transition-transform ${
+                            className={`pointer-events-none block h-[14px] w-[14px] rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                               server.enabled ? "translate-x-[16px]" : "translate-x-[2px]"
                             }`}
                           />

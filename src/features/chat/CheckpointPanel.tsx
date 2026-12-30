@@ -127,7 +127,7 @@ export const CheckpointPanel = memo(function CheckpointPanel({
     <aside
       data-testid="checkpoint-panel"
       aria-label="Session checkpoints"
-      className="border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-elevated)] px-4 py-3"
+      className="bg-[var(--ds-bg-surface)] px-4 py-3"
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -183,7 +183,7 @@ export const CheckpointPanel = memo(function CheckpointPanel({
         {plan && selectedCheckpoint && (
           <div
             data-testid="checkpoint-restore-preview"
-            className="ds-border rounded-[12px] bg-[var(--ds-bg-canvas)] p-3"
+            className="rounded-[12px] bg-[var(--ds-bg-elevated)] p-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
@@ -278,7 +278,7 @@ export const CheckpointPanel = memo(function CheckpointPanel({
               <li
                 key={cp.id}
                 data-testid="checkpoint-item"
-                className="ds-border flex flex-wrap items-center justify-between gap-2 rounded-[6px] bg-[var(--ds-bg-canvas)] px-3 py-2"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-elevated)] px-3 py-2"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <Badge variant={cp.kind === "pre-undo" ? "muted" : "default"}>{cp.kind}</Badge>

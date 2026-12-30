@@ -237,7 +237,7 @@ function ProposalCard({
             )}
           </div>
           {parsedConnectorAction.arguments !== undefined && (
-            <pre className="max-h-40 overflow-auto rounded-[6px] bg-[var(--ds-bg-canvas)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--ds-text-secondary)]">
+            <pre className="max-h-40 overflow-auto rounded-[8px] bg-[var(--ds-bg-surface)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--ds-text-secondary)]">
               {JSON.stringify(parsedConnectorAction.arguments, null, 2)}
             </pre>
           )}
@@ -574,8 +574,8 @@ export function ReviewInboxSettings() {
 
   return (
     <section data-testid="review-inbox-settings" className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ds-border-color)] pb-3">
-        <div className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] p-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1 rounded-[8px] bg-[var(--ds-bg-recessed)] p-0.5">
           <button
             type="button"
             data-testid="review-tab-pending"
@@ -691,8 +691,8 @@ export function ReviewInboxSettings() {
                       onClick={() => setFilter(pill.id)}
                       className={`ds-focus-ring inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                         active
-                          ? "ds-border-small bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
-                          : "bg-[var(--ds-bg-subtle)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                          ? "bg-[var(--ds-bg-selected)] text-[var(--ds-text-primary)]"
+                          : "bg-[var(--ds-bg-surface)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                       }`}
                     >
                       <span>{pill.label}</span>
@@ -780,7 +780,7 @@ export function ReviewInboxSettings() {
                 {activeMetrics && activeMetrics.turnCount > 0 ? (
                   <div
                     data-testid="policy-health-metrics"
-                    className="ds-border grid grid-cols-2 gap-3 rounded-[10px] bg-[var(--ds-bg-recessed)] px-3.5 py-2.5 sm:grid-cols-4"
+                    className="grid grid-cols-2 gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] px-3.5 py-2.5 sm:grid-cols-4"
                   >
                     <div className="flex flex-col gap-0.5">
                       <span className="text-[10.5px] text-[var(--ds-text-muted)]">Turns</span>
@@ -940,7 +940,7 @@ export function ReviewInboxSettings() {
 
       {tab === "active" && (
         <div className="flex flex-col gap-6">
-          <div className="ds-border flex flex-col gap-4 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3.5">
+          <div className="flex flex-col gap-4 rounded-[12px] bg-[var(--ds-bg-surface)] px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
@@ -1083,7 +1083,7 @@ export function ReviewInboxSettings() {
           {memoryAutoWrites.length > 0 && (
             <div
               data-testid="memory-auto-writes-section"
-              className="ds-border flex flex-col gap-2 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3"
+              className="flex flex-col gap-2 rounded-[12px] bg-[var(--ds-bg-surface)] px-4 py-3"
             >
               <div className="flex items-center gap-1.5">
                 <History className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />

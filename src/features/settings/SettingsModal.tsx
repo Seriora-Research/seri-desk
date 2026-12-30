@@ -467,9 +467,9 @@ export function SettingsModal() {
                         data-testid={`settings-nav-${item.id}`}
                         aria-current={isActive ? "page" : undefined}
                         onClick={() => handleSelectSection(item.id)}
-                        className={`ds-focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-150 ${
+                        className={`ds-focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors duration-150 ${
                           isActive
-                            ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
+                            ? "bg-[var(--ds-bg-selected)] font-medium text-[var(--ds-text-primary)]"
                             : "font-normal text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                         }`}
                       >
@@ -532,7 +532,7 @@ export function SettingsModal() {
         {!isCompact && (
           <nav
             aria-label="Settings navigation"
-            className="flex w-52 shrink-0 flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] p-3 lg:w-60"
+            className="flex w-52 shrink-0 flex-col bg-[var(--ds-bg-surface)] p-3 lg:w-60"
           >
             {renderNavContents()}
           </nav>
@@ -551,7 +551,7 @@ export function SettingsModal() {
             <nav
               aria-label="Settings navigation"
               data-testid="settings-nav-drawer"
-              className="absolute inset-y-0 left-0 z-30 flex w-64 max-w-[85vw] flex-col border-r border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)] p-3 shadow-2xl"
+              className="ds-modal absolute inset-y-0 left-0 z-30 flex w-64 max-w-[85vw] flex-col bg-[var(--ds-bg-surface)] p-3"
             >
               {renderNavContents()}
             </nav>
@@ -560,7 +560,7 @@ export function SettingsModal() {
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--ds-bg-elevated)]">
           {isCompact ? (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ds-border-color)] px-3.5 py-2.5">
+            <div className="flex shrink-0 items-center justify-between gap-2 px-3.5 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
                 <button
                   type="button"
@@ -596,7 +596,7 @@ export function SettingsModal() {
               </button>
             </div>
           ) : (
-            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--ds-border-color)] px-6 py-4">
+            <div className="flex shrink-0 items-center justify-between gap-4 px-6 pt-5 pb-3">
               <div className="min-w-0">
                 <div className="text-[10.5px] font-medium tracking-[0.04em] text-[var(--ds-text-muted)]">
                   {currentSpec?.categoryLabel ?? "Settings"}
