@@ -22,11 +22,13 @@ import type {
   TerminalHandoffAction,
 } from "../../bindings/tauri";
 import { Badge, Button, Input } from "../../components/ui";
+import { useAppSelector } from "../../stores/appStore";
 
 export interface InterruptCardProps {
   request: InterruptRequest_Deserialize;
   onResolve: (interruptId: string, response: InterruptResponse_Deserialize) => Promise<void>;
   isGeneralWorkspace?: boolean;
+  isRemote?: boolean;
   onOpenPermissions?: () => void;
   onFocusBrowser?: () => void;
   onFocusTerminal?: (terminalId: string) => void;
@@ -42,11 +44,13 @@ function PermissionApprovalCard({
   request,
   onResolve,
   isGeneralWorkspace = false,
+  isRemote = false,
   onOpenPermissions,
 }: {
   request: PermissionApprovalReq;
   onResolve: InterruptCardProps["onResolve"];
   isGeneralWorkspace?: boolean;
+  isRemote?: boolean;
   onOpenPermissions?: () => void;
 }) {
   const [note, setNote] = useState("");
@@ -266,7 +270,7 @@ function PermissionApprovalCard({
           Allow once
         </Button>
 
-        {request.allowProjectGrant && (
+        {!isRemote && request.allowProjectGrant && (
           <Button
             variant="secondary"
             size="sm"
@@ -283,7 +287,7 @@ function PermissionApprovalCard({
           </Button>
         )}
 
-        {suggestedPrefix && (
+        {!isRemote && suggestedPrefix && (
           <Button
             variant="secondary"
             size="sm"
@@ -888,10 +892,14 @@ export function InterruptCard({
   request,
   onResolve,
   isGeneralWorkspace = false,
+  isRemote,
   onOpenPermissions,
   onFocusBrowser,
   onFocusTerminal,
 }: InterruptCardProps) {
+  const runtime = useAppSelector((s) => s.runtime);
+  const effectiveRemote = isRemote ?? runtime === "remote";
+
   switch (request.kind) {
     case "permission-approval":
       return (
@@ -900,6 +908,7 @@ export function InterruptCard({
           request={request}
           onResolve={onResolve}
           isGeneralWorkspace={isGeneralWorkspace}
+          isRemote={effectiveRemote}
           onOpenPermissions={onOpenPermissions}
         />
       );
@@ -910,6 +919,22 @@ export function InterruptCard({
         <PlanQuestionsCard key={request.interruptId} request={request} onResolve={onResolve} />
       );
     case "browser-handoff":
+      if (effectiveRemote) {
+        return (
+          <section
+            data-testid="interrupt-card"
+            data-interrupt-kind="browser-handoff"
+            className="rounded-[12px] bg-[var(--ds-bg-surface)] px-3.5 py-3 text-xs text-[var(--ds-text-secondary)]"
+          >
+            <p className="font-medium text-[var(--ds-text-primary)]">
+              Browser action needed on your host computer
+            </p>
+            <p className="mt-1 text-[11.5px] text-[var(--ds-text-muted)]">
+              Complete this login or verification step directly on your computer to continue.
+            </p>
+          </section>
+        );
+      }
       return (
         <BrowserHandoffCard
           key={request.interruptId}

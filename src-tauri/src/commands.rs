@@ -3693,6 +3693,100 @@ pub async fn delete_tree_blueprint(
     .await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn get_remote_host_status(
+    state: State<'_, AppState>,
+) -> Result<seri_remote::RemoteHostStatus, String> {
+    run_blocking(&state, |state| {
+        Ok(crate::remote::get_remote_host_status_impl(&state))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_remote_host_enabled(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<seri_remote::RemoteHostStatus, String> {
+    crate::remote::set_remote_host_enabled_impl(&state, enabled).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_remote_host_config(
+    state: State<'_, AppState>,
+    input: seri_remote::UpdateRemoteConfigInput,
+) -> Result<seri_remote::RemoteHostStatus, String> {
+    crate::remote::update_remote_host_config_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_remote_pairing(
+    state: State<'_, AppState>,
+) -> Result<seri_remote::RemotePairingChallenge, String> {
+    crate::remote::start_remote_pairing_impl(&state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_remote_pairing(state: State<'_, AppState>) -> Result<(), String> {
+    crate::remote::cancel_remote_pairing_impl(&state);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn confirm_remote_pairing(
+    state: State<'_, AppState>,
+    request_id: String,
+    device_name: Option<String>,
+) -> Result<seri_storage::models::PairedDeviceRecord, String> {
+    run_blocking(&state, move |state| {
+        crate::remote::confirm_remote_pairing_impl(&state, &request_id, device_name.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reject_remote_pairing(
+    state: State<'_, AppState>,
+    request_id: String,
+) -> Result<bool, String> {
+    Ok(crate::remote::reject_remote_pairing_impl(
+        &state,
+        &request_id,
+    ))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_paired_device(
+    state: State<'_, AppState>,
+    device_id: String,
+    name: String,
+) -> Result<seri_storage::models::PairedDeviceRecord, String> {
+    run_blocking(&state, move |state| {
+        crate::remote::rename_paired_device_impl(&state, &device_id, &name)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn revoke_paired_device(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<bool, String> {
+    run_blocking(&state, move |state| {
+        crate::remote::revoke_paired_device_impl(&state, &device_id)
+    })
+    .await
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

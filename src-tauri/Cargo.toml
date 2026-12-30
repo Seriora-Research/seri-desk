@@ -10,6 +10,7 @@ members = [
   "crates/seri-terminal",
   "crates/seri-voice",
   "crates/seri-connectors",
+  "crates/seri-remote",
 ]
 
 [workspace.package]
@@ -19,6 +20,7 @@ license = "MIT"
 authors = ["Seriora Research"]
 
 [workspace.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22"
 blake3 = "1"
 chrono = "0.4"
@@ -31,6 +33,7 @@ globset = "0.4"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
+qrcode = { version = "0.14", default-features = false }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
 rusqlite = { version = "0.35", features = ["bundled"] }
@@ -92,6 +95,7 @@ seri-core = { path = "crates/seri-core" }
 seri-connectors = { path = "crates/seri-connectors" }
 seri-extensions = { path = "crates/seri-extensions" }
 seri-providers = { path = "crates/seri-providers" }
+seri-remote = { path = "crates/seri-remote" }
 seri-storage = { path = "crates/seri-storage" }
 seri-terminal = { path = "crates/seri-terminal" }
 seri-tools = { path = "crates/seri-tools" }

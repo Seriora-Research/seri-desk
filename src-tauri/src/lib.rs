@@ -25,6 +25,7 @@ pub mod permissions;
 pub mod persistent;
 pub mod recovery;
 pub mod reflex;
+pub mod remote;
 pub mod settings;
 pub mod state;
 pub mod swarm;
@@ -288,6 +289,15 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::save_tree_blueprint_from_session,
             commands::instantiate_tree_blueprint,
             commands::delete_tree_blueprint,
+            commands::get_remote_host_status,
+            commands::set_remote_host_enabled,
+            commands::update_remote_host_config,
+            commands::start_remote_pairing,
+            commands::cancel_remote_pairing,
+            commands::confirm_remote_pairing,
+            commands::reject_remote_pairing,
+            commands::rename_paired_device,
+            commands::revoke_paired_device,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -306,6 +316,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<seri_connectors::ConnectorAuthProgressEvent>()
         .typ::<seri_connectors::PairingChallengeView>()
         .typ::<seri_connectors::PendingPairingCandidate>()
+        .typ::<seri_remote::RemoteHostStatus>()
+        .typ::<seri_remote::RemotePairingChallenge>()
+        .typ::<seri_remote::PendingRemoteDevice>()
+        .typ::<seri_remote::RemoteHostConfig>()
+        .typ::<seri_remote::UpdateRemoteConfigInput>()
+        .typ::<seri_remote::RemoteBindMode>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -358,6 +374,7 @@ pub fn run() {
                         let browser = state.browser.clone();
                         let terminals = state.terminals.clone();
                         let voice = state.voice.clone();
+                        let remote = state.remote.clone();
                         let connectors_sup = state.connectors_supervisor();
                         let screencast_tasks = state.browser_screencast_tasks.clone();
                         let trajectories = state.trajectories.clone();
@@ -371,6 +388,7 @@ pub fn run() {
                             if let Some(sup) = connectors_sup {
                                 sup.shutdown_all().await;
                             }
+                            remote.stop_server().await;
                             voice.shutdown().await;
                             trajectories.shutdown().await;
                             acp.shutdown().await;
@@ -433,8 +451,15 @@ pub fn run() {
         .setup(move |app| {
             let data_dir = state::resolve_data_dir(app.handle())?;
             let app_state = state::AppState::init(data_dir).map_err(|err| err.to_string())?;
+            let remote_bridge =
+                remote::AppRemoteHostBridge::new(app_state.clone(), Some(app.handle().clone()));
+            app_state.remote.set_bridge(remote_bridge);
             let event_handle = app.handle().clone();
+            let remote_for_events = Arc::clone(&app_state.remote);
             app_state.set_ui_event_emitter(Arc::new(move |event_name, payload| {
+                if remote::should_forward_event_to_remote(event_name) {
+                    remote_for_events.broadcast_event(event_name, payload.clone());
+                }
                 let _ = event_handle.emit(event_name, payload);
             }));
             let desktop_prefs =
@@ -445,6 +470,9 @@ pub fn run() {
             let recovery_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 trajectories_bg.ensure_background_writer();
+                if let Err(err) = recovery_state.remote.ensure_started_if_enabled().await {
+                    eprintln!("[seri-remote] startup listener error: {err}");
+                }
                 recovery_state.reconcile_connectors().await;
                 crate::recovery::run_startup_recovery(recovery_state, Some(recovery_app)).await;
             });

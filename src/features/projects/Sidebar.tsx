@@ -2069,7 +2069,9 @@ export const Sidebar = memo(function Sidebar() {
       data-testid={sidebarOpen ? "workspace-sidebar" : "sidebar-icon-rail"}
       data-state={sidebarOpen ? "open" : "collapsed"}
       className={`relative flex h-full shrink-0 flex-col overflow-hidden bg-[var(--ds-bg-surface)] transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
-        sidebarOpen ? "w-[248px]" : "w-[50px]"
+        sidebarOpen
+          ? "w-[248px] max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-[272px] max-md:shadow-2xl"
+          : "w-[50px] max-md:pointer-events-none max-md:w-0"
       }`}
     >
       {!sidebarOpen ? (

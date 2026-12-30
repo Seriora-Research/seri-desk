@@ -1,0 +1,311 @@
+use rusqlite::{params, OptionalExtension, Row};
+use uuid::Uuid;
+
+use crate::error::StorageError;
+use crate::models::{NewPairedDeviceInput, PairedDeviceRecord, PairedDeviceRole};
+use crate::redact::redact_text;
+
+use super::{now_ms, Database};
+
+const MAX_DEVICE_NAME_CHARS: usize = 80;
+const MAX_DEVICE_PLATFORM_CHARS: usize = 40;
+
+fn map_paired_device_row(row: &Row<'_>) -> rusqlite::Result<PairedDeviceRecord> {
+    let raw_role: String = row.get(3)?;
+    let role = PairedDeviceRole::from_db_str(&raw_role).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
+            rusqlite::types::Type::Text,
+            format!("invalid paired device role '{raw_role}'").into(),
+        )
+    })?;
+    Ok(PairedDeviceRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        platform: row.get(2)?,
+        role,
+        created_at_ms: row.get(4)?,
+        last_seen_ms: row.get(5)?,
+        revoked_at_ms: row.get(6)?,
+    })
+}
+
+fn normalize_device_name(raw: &str) -> Result<String, StorageError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(StorageError::InvalidInput(
+            "device name must not be empty".to_string(),
+        ));
+    }
+    let redacted = redact_text(trimmed).text;
+    let clamped: String = redacted.chars().take(MAX_DEVICE_NAME_CHARS).collect();
+    if clamped.trim().is_empty() {
+        return Err(StorageError::InvalidInput(
+            "device name must not be empty".to_string(),
+        ));
+    }
+    Ok(clamped)
+}
+
+fn normalize_platform(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "mobile".to_string();
+    }
+    trimmed
+        .chars()
+        .take(MAX_DEVICE_PLATFORM_CHARS)
+        .collect::<String>()
+}
+
+fn validate_token_hash(raw: &str) -> Result<String, StorageError> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StorageError::InvalidInput(
+            "device token hash must be a 64-character hex SHA-256 digest".to_string(),
+        ));
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+impl Database {
+    pub fn insert_paired_device(
+        &self,
+        input: NewPairedDeviceInput,
+    ) -> Result<PairedDeviceRecord, StorageError> {
+        let name = normalize_device_name(&input.name)?;
+        let platform = normalize_platform(&input.platform);
+        let token_hash = validate_token_hash(&input.token_hash)?;
+        let id = input
+            .id
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let now = now_ms();
+
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO paired_devices
+                (id, name, platform, role, token_hash, created_at_ms, last_seen_ms, revoked_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, NULL)",
+            params![id, name, platform, input.role.as_str(), token_hash, now],
+        )?;
+
+        Ok(PairedDeviceRecord {
+            id,
+            name,
+            platform,
+            role: input.role,
+            created_at_ms: now,
+            last_seen_ms: Some(now),
+            revoked_at_ms: None,
+        })
+    }
+
+    pub fn list_paired_devices(
+        &self,
+        include_revoked: bool,
+    ) -> Result<Vec<PairedDeviceRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let sql = if include_revoked {
+            "SELECT id, name, platform, role, created_at_ms, last_seen_ms, revoked_at_ms
+             FROM paired_devices
+             ORDER BY revoked_at_ms IS NOT NULL ASC, COALESCE(last_seen_ms, created_at_ms) DESC"
+        } else {
+            "SELECT id, name, platform, role, created_at_ms, last_seen_ms, revoked_at_ms
+             FROM paired_devices
+             WHERE revoked_at_ms IS NULL
+             ORDER BY COALESCE(last_seen_ms, created_at_ms) DESC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt
+            .query_map([], map_paired_device_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_paired_device(&self, id: &str) -> Result<Option<PairedDeviceRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT id, name, platform, role, created_at_ms, last_seen_ms, revoked_at_ms
+             FROM paired_devices
+             WHERE id = ?1",
+            params![id.trim()],
+            map_paired_device_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn find_active_paired_device_by_token_hash(
+        &self,
+        token_hash: &str,
+    ) -> Result<Option<PairedDeviceRecord>, StorageError> {
+        let normalized = match validate_token_hash(token_hash) {
+            Ok(v) => v,
+            Err(_) => return Ok(None),
+        };
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT id, name, platform, role, created_at_ms, last_seen_ms, revoked_at_ms
+             FROM paired_devices
+             WHERE token_hash = ?1 AND revoked_at_ms IS NULL",
+            params![normalized],
+            map_paired_device_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn touch_paired_device_last_seen(
+        &self,
+        id: &str,
+        seen_at_ms: i64,
+    ) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE paired_devices
+             SET last_seen_ms = ?2
+             WHERE id = ?1 AND revoked_at_ms IS NULL",
+            params![id.trim(), seen_at_ms],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn rename_paired_device(
+        &self,
+        id: &str,
+        name: &str,
+    ) -> Result<Option<PairedDeviceRecord>, StorageError> {
+        let clean_name = normalize_device_name(name)?;
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE paired_devices
+             SET name = ?2
+             WHERE id = ?1 AND revoked_at_ms IS NULL",
+            params![id.trim(), clean_name],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        conn.query_row(
+            "SELECT id, name, platform, role, created_at_ms, last_seen_ms, revoked_at_ms
+             FROM paired_devices
+             WHERE id = ?1",
+            params![id.trim()],
+            map_paired_device_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn revoke_paired_device(&self, id: &str) -> Result<bool, StorageError> {
+        let now = now_ms();
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE paired_devices
+             SET revoked_at_ms = ?2
+             WHERE id = ?1 AND revoked_at_ms IS NULL",
+            params![id.trim(), now],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn revoke_all_paired_devices(&self) -> Result<u64, StorageError> {
+        let now = now_ms();
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE paired_devices
+             SET revoked_at_ms = ?1
+             WHERE revoked_at_ms IS NULL",
+            params![now],
+        )?;
+        Ok(changed as u64)
+    }
+
+    pub fn delete_paired_device(&self, id: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM paired_devices WHERE id = ?1",
+            params![id.trim()],
+        )?;
+        Ok(changed > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_hash(ch: char) -> String {
+        std::iter::repeat_n(ch, 64).collect()
+    }
+
+    #[test]
+    fn paired_devices_crud_and_revocation_work() {
+        let db = Database::open_in_memory().unwrap();
+        let hash = sample_hash('a');
+        let created = db
+            .insert_paired_device(NewPairedDeviceInput {
+                id: None,
+                name: "Lionel iPhone".to_string(),
+                platform: "iOS".to_string(),
+                role: PairedDeviceRole::Companion,
+                token_hash: hash.clone(),
+            })
+            .unwrap();
+
+        assert_eq!(created.name, "Lionel iPhone");
+        assert_eq!(created.platform, "iOS");
+        assert_eq!(created.role, PairedDeviceRole::Companion);
+        assert!(created.revoked_at_ms.is_none());
+
+        let found = db
+            .find_active_paired_device_by_token_hash(&hash)
+            .unwrap()
+            .expect("active device should resolve");
+        assert_eq!(found.id, created.id);
+
+        let renamed = db
+            .rename_paired_device(&created.id, "Personal iPhone")
+            .unwrap()
+            .expect("rename should succeed");
+        assert_eq!(renamed.name, "Personal iPhone");
+
+        assert!(db
+            .touch_paired_device_last_seen(&created.id, created.created_at_ms + 5000)
+            .unwrap());
+
+        assert!(db.revoke_paired_device(&created.id).unwrap());
+        assert!(db
+            .find_active_paired_device_by_token_hash(&hash)
+            .unwrap()
+            .is_none());
+        assert!(db.list_paired_devices(false).unwrap().is_empty());
+        assert_eq!(db.list_paired_devices(true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn paired_devices_reject_invalid_token_hash_or_empty_name() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db
+            .insert_paired_device(NewPairedDeviceInput {
+                id: None,
+                name: "   ".to_string(),
+                platform: "iOS".to_string(),
+                role: PairedDeviceRole::Companion,
+                token_hash: sample_hash('b'),
+            })
+            .is_err());
+
+        assert!(db
+            .insert_paired_device(NewPairedDeviceInput {
+                id: None,
+                name: "Phone".to_string(),
+                platform: "iOS".to_string(),
+                role: PairedDeviceRole::Companion,
+                token_hash: "not-a-sha256".to_string(),
+            })
+            .is_err());
+    }
+}

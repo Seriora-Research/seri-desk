@@ -1659,6 +1659,83 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       });
     },
 
+    async loadRemoteHostStatus() {
+      set({ remoteHostLoading: true });
+      try {
+        const status = await client.getRemoteHostStatus();
+        set({ remoteHostStatus: status, remoteHostLoading: false });
+        return status;
+      } catch (err) {
+        set({ remoteHostLoading: false });
+        throw err;
+      }
+    },
+
+    async setRemoteHostEnabled(enabled) {
+      const status = await client.setRemoteHostEnabled(enabled);
+      set({ remoteHostStatus: status });
+      return status;
+    },
+
+    async updateRemoteHostConfig(input) {
+      const status = await client.updateRemoteHostConfig(input);
+      set({ remoteHostStatus: status });
+      return status;
+    },
+
+    async startRemotePairing() {
+      const challenge = await client.startRemotePairing();
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+      return challenge;
+    },
+
+    async cancelRemotePairing() {
+      await client.cancelRemotePairing();
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+    },
+
+    async confirmRemotePairing(requestId, deviceName = null) {
+      const device = await client.confirmRemotePairing(requestId, deviceName);
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+      return device;
+    },
+
+    async rejectRemotePairing(requestId) {
+      const rejected = await client.rejectRemotePairing(requestId);
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+      return rejected;
+    },
+
+    async renamePairedDevice(deviceId, name) {
+      const updated = await client.renamePairedDevice(deviceId, name);
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+      return updated;
+    },
+
+    async revokePairedDevice(deviceId) {
+      const revoked = await client.revokePairedDevice(deviceId);
+      const status = await client.getRemoteHostStatus();
+      set({ remoteHostStatus: status });
+      return revoked;
+    },
+
+    handleRemoteHostStatusChanged(status) {
+      set({ remoteHostStatus: status });
+    },
+
+    subscribeRemoteStatusEvents(listener) {
+      return client.subscribeRemoteStatusEvents(listener);
+    },
+
+    subscribeAppEvent(eventName, listener) {
+      return client.subscribeAppEvent(eventName, listener);
+    },
+
     reset() {
       for (const buffer of backgroundStreamBuffers.values()) {
         buffer.dispose();

@@ -75,6 +75,7 @@ import type {
   MessageSearchHit,
   ModelTier,
   ModeProgressEvent_Deserialize,
+  PairedDeviceRecord_Serialize,
   PairingChallengeView_Serialize,
   PendingPairingCandidate_Serialize,
   PermissionMode,
@@ -101,6 +102,8 @@ import type {
   ReflexRunEvent_Deserialize,
   ReflexRunRecord_Serialize,
   ReflexSuggestion,
+  RemoteHostStatus_Serialize,
+  RemotePairingChallenge,
   RestoreOutcome,
   RestorePlan,
   ReviewProposalView_Serialize,
@@ -152,6 +155,7 @@ import type {
   UpdateLocalEndpointInput_Deserialize,
   UpdateProgressEvent,
   UpdateProjectInput_Deserialize,
+  UpdateRemoteConfigInput_Deserialize,
   UpdateScheduleInput_Deserialize,
   UpdateSessionAgentConfigRequest_Deserialize,
   UpdateSessionMetadataInput_Deserialize,
@@ -209,6 +213,7 @@ export interface OpenIntegrationsOptions {
 
 export type SettingsSection =
   | "general"
+  | "devices"
   | "projects"
   | "models"
   | "permissions"
@@ -458,6 +463,8 @@ export interface AppState {
   policyOverview: PolicyOverviewView_Serialize | null;
   evolveModalOpen: boolean;
   desktopPreferences: DesktopPreferences_Serialize | null;
+  remoteHostStatus: RemoteHostStatus_Serialize | null;
+  remoteHostLoading: boolean;
   updateCheckResult: UpdateCheckResult_Serialize | null;
   updateProgress: UpdateProgressEvent | null;
   updateInstalling: boolean;
@@ -1139,6 +1146,25 @@ export interface AppActions {
   signalTerminal: (terminalId: string, action: string) => Promise<void>;
   closeTerminal: (terminalId: string) => Promise<void>;
   clearSessionLiveState: (sessionId: string, options?: ClearSessionLiveStateOptions) => void;
+  loadRemoteHostStatus: () => Promise<RemoteHostStatus_Serialize>;
+  setRemoteHostEnabled: (enabled: boolean) => Promise<RemoteHostStatus_Serialize>;
+  updateRemoteHostConfig: (
+    input: UpdateRemoteConfigInput_Deserialize,
+  ) => Promise<RemoteHostStatus_Serialize>;
+  startRemotePairing: () => Promise<RemotePairingChallenge>;
+  cancelRemotePairing: () => Promise<void>;
+  confirmRemotePairing: (
+    requestId: string,
+    deviceName?: string | null,
+  ) => Promise<PairedDeviceRecord_Serialize>;
+  rejectRemotePairing: (requestId: string) => Promise<boolean>;
+  renamePairedDevice: (deviceId: string, name: string) => Promise<PairedDeviceRecord_Serialize>;
+  revokePairedDevice: (deviceId: string) => Promise<boolean>;
+  handleRemoteHostStatusChanged: (status: RemoteHostStatus_Serialize) => void;
+  subscribeRemoteStatusEvents: (
+    listener: (status: RemoteHostStatus_Serialize) => void,
+  ) => () => void;
+  subscribeAppEvent: <T>(eventName: string, listener: (payload: T) => void) => () => void;
   reset: () => void;
 }
 
@@ -1560,6 +1586,8 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     policyOverview: null,
     evolveModalOpen: false,
     desktopPreferences: null,
+    remoteHostStatus: null,
+    remoteHostLoading: false,
     updateCheckResult: null,
     updateProgress: null,
     updateInstalling: false,
@@ -1767,6 +1795,18 @@ export type WorkspaceSlice = Pick<
   | "handleMailboxUpdated"
   | "handleSessionInterruptRequested"
   | "clearSessionLiveState"
+  | "loadRemoteHostStatus"
+  | "setRemoteHostEnabled"
+  | "updateRemoteHostConfig"
+  | "startRemotePairing"
+  | "cancelRemotePairing"
+  | "confirmRemotePairing"
+  | "rejectRemotePairing"
+  | "renamePairedDevice"
+  | "revokePairedDevice"
+  | "handleRemoteHostStatusChanged"
+  | "subscribeRemoteStatusEvents"
+  | "subscribeAppEvent"
   | "reset"
 >;
 

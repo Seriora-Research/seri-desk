@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 29;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 30;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -949,6 +949,22 @@ CREATE TABLE IF NOT EXISTS tree_blueprints (
 );
 "#;
 
+pub(super) const MIGRATION_V30_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS paired_devices (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'mobile',
+    role TEXT NOT NULL DEFAULT 'companion' CHECK (role IN ('companion', 'desktop', 'host')),
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at_ms INTEGER NOT NULL,
+    last_seen_ms INTEGER,
+    revoked_at_ms INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_paired_devices_active
+    ON paired_devices(revoked_at_ms, created_at_ms DESC);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1200,6 +1216,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V29_SQL)?;
         tx.pragma_update(None, "user_version", 29i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 30 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V30_SQL)?;
+        tx.pragma_update(None, "user_version", 30i64)?;
         tx.commit()?;
         migrated = true;
     }

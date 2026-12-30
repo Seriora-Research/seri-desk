@@ -256,6 +256,15 @@ export const commands = {
 	saveTreeBlueprintFromSession: (input: SaveTreeBlueprintInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TreeBlueprint_Serialize>("save_tree_blueprint_from_session", { input }, options),
 	instantiateTreeBlueprint: (input: InstantiateTreeBlueprintInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<InstantiateTreeBlueprintResult_Serialize>("instantiate_tree_blueprint", { input }, options),
 	deleteTreeBlueprint: (blueprintId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_tree_blueprint", { blueprintId }, options),
+	getRemoteHostStatus: (options?: InvokeOptions) => __TAURI_INVOKE<RemoteHostStatus_Serialize>("get_remote_host_status", undefined, options),
+	setRemoteHostEnabled: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<RemoteHostStatus_Serialize>("set_remote_host_enabled", { enabled }, options),
+	updateRemoteHostConfig: (input: UpdateRemoteConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RemoteHostStatus_Serialize>("update_remote_host_config", { input }, options),
+	startRemotePairing: (options?: InvokeOptions) => __TAURI_INVOKE<RemotePairingChallenge>("start_remote_pairing", undefined, options),
+	cancelRemotePairing: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_remote_pairing", undefined, options),
+	confirmRemotePairing: (requestId: string, deviceName: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PairedDeviceRecord_Serialize>("confirm_remote_pairing", { requestId, deviceName }, options),
+	rejectRemotePairing: (requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("reject_remote_pairing", { requestId }, options),
+	renamePairedDevice: (deviceId: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<PairedDeviceRecord_Serialize>("rename_paired_device", { deviceId, name }, options),
+	revokePairedDevice: (deviceId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("revoke_paired_device", { deviceId }, options),
 };
 
 /* Types */
@@ -2240,6 +2249,30 @@ export type ModelPricing_Serialize = {
 
 export type ModelTier = "local-small" | "standard" | "frontier";
 
+export type PairedDeviceRecord = PairedDeviceRecord_Serialize | PairedDeviceRecord_Deserialize;
+
+export type PairedDeviceRecord_Deserialize = {
+	id: string,
+	name: string,
+	platform: string,
+	role: PairedDeviceRole,
+	createdAtMs: number,
+	lastSeenMs?: number | null,
+	revokedAtMs?: number | null,
+};
+
+export type PairedDeviceRecord_Serialize = {
+	id: string,
+	name: string,
+	platform: string,
+	role: PairedDeviceRole,
+	createdAtMs: number,
+	lastSeenMs: number | null,
+	revokedAtMs: number | null,
+};
+
+export type PairedDeviceRole = "companion" | "desktop" | "host";
+
 export type PairingChallengeView = PairingChallengeView_Serialize | PairingChallengeView_Deserialize;
 
 export type PairingChallengeView_Deserialize = {
@@ -2276,6 +2309,15 @@ export type PendingPairingCandidate_Serialize = {
 	senderId: string,
 	senderDisplayName: string | null,
 	receivedAtMs: number,
+};
+
+export type PendingRemoteDevice = {
+	requestId: string,
+	deviceName: string,
+	platform: string,
+	confirmationCode: string,
+	requestedAtMs: number,
+	expiresAtMs: number,
 };
 
 export type PermissionDecisionKind = "allow-once" | "allow-project" | "allow-prefix" | "deny";
@@ -3062,6 +3104,61 @@ export type ReflexSuggestion = {
 	sampleSessionId: string,
 	sampleSessionTitle: string,
 	lastSeenMs: number,
+};
+
+export type RemoteBindMode = "lan" | "loopback";
+
+export type RemoteHostConfig = RemoteHostConfig_Serialize | RemoteHostConfig_Deserialize;
+
+export type RemoteHostConfig_Deserialize = {
+	enabled: boolean,
+	bindMode: RemoteBindMode,
+	port: number,
+	hostName: string,
+	publicBaseUrl?: string | null,
+};
+
+export type RemoteHostConfig_Serialize = {
+	enabled: boolean,
+	bindMode: RemoteBindMode,
+	port: number,
+	hostName: string,
+	publicBaseUrl: string | null,
+};
+
+export type RemoteHostStatus = RemoteHostStatus_Serialize | RemoteHostStatus_Deserialize;
+
+export type RemoteHostStatus_Deserialize = {
+	config: RemoteHostConfig_Deserialize,
+	running: boolean,
+	boundAddr?: string | null,
+	connectUrls: string[],
+	activeConnections: number,
+	onlineDeviceIds: string[],
+	pairedDevices: PairedDeviceRecord_Deserialize[],
+	pendingPairings: PendingRemoteDevice[],
+	activePairing?: RemotePairingChallenge | null,
+	lastError?: string | null,
+};
+
+export type RemoteHostStatus_Serialize = {
+	config: RemoteHostConfig_Serialize,
+	running: boolean,
+	boundAddr: string | null,
+	connectUrls: string[],
+	activeConnections: number,
+	onlineDeviceIds: string[],
+	pairedDevices: PairedDeviceRecord_Serialize[],
+	pendingPairings: PendingRemoteDevice[],
+	activePairing: RemotePairingChallenge | null,
+	lastError: string | null,
+};
+
+export type RemotePairingChallenge = {
+	pairUrl: string,
+	confirmationCode: string,
+	qrSvg: string,
+	expiresAtMs: number,
 };
 
 export type RestoreActionKind = "restore" | "delete" | "preserve";
@@ -4421,6 +4518,26 @@ export type UpdateProjectInput_Serialize = {
 	archived: boolean | null,
 	pinned: boolean | null,
 	defaultRoute: ProjectDefaultRoute_Serialize | null,
+};
+
+export type UpdateRemoteConfigInput = UpdateRemoteConfigInput_Serialize | UpdateRemoteConfigInput_Deserialize;
+
+export type UpdateRemoteConfigInput_Deserialize = {
+	enabled?: boolean | null,
+	bindMode?: RemoteBindMode | null,
+	port?: number | null,
+	hostName?: string | null,
+	/**  Set to `Some("")` to clear the custom URL. */
+	publicBaseUrl?: string | null,
+};
+
+export type UpdateRemoteConfigInput_Serialize = {
+	enabled: boolean | null,
+	bindMode: RemoteBindMode | null,
+	port: number | null,
+	hostName: string | null,
+	/**  Set to `Some("")` to clear the custom URL. */
+	publicBaseUrl: string | null,
 };
 
 export type UpdateScheduleInput = UpdateScheduleInput_Serialize | UpdateScheduleInput_Deserialize;

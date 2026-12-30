@@ -78,6 +78,7 @@ import {
   type MemoryContentsView_Serialize,
   type MessageSearchHit,
   type ModelTier,
+  type PairedDeviceRecord_Serialize,
   type PairingChallengeView_Serialize,
   type PendingPairingCandidate_Serialize,
   type PermissionMode,
@@ -100,6 +101,8 @@ import {
   type ReflexRecord_Serialize,
   type ReflexRunRecord_Serialize,
   type ReflexSuggestion,
+  type RemoteHostStatus_Serialize,
+  type RemotePairingChallenge,
   type RestoreOutcome,
   type RestorePlan,
   type ReviewProposalView_Serialize,
@@ -151,6 +154,7 @@ import {
   type UpdateIntegrationThreadCmdInput_Deserialize,
   type UpdateLocalEndpointInput_Deserialize,
   type UpdateProjectInput_Deserialize,
+  type UpdateRemoteConfigInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
   type UpdateSessionAgentConfigRequest_Deserialize,
   type UpdateSessionMetadataInput_Deserialize,
@@ -187,10 +191,11 @@ export const DEFAULT_PERMISSION_POLICY: PermissionPolicy_Serialize = {
   denyRules: [],
 };
 
-export type RuntimeMode = "desktop" | "preview";
+export type RuntimeMode = "desktop" | "remote" | "preview";
 
 export interface DesktopClient {
   readonly mode: RuntimeMode;
+  subscribeAppEvent<T>(eventName: string, listener: (payload: T) => void): () => void;
   appInfo(): Promise<AppInfo>;
   listProjects(includeArchived: boolean): Promise<Project[]>;
   createProject(input: CreateProjectInput): Promise<Project>;
@@ -598,6 +603,21 @@ export interface DesktopClient {
   subscribeConnectorAuthProgress(
     listener: (event: ConnectorAuthProgressEvent_Deserialize) => void,
   ): () => void;
+  getRemoteHostStatus(): Promise<RemoteHostStatus_Serialize>;
+  setRemoteHostEnabled(enabled: boolean): Promise<RemoteHostStatus_Serialize>;
+  updateRemoteHostConfig(
+    input: UpdateRemoteConfigInput_Deserialize,
+  ): Promise<RemoteHostStatus_Serialize>;
+  startRemotePairing(): Promise<RemotePairingChallenge>;
+  cancelRemotePairing(): Promise<void>;
+  confirmRemotePairing(
+    requestId: string,
+    deviceName?: string | null,
+  ): Promise<PairedDeviceRecord_Serialize>;
+  rejectRemotePairing(requestId: string): Promise<boolean>;
+  renamePairedDevice(deviceId: string, name: string): Promise<PairedDeviceRecord_Serialize>;
+  revokePairedDevice(deviceId: string): Promise<boolean>;
+  subscribeRemoteStatusEvents(listener: (status: RemoteHostStatus_Serialize) => void): () => void;
   terminalListShells(refresh?: boolean | null): Promise<ShellProfile_Serialize[]>;
   terminalList(projectId?: string | null): Promise<TerminalMeta_Serialize[]>;
   terminalCreate(input: TerminalCreateInput_Deserialize): Promise<TerminalMeta_Serialize>;
@@ -653,6 +673,8 @@ export function dedupeRoots(roots: readonly string[]): string[] {
 export function createTauriClient(): DesktopClient {
   return {
     mode: "desktop",
+    subscribeAppEvent: <T>(eventName: string, listener: (payload: T) => void) =>
+      subscribeTauriEvent<T>(eventName, listener),
     appInfo: () => commands.appInfo(),
     listProjects: (includeArchived) => commands.listProjects(includeArchived),
     createProject: (input) => commands.createProject(input),
@@ -1012,6 +1034,20 @@ export function createTauriClient(): DesktopClient {
         "seri:connector-auth-progress",
         listener,
       ),
+    getRemoteHostStatus: () => commands.getRemoteHostStatus(),
+    setRemoteHostEnabled: (enabled) => commands.setRemoteHostEnabled(enabled),
+    updateRemoteHostConfig: (input) => commands.updateRemoteHostConfig(input),
+    startRemotePairing: () => commands.startRemotePairing(),
+    cancelRemotePairing: async () => {
+      await commands.cancelRemotePairing();
+    },
+    confirmRemotePairing: (requestId, deviceName = null) =>
+      commands.confirmRemotePairing(requestId, deviceName),
+    rejectRemotePairing: (requestId) => commands.rejectRemotePairing(requestId),
+    renamePairedDevice: (deviceId, name) => commands.renamePairedDevice(deviceId, name),
+    revokePairedDevice: (deviceId) => commands.revokePairedDevice(deviceId),
+    subscribeRemoteStatusEvents: (listener) =>
+      subscribeTauriEvent<RemoteHostStatus_Serialize>("seri:remote-status-changed", listener),
     terminalListShells: (refresh = null) => commands.terminalListShells(refresh),
     terminalList: (projectId = null) => commands.terminalList(projectId),
     terminalCreate: (input) => commands.terminalCreate(input),
@@ -1091,15 +1127,17 @@ function createLazyPreviewClient(): DesktopClient {
         prop === "subscribeVoiceSessionEvents" ||
         prop === "subscribeVoiceDownloadProgress" ||
         prop === "subscribeConnectorStatusEvents" ||
-        prop === "subscribeConnectorAuthProgress"
+        prop === "subscribeConnectorAuthProgress" ||
+        prop === "subscribeRemoteStatusEvents" ||
+        prop === "subscribeAppEvent"
       ) {
-        return (listener: (...args: unknown[]) => void) => {
+        return (...subArgs: unknown[]) => {
           let disposed = false;
           let unsub: (() => void) | null = null;
           void load().then((preview) => {
             if (disposed) return;
-            const subscribe = preview[prop] as (cb: typeof listener) => () => void;
-            unsub = subscribe(listener);
+            const subscribe = preview[prop] as (...a: unknown[]) => () => void;
+            unsub = subscribe(...subArgs);
           });
           return () => {
             disposed = true;
