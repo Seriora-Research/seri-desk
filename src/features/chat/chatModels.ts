@@ -805,15 +805,29 @@ export function resolveSelectedModelForSession(
   session: SessionSummary | null,
 ): SelectedModel | null {
   if (session?.modelProvider && session.modelId) {
+    const pinnedCredentialId = session.credentialId ?? null;
     if (
       current &&
       current.providerId === session.modelProvider &&
       current.modelId === session.modelId &&
-      (!session.credentialKind || current.credentialKind === session.credentialKind)
+      (!session.credentialKind || current.credentialKind === session.credentialKind) &&
+      (!pinnedCredentialId || current.credentialId === pinnedCredentialId)
     ) {
       const exactCurrent = availableModels.find((m) => modelKey(m) === modelKey(current));
       if (exactCurrent) {
         return toSelectedModel(exactCurrent);
+      }
+    }
+    if (pinnedCredentialId) {
+      const exactCredentialMatch = availableModels.find(
+        (m) =>
+          m.providerId === session.modelProvider &&
+          m.modelId === session.modelId &&
+          (!session.credentialKind || m.credentialKind === session.credentialKind) &&
+          m.credentialId === pinnedCredentialId,
+      );
+      if (exactCredentialMatch) {
+        return toSelectedModel(exactCredentialMatch);
       }
     }
     const match = availableModels.find(

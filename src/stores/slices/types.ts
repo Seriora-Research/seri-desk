@@ -186,7 +186,16 @@ export interface ActiveModeRunningIds {
   swarm: Record<string, boolean>;
 }
 
-export type WorkspaceView = "chat" | "automations";
+export type MainView = "chat" | "integrations" | "automations";
+
+export type IntegrationsTab = "catalog" | "installed";
+
+export interface OpenIntegrationsOptions {
+  tab?: IntegrationsTab;
+  connectorId?: string | null;
+  accountId?: string | null;
+  openAddMcp?: boolean;
+}
 
 export type SettingsSection =
   | "general"
@@ -195,14 +204,13 @@ export type SettingsSection =
   | "permissions"
   | "review"
   | "automations"
-  | "integrations"
   | "extensions"
   | "diagnostics";
 
 export type SettingsSubTab =
   | "accounts"
   | "catalog"
-  | "plugins"
+  | "hooks"
   | "lsp"
   | "browser"
   | "search-routing"
@@ -318,7 +326,11 @@ export interface AppState {
   sessionsByProject: Record<string, SessionSummary[]>;
   sessionsById: Record<string, SessionSummary>;
   activeSessionId: string | null;
-  activeWorkspaceView: WorkspaceView;
+  activeMainView: MainView;
+  integrationsTab: IntegrationsTab;
+  integrationsFocusConnectorId: string | null;
+  integrationsFocusAccountId: string | null;
+  integrationsOpenAddMcpNonce: number;
   selectedAutomationId: string | null;
   automationsCreateModalOpen: boolean;
   automationsCreateModalInitialPrompt: string;
@@ -513,6 +525,10 @@ export interface AppActions {
   setComposerDraft: (scopeKey: string, text: string) => void;
   pickFolders: () => Promise<string[]>;
   toggleSidebar: () => void;
+  openIntegrations: (options?: OpenIntegrationsOptions) => void;
+  closeIntegrations: () => void;
+  setIntegrationsTab: (tab: IntegrationsTab) => void;
+  clearIntegrationsFocus: () => void;
   openSettings: (section?: SettingsSection, subTab?: SettingsSubTab | null) => void;
   closeSettings: () => void;
   setActiveSettingsSection: (section: SettingsSection, subTab?: SettingsSubTab | null) => void;
@@ -787,7 +803,7 @@ export interface AppActions {
     naturalLanguage: string,
     activeProjectId?: string | null,
   ) => Promise<AutomationDraft_Serialize>;
-  setActiveWorkspaceView: (view: WorkspaceView) => void;
+  setActiveMainView: (view: MainView) => void;
   openAutomationsHub: (scheduleId?: string | null) => void;
   selectAutomation: (scheduleId: string | null) => void;
   openCreateAutomationModal: (options?: {
@@ -1353,7 +1369,11 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     sessionsByProject: {},
     sessionsById: {},
     activeSessionId: null,
-    activeWorkspaceView: "chat",
+    activeMainView: "chat",
+    integrationsTab: "catalog",
+    integrationsFocusConnectorId: null,
+    integrationsFocusAccountId: null,
+    integrationsOpenAddMcpNonce: 0,
     selectedAutomationId: null,
     automationsCreateModalOpen: false,
     automationsCreateModalInitialPrompt: "",
@@ -1622,6 +1642,10 @@ export type WorkspaceSlice = Pick<
   | "setComposerDraft"
   | "pickFolders"
   | "toggleSidebar"
+  | "openIntegrations"
+  | "closeIntegrations"
+  | "setIntegrationsTab"
+  | "clearIntegrationsFocus"
   | "openSettings"
   | "closeSettings"
   | "setActiveSettingsSection"
@@ -1806,7 +1830,7 @@ export type ExtensionsSlice = Pick<
   | "promoteAutomationSession"
   | "loadAutomationCapabilities"
   | "draftAutomationFromPrompt"
-  | "setActiveWorkspaceView"
+  | "setActiveMainView"
   | "openAutomationsHub"
   | "selectAutomation"
   | "openCreateAutomationModal"

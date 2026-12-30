@@ -40,10 +40,11 @@ function hasTauriWindow(): boolean {
 }
 
 export const ChatHeader = memo(function ChatHeader() {
+  const activeMainView = useAppSelector((s) => s.activeMainView);
+  const closeIntegrations = useAppSelector((s) => s.closeIntegrations);
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
-  const activeWorkspaceView = useAppSelector((s) => s.activeWorkspaceView);
   const schedules = useAppSelector((s) => s.schedules);
   const selectedAutomationId = useAppSelector((s) => s.selectedAutomationId);
   const sessions = useAppSelector((s) => s.sessionsByProject[s.activeProjectId]);
@@ -102,7 +103,7 @@ export const ChatHeader = memo(function ChatHeader() {
   const toggleBrowserSplit = useAppSelector((s) => s.toggleBrowserSplit);
   const compileSessionToReflex = useAppSelector((s) => s.compileSessionToReflex);
   const openCreateAutomationModal = useAppSelector((s) => s.openCreateAutomationModal);
-  const setActiveWorkspaceView = useAppSelector((s) => s.setActiveWorkspaceView);
+  const setActiveMainView = useAppSelector((s) => s.setActiveMainView);
   const updateSessionAgentConfig = useAppSelector((s) => s.updateSessionAgentConfig);
   const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
 
@@ -513,6 +514,7 @@ export const ChatHeader = memo(function ChatHeader() {
     }
   };
 
+  const isIntegrationsView = activeMainView === "integrations";
   const splitCandidate = projectSessions.find((s) => s.id !== activeSessionId) ?? null;
 
   const estimatedTokens = transcript?.estimatedWindowTokens ?? 0;
@@ -583,7 +585,24 @@ export const ChatHeader = memo(function ChatHeader() {
 
       {/* Center breadcrumb + draggable window handle */}
       <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-4">
-        {activeWorkspaceView === "automations" ? (
+        {isIntegrationsView ? (
+          <>
+            <button
+              type="button"
+              data-testid="integrations-back-to-chat-btn"
+              onClick={closeIntegrations}
+              className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <ArrowLeft className="h-3 w-3" strokeWidth={1.7} />
+              <span>Chat</span>
+            </button>
+            <span className="shrink-0 text-[12px] text-[var(--ds-border-strong)]">/</span>
+            <span className="shrink-0 truncate text-[12px] font-medium text-[var(--ds-text-primary)]">
+              Integrations
+            </span>
+            <div className="h-full min-w-6 flex-1" />
+          </>
+        ) : activeMainView === "automations" ? (
           <>
             <span
               data-testid="header-automations-breadcrumb"
@@ -607,7 +626,7 @@ export const ChatHeader = memo(function ChatHeader() {
             <button
               type="button"
               data-testid="header-back-to-chat-btn"
-              onClick={() => setActiveWorkspaceView("chat")}
+              onClick={() => setActiveMainView("chat")}
               className="ds-focus-ring ml-2 inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
               <ArrowLeft className="h-3 w-3" strokeWidth={1.7} />
@@ -737,28 +756,29 @@ export const ChatHeader = memo(function ChatHeader() {
 
       {/* Right cluster: session controls + native window buttons */}
       <div className="flex shrink-0 items-center gap-0.5">
-        {rootIntegrationParent ? (
-          !rootIntegrationParent.title.startsWith("Swarm · ") && (
-            <ConnectedThreadsPopover
-              parentSession={rootIntegrationParent}
-              activeSessionId={activeSessionId}
-              attachedChildren={attachedIntegrationChildren}
-              onSelectSession={selectSession}
-              onAttachIntegration={openAttachIntegrationModal}
-            />
-          )
-        ) : (
-          <button
-            type="button"
-            data-testid="connected-threads-attach-pill"
-            title="Start a conversation with an integration sub-thread"
-            onClick={() => openAttachIntegrationModal(NEW_CONVERSATION_PARENT_SENTINEL)}
-            className="ds-focus-ring mr-1.5 inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-          >
-            <Plus className="h-3 w-3" strokeWidth={1.8} />
-            <span>Integrations</span>
-          </button>
-        )}
+        {activeMainView === "chat" &&
+          (rootIntegrationParent ? (
+            !rootIntegrationParent.title.startsWith("Swarm · ") && (
+              <ConnectedThreadsPopover
+                parentSession={rootIntegrationParent}
+                activeSessionId={activeSessionId}
+                attachedChildren={attachedIntegrationChildren}
+                onSelectSession={selectSession}
+                onAttachIntegration={openAttachIntegrationModal}
+              />
+            )
+          ) : (
+            <button
+              type="button"
+              data-testid="connected-threads-attach-pill"
+              title="Start a conversation with an integration sub-thread"
+              onClick={() => openAttachIntegrationModal(NEW_CONVERSATION_PARENT_SENTINEL)}
+              className="ds-focus-ring mr-1.5 inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <Plus className="h-3 w-3" strokeWidth={1.8} />
+              <span>Integrations</span>
+            </button>
+          ))}
         <BridgesHeaderPill />
         {wakeLockActive &&
           (isStreaming ||
@@ -1056,7 +1076,7 @@ export const ChatHeader = memo(function ChatHeader() {
             )}
           </div>
         )}
-        {activeSession ? (
+        {!isIntegrationsView && activeSession ? (
           <>
             {activeBrowserUrl !== null && (
               <div

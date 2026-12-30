@@ -62,6 +62,7 @@ export function AutomationDetailPane({ schedule }: AutomationDetailPaneProps) {
   const promoteAutomationSession = useAppSelector((s) => s.promoteAutomationSession);
   const openCreateAutomationModal = useAppSelector((s) => s.openCreateAutomationModal);
   const openSettings = useAppSelector((s) => s.openSettings);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
 
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [previewResult, setPreviewResult] = useState<AutomationPreviewResult_Serialize | null>(
@@ -390,7 +391,7 @@ export function AutomationDetailPane({ schedule }: AutomationDetailPaneProps) {
                 if (recovery.actionKind === "models") {
                   openSettings("models");
                 } else if (recovery.actionKind === "integrations") {
-                  openSettings("integrations");
+                  openIntegrations({ tab: "catalog" });
                 } else {
                   void handleToggleEnabled();
                 }

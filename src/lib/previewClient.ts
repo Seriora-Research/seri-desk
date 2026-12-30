@@ -7542,6 +7542,23 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       }
       const rootParentId =
         parent.integrationThread != null ? (parent.parentSessionId ?? parent.id) : parent.id;
+      const rootParent = sessions.get(rootParentId) ?? parent;
+      const hasExplicitRoute = Boolean(input.modelProvider?.trim() && input.modelId?.trim());
+      const resolvedRoute = hasExplicitRoute
+        ? {
+            modelProvider: input.modelProvider?.trim() ?? null,
+            modelId: input.modelId?.trim() ?? null,
+            credentialKind: input.credentialKind ?? null,
+            credentialId: input.credentialId?.trim() || null,
+            reasoningEffort: input.reasoningEffort ?? null,
+          }
+        : {
+            modelProvider: rootParent.modelProvider,
+            modelId: rootParent.modelId,
+            credentialKind: rootParent.credentialKind,
+            credentialId: rootParent.credentialId,
+            reasoningEffort: input.reasoningEffort ?? rootParent.reasoningEffort,
+          };
       if (input.connectorId.startsWith("mcp:")) {
         const serverName = input.connectorId.slice(4).trim();
         const projectServers = mcpServersByProject.get(parent.projectId) ?? [];
@@ -7558,11 +7575,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           parentSessionId: rootParentId,
           forkFromSeq: null,
           title: scopeLabel,
-          modelProvider: parent.modelProvider,
-          modelId: parent.modelId,
-          credentialKind: parent.credentialKind,
-          credentialId: parent.credentialId,
-          reasoningEffort: parent.reasoningEffort,
+          modelProvider: resolvedRoute.modelProvider,
+          modelId: resolvedRoute.modelId,
+          credentialKind: resolvedRoute.credentialKind,
+          credentialId: resolvedRoute.credentialId,
+          reasoningEffort: resolvedRoute.reasoningEffort,
           agentName: null,
           systemPromptOverride: null,
           workspaceMode: "inherit",
@@ -7614,11 +7631,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         parentSessionId: rootParentId,
         forkFromSeq: null,
         title: scopeLabel,
-        modelProvider: parent.modelProvider,
-        modelId: parent.modelId,
-        credentialKind: parent.credentialKind,
-        credentialId: parent.credentialId,
-        reasoningEffort: parent.reasoningEffort,
+        modelProvider: resolvedRoute.modelProvider,
+        modelId: resolvedRoute.modelId,
+        credentialKind: resolvedRoute.credentialKind,
+        credentialId: resolvedRoute.credentialId,
+        reasoningEffort: resolvedRoute.reasoningEffort,
         agentName: null,
         systemPromptOverride: null,
         workspaceMode: "inherit",

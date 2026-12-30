@@ -293,7 +293,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     },
 
     async selectProject(projectId) {
-      set({ activeProjectId: projectId, activeWorkspaceView: "chat", error: null });
+      set({ activeMainView: "chat", activeProjectId: projectId, error: null });
       try {
         const [, , activeSkills] = await Promise.all([
           loadSessionsForProject(projectId),
@@ -314,6 +314,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         const projects = await client.listProjects(get().includeArchived);
         set((state) => ({
           projects,
+          activeMainView: "chat",
           activeProjectId: created.id,
           sessionsByProject: {
             ...state.sessionsByProject,
@@ -412,7 +413,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     },
 
     async selectSession(sessionId, projectId) {
-      set({ activeWorkspaceView: "chat" });
+      set({ activeMainView: "chat" });
       const targetProjectId = projectId ?? get().activeProjectId;
       await activateSession(targetProjectId, sessionId, "record");
     },
@@ -427,7 +428,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       if (!target) {
         return;
       }
-      set({ activeWorkspaceView: "chat" });
+      set({ activeMainView: "chat" });
       await activateSession(target.projectId, target.sessionId, nextIndex);
     },
 
@@ -441,7 +442,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       if (!target) {
         return;
       }
-      set({ activeWorkspaceView: "chat" });
+      set({ activeMainView: "chat" });
       await activateSession(target.projectId, target.sessionId, nextIndex);
     },
 
@@ -471,9 +472,9 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       const projectId = targetProjectId ?? get().activeProjectId;
       const switchingProject = projectId !== get().activeProjectId;
       set({
+        activeMainView: "chat",
         activeProjectId: projectId,
         activeSessionId: null,
-        activeWorkspaceView: "chat",
         draftPermissionMode: null,
         checkpointsOpen: false,
         error: null,
@@ -511,6 +512,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         set((state) => {
           const existing = state.sessionsByProject[projectId] ?? [];
           return {
+            activeMainView: "chat",
             activeProjectId: projectId,
             sessionsByProject: {
               ...state.sessionsByProject,
@@ -770,6 +772,42 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       set((state) => ({ sidebarOpen: !state.sidebarOpen }));
     },
 
+    openIntegrations(options) {
+      set((state) => ({
+        activeMainView: "integrations",
+        settingsOpen: false,
+        integrationsTab: options?.tab ?? "catalog",
+        integrationsFocusConnectorId: options?.connectorId ?? null,
+        integrationsFocusAccountId: options?.accountId ?? null,
+        integrationsOpenAddMcpNonce: options?.openAddMcp
+          ? state.integrationsOpenAddMcpNonce + 1
+          : state.integrationsOpenAddMcpNonce,
+      }));
+    },
+
+    closeIntegrations() {
+      set({
+        activeMainView: "chat",
+        integrationsFocusConnectorId: null,
+        integrationsFocusAccountId: null,
+      });
+    },
+
+    setIntegrationsTab(tab) {
+      set({
+        integrationsTab: tab,
+        integrationsFocusConnectorId: null,
+        integrationsFocusAccountId: null,
+      });
+    },
+
+    clearIntegrationsFocus() {
+      set({
+        integrationsFocusConnectorId: null,
+        integrationsFocusAccountId: null,
+      });
+    },
+
     openSettings(section, subTab) {
       set((state) => {
         const nextSection = section ?? state.activeSettingsSection;
@@ -891,7 +929,12 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         set({ splitSessionId: null });
         return;
       }
-      set({ splitSessionId: sessionId, browserSplitOpen: false, activeCodeFilePath: null });
+      set({
+        activeMainView: "chat",
+        splitSessionId: sessionId,
+        browserSplitOpen: false,
+        activeCodeFilePath: null,
+      });
       void get().loadSessionMail(sessionId);
       if (!get().transcriptsBySession[sessionId]) {
         try {

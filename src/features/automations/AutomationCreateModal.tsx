@@ -83,7 +83,7 @@ export function AutomationCreateModal() {
   const createSchedule = useAppSelector((s) => s.createSchedule);
   const updateSchedule = useAppSelector((s) => s.updateSchedule);
   const openAutomationsHub = useAppSelector((s) => s.openAutomationsHub);
-  const openSettings = useAppSelector((s) => s.openSettings);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
 
   const editingSchedule = useMemo(
     () => (editingId ? (schedules.find((s) => s.id === editingId) ?? null) : null),
@@ -748,7 +748,7 @@ export function AutomationCreateModal() {
                         type="button"
                         onClick={() => {
                           closeCreateAutomationModal();
-                          openSettings("integrations");
+                          openIntegrations({ tab: "catalog", connectorId: m.connectorId });
                         }}
                         className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-0.5 font-medium text-[var(--ds-text-primary)] hover:opacity-85"
                       >
@@ -982,7 +982,7 @@ export function AutomationCreateModal() {
                     type="button"
                     onClick={() => {
                       closeCreateAutomationModal();
-                      openSettings("integrations");
+                      openIntegrations({ tab: "catalog" });
                     }}
                     className="inline-flex items-center gap-1 text-[11px] text-[var(--ds-accent)] hover:underline"
                   >
@@ -1039,9 +1039,9 @@ export function AutomationCreateModal() {
                               type="button"
                               onClick={() => {
                                 closeCreateAutomationModal();
-                                openSettings("integrations");
+                                openIntegrations({ tab: "catalog", connectorId: cap.connectorId });
                               }}
-                              title={`Connect ${cap.displayName} in Settings → Integrations`}
+                              title={`Connect ${cap.displayName} in Integrations`}
                               className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--ds-text-muted)] opacity-75 transition-opacity hover:opacity-100"
                             >
                               <ConnectorIcon
@@ -1122,7 +1122,7 @@ export function AutomationCreateModal() {
                             type="button"
                             onClick={() => {
                               closeCreateAutomationModal();
-                              openSettings("extensions", "plugins");
+                              openIntegrations({ tab: "installed", openAddMcp: true });
                             }}
                             className="text-[var(--ds-accent)] hover:underline"
                           >
@@ -1143,7 +1143,7 @@ export function AutomationCreateModal() {
                                 data-testid={`automation-grant-mcp-${mcp.serverName}`}
                                 title={
                                   !mcp.approved
-                                    ? "Approve this stdio MCP server in Settings → Extensions first"
+                                    ? "Approve this stdio MCP server in Integrations → Installed first"
                                     : `${mcp.serverName} (${mcp.transport}, read-only)`
                                 }
                                 onClick={() =>
@@ -1203,7 +1203,7 @@ export function AutomationCreateModal() {
                         type="button"
                         onClick={() => {
                           closeCreateAutomationModal();
-                          openSettings("integrations");
+                          openIntegrations({ tab: "catalog", connectorId: cap.connectorId });
                         }}
                         className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-1 text-[11px] text-[var(--ds-text-muted)] opacity-75 hover:opacity-100"
                       >
