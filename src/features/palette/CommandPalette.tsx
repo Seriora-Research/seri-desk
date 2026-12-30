@@ -12,12 +12,12 @@ import {
   History,
   Infinity as InfinityIcon,
   Layers,
+  LayoutGrid,
   type LucideIcon,
   MessageSquare,
   MessageSquarePlus,
   Mic,
   Network,
-  Plug,
   RotateCcw,
   Settings,
   Shield,
@@ -25,6 +25,7 @@ import {
   Sparkles,
   Swords,
   Terminal,
+  Wrench,
   Zap,
 } from "lucide-react";
 import {
@@ -150,6 +151,7 @@ export function CommandPalette() {
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const undoLastCheckpoint = useAppSelector((s) => s.undoLastCheckpoint);
   const openSettings = useAppSelector((s) => s.openSettings);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
   const openArena = useAppSelector((s) => s.openArena);
   const openPersistent = useAppSelector((s) => s.openPersistent);
   const openSwarm = useAppSelector((s) => s.openSwarm);
@@ -382,6 +384,18 @@ export function CommandPalette() {
         },
       },
       {
+        id: "action-open-integrations",
+        group: "Actions",
+        label: "Integrations",
+        subtitle: "Browse connectors, chat bridges, custom MCP servers, and plugins",
+        keywords:
+          "integrations connectors plugins custom mcp registry slack telegram whatsapp discord linear github notion vercel cloudflare supabase",
+        icon: LayoutGrid,
+        onSelect: () => {
+          openIntegrations({ tab: "catalog" });
+        },
+      },
+      {
         id: "action-open-evolve",
         group: "Actions",
         label: "Evolve",
@@ -514,10 +528,10 @@ export function CommandPalette() {
       {
         id: "settings-extensions",
         group: "Settings",
-        label: "Extensions & Tools",
-        subtitle: "Plugins, MCP, Code Intelligence (LSP), Browser, and search routing",
-        keywords: "settings extensions plugins mcp hooks lsp browser cdp web search routing",
-        icon: Plug,
+        label: "Tools",
+        subtitle: "Code Intelligence (LSP), Browser, Search & Routing, Voice & Hooks Trust",
+        keywords: "settings tools hooks trust lsp browser cdp web search routing voice whisper",
+        icon: Wrench,
         onSelect: () => openSettings("extensions"),
       },
       {
@@ -640,6 +654,7 @@ export function CommandPalette() {
     open,
     openArena,
     openEvolveModal,
+    openIntegrations,
     openPersistent,
     openReflexes,
     openSettings,

@@ -183,6 +183,17 @@ export interface ActiveModeRunningIds {
   swarm: Record<string, boolean>;
 }
 
+export type MainView = "chat" | "integrations";
+
+export type IntegrationsTab = "catalog" | "installed";
+
+export interface OpenIntegrationsOptions {
+  tab?: IntegrationsTab;
+  connectorId?: string | null;
+  accountId?: string | null;
+  openAddMcp?: boolean;
+}
+
 export type SettingsSection =
   | "general"
   | "projects"
@@ -190,14 +201,13 @@ export type SettingsSection =
   | "permissions"
   | "review"
   | "automations"
-  | "integrations"
   | "extensions"
   | "diagnostics";
 
 export type SettingsSubTab =
   | "accounts"
   | "catalog"
-  | "plugins"
+  | "hooks"
   | "lsp"
   | "browser"
   | "search-routing"
@@ -313,6 +323,11 @@ export interface AppState {
   sessionsByProject: Record<string, SessionSummary[]>;
   sessionsById: Record<string, SessionSummary>;
   activeSessionId: string | null;
+  activeMainView: MainView;
+  integrationsTab: IntegrationsTab;
+  integrationsFocusConnectorId: string | null;
+  integrationsFocusAccountId: string | null;
+  integrationsOpenAddMcpNonce: number;
   sidebarOpen: boolean;
   settingsOpen: boolean;
   activeSettingsSection: SettingsSection;
@@ -500,6 +515,10 @@ export interface AppActions {
   setComposerDraft: (scopeKey: string, text: string) => void;
   pickFolders: () => Promise<string[]>;
   toggleSidebar: () => void;
+  openIntegrations: (options?: OpenIntegrationsOptions) => void;
+  closeIntegrations: () => void;
+  setIntegrationsTab: (tab: IntegrationsTab) => void;
+  clearIntegrationsFocus: () => void;
   openSettings: (section?: SettingsSection, subTab?: SettingsSubTab | null) => void;
   closeSettings: () => void;
   setActiveSettingsSection: (section: SettingsSection, subTab?: SettingsSubTab | null) => void;
@@ -1315,6 +1334,11 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     sessionsByProject: {},
     sessionsById: {},
     activeSessionId: null,
+    activeMainView: "chat",
+    integrationsTab: "catalog",
+    integrationsFocusConnectorId: null,
+    integrationsFocusAccountId: null,
+    integrationsOpenAddMcpNonce: 0,
     sidebarOpen: true,
     settingsOpen: false,
     activeSettingsSection: "general",
@@ -1576,6 +1600,10 @@ export type WorkspaceSlice = Pick<
   | "setComposerDraft"
   | "pickFolders"
   | "toggleSidebar"
+  | "openIntegrations"
+  | "closeIntegrations"
+  | "setIntegrationsTab"
+  | "clearIntegrationsFocus"
   | "openSettings"
   | "closeSettings"
   | "setActiveSettingsSection"

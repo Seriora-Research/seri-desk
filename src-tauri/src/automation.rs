@@ -23,7 +23,7 @@ use seri_providers::{
 };
 use seri_storage::models::{
     CreateScheduleInput, CreateSessionInput, CredentialAccountKind, ReflexRunStatus,
-    ScheduleRecord, ScheduleRunRecord, ScheduleTargetKind, UpdateScheduleInput,
+    ScheduleRecord, ScheduleRunRecord, ScheduleTargetKind, SessionSummary, UpdateScheduleInput,
 };
 use seri_tools::{
     CategoryAction, PermissionMode, PermissionPolicy, PostToolHook, PreToolHook, ToolSuite,
@@ -35,7 +35,8 @@ use crate::chat::{
     credential_kind_to_str, parse_credential_kind, parse_reasoning_effort, resolve_turn_target,
 };
 use crate::credentials::{
-    has_active_api_key_with, has_active_subscription_with, subscription_service_display_name,
+    has_active_api_key_with, has_active_subscription_with, resolve_api_key_credential_with,
+    resolve_subscription_account_with, subscription_service_display_name,
 };
 use crate::permissions::resolve_effective_policy;
 use crate::settings::resolve_web_search_config;
@@ -258,35 +259,48 @@ pub(crate) struct ScheduledModelRoute {
     pub(crate) provider_id: String,
     pub(crate) model_id: String,
     pub(crate) credential_kind: CredentialKind,
+    pub(crate) credential_id: Option<String>,
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
 }
 
-fn subscription_available_for_route(state: &AppState, provider_id: &str) -> bool {
+fn subscription_grant_usable(state: &AppState, secret_id: &str, now: i64) -> bool {
+    state
+        .oauth
+        .load_grant_for_slot(secret_id)
+        .ok()
+        .flatten()
+        .is_some_and(|grant| {
+            let expired = grant.expires_at_ms.is_some_and(|exp| exp <= now);
+            let has_refresh = grant
+                .refresh_token
+                .as_deref()
+                .is_some_and(|rt| !rt.trim().is_empty());
+            !expired || has_refresh
+        })
+}
+
+fn subscription_available_for_route(
+    state: &AppState,
+    provider_id: &str,
+    credential_id: Option<&str>,
+) -> bool {
     let provider_id = provider_id.trim().to_ascii_lowercase();
+    let now = now_ms();
+    if let Some(cid) = credential_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return resolve_subscription_account_with(&state.db, &state.oauth, &provider_id, Some(cid))
+            .ok()
+            .is_some_and(|account| subscription_grant_usable(state, &account.secret_id, now));
+    }
     if !has_active_subscription_with(&state.db, &state.oauth, &provider_id) {
         return false;
     }
-    let now = now_ms();
     state
         .db
         .list_credential_accounts(Some(CredentialAccountKind::OauthSub), Some(&provider_id))
         .ok()
         .is_some_and(|rows| {
-            rows.iter().any(|row| {
-                state
-                    .oauth
-                    .load_grant_for_slot(&row.secret_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|grant| {
-                        let expired = grant.expires_at_ms.is_some_and(|exp| exp <= now);
-                        let has_refresh = grant
-                            .refresh_token
-                            .as_deref()
-                            .is_some_and(|rt| !rt.trim().is_empty());
-                        !expired || has_refresh
-                    })
-            })
+            rows.iter()
+                .any(|row| subscription_grant_usable(state, &row.secret_id, now))
         })
 }
 
@@ -294,28 +308,99 @@ fn credential_available_for_route(
     state: &AppState,
     provider_id: &str,
     credential_kind: CredentialKind,
+    credential_id: Option<&str>,
 ) -> bool {
+    let credential_id = credential_id.map(str::trim).filter(|s| !s.is_empty());
     match credential_kind {
         CredentialKind::ApiKey => {
-            has_active_api_key_with(&state.db, state.secrets.as_ref(), provider_id)
+            if let Some(cid) = credential_id {
+                resolve_api_key_credential_with(
+                    &state.db,
+                    state.secrets.as_ref(),
+                    provider_id,
+                    Some(cid),
+                )
+                .is_ok()
+            } else {
+                has_active_api_key_with(&state.db, state.secrets.as_ref(), provider_id)
+            }
         }
-        CredentialKind::Subscription => subscription_available_for_route(state, provider_id),
-        CredentialKind::Local => state
-            .db
-            .get_local_endpoint(provider_id)
-            .ok()
-            .flatten()
-            .is_some_and(|ep| ep.enabled),
+        CredentialKind::Subscription => {
+            subscription_available_for_route(state, provider_id, credential_id)
+        }
+        CredentialKind::Local => {
+            credential_id.is_none()
+                && state
+                    .db
+                    .get_local_endpoint(provider_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|ep| ep.enabled)
+        }
     }
 }
 
-enum SessionRouteLookup {
+pub(crate) enum SessionRouteLookup {
     Found(ScheduledModelRoute),
     UnavailableSubscription {
         provider_id: String,
         model_id: String,
+        credential_id: Option<String>,
     },
     None,
+}
+
+pub(crate) fn resolve_session_pinned_route(
+    state: &AppState,
+    session: &SessionSummary,
+) -> SessionRouteLookup {
+    let Some(provider_id) = session.model_provider.as_deref().map(str::trim) else {
+        return SessionRouteLookup::None;
+    };
+    let Some(model_id) = session.model_id.as_deref().map(str::trim) else {
+        return SessionRouteLookup::None;
+    };
+    let Some(credential_kind) = session
+        .credential_kind
+        .as_deref()
+        .and_then(parse_credential_kind)
+    else {
+        return SessionRouteLookup::None;
+    };
+    if provider_id.is_empty() || model_id.is_empty() {
+        return SessionRouteLookup::None;
+    }
+    let credential_id = session
+        .credential_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    if credential_available_for_route(
+        state,
+        provider_id,
+        credential_kind,
+        credential_id.as_deref(),
+    ) {
+        return SessionRouteLookup::Found(ScheduledModelRoute {
+            provider_id: provider_id.to_string(),
+            model_id: model_id.to_string(),
+            credential_kind,
+            credential_id,
+            reasoning_effort: session
+                .reasoning_effort
+                .as_deref()
+                .and_then(parse_reasoning_effort),
+        });
+    }
+    if credential_kind == CredentialKind::Subscription {
+        return SessionRouteLookup::UnavailableSubscription {
+            provider_id: provider_id.to_string(),
+            model_id: model_id.to_string(),
+            credential_id,
+        };
+    }
+    SessionRouteLookup::None
 }
 
 fn find_route_in_sessions(state: &AppState, project_id: &str) -> SessionRouteLookup {
@@ -324,38 +409,38 @@ fn find_route_in_sessions(state: &AppState, project_id: &str) -> SessionRouteLoo
     };
     let mut checked_latest_routed = false;
     for session in sessions {
-        let Some(provider_id) = session.model_provider.as_deref().map(str::trim) else {
-            continue;
-        };
-        let Some(model_id) = session.model_id.as_deref().map(str::trim) else {
-            continue;
-        };
-        let Some(credential_kind) = session
-            .credential_kind
+        let has_route = session
+            .model_provider
             .as_deref()
-            .and_then(parse_credential_kind)
-        else {
-            continue;
-        };
-        if provider_id.is_empty() || model_id.is_empty() {
+            .is_some_and(|s| !s.trim().is_empty())
+            && session
+                .model_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            && session
+                .credential_kind
+                .as_deref()
+                .and_then(parse_credential_kind)
+                .is_some();
+        if !has_route {
             continue;
         }
-        if credential_available_for_route(state, provider_id, credential_kind) {
-            return SessionRouteLookup::Found(ScheduledModelRoute {
-                provider_id: provider_id.to_string(),
-                model_id: model_id.to_string(),
-                credential_kind,
-                reasoning_effort: session
-                    .reasoning_effort
-                    .as_deref()
-                    .and_then(parse_reasoning_effort),
-            });
-        }
-        if !checked_latest_routed && credential_kind == CredentialKind::Subscription {
-            return SessionRouteLookup::UnavailableSubscription {
-                provider_id: provider_id.to_string(),
-                model_id: model_id.to_string(),
-            };
+        match resolve_session_pinned_route(state, &session) {
+            SessionRouteLookup::Found(route) => return SessionRouteLookup::Found(route),
+            SessionRouteLookup::UnavailableSubscription {
+                provider_id,
+                model_id,
+                credential_id,
+            } => {
+                if !checked_latest_routed {
+                    return SessionRouteLookup::UnavailableSubscription {
+                        provider_id,
+                        model_id,
+                        credential_id,
+                    };
+                }
+            }
+            SessionRouteLookup::None => {}
         }
         checked_latest_routed = true;
     }
@@ -371,6 +456,7 @@ pub(crate) fn resolve_scheduled_model_route(
         SessionRouteLookup::UnavailableSubscription {
             provider_id,
             model_id,
+            ..
         } => {
             return Err(format!(
                 "Scheduled run blocked: the latest project session uses {} subscription ({provider_id}/{model_id}), which is expired or disconnected. Reconnect your subscription in Settings; scheduled automations never silently fall back to a metered API key.",
@@ -394,7 +480,7 @@ pub(crate) fn resolve_scheduled_model_route(
     let catalog = CatalogService::load_from_db(&state.db).map_err(|err| err.to_string())?;
 
     for sub_provider in [GROK_PROVIDER_ID, CODEX_PROVIDER_ID] {
-        if credential_available_for_route(state, sub_provider, CredentialKind::Subscription) {
+        if credential_available_for_route(state, sub_provider, CredentialKind::Subscription, None) {
             if let Some(model) = catalog.models_iter().find(|m| {
                 m.provider_id == sub_provider && m.credential_kind == CredentialKind::Subscription
             }) {
@@ -402,6 +488,7 @@ pub(crate) fn resolve_scheduled_model_route(
                     provider_id: model.provider_id.clone(),
                     model_id: model.model_id.clone(),
                     credential_kind: CredentialKind::Subscription,
+                    credential_id: None,
                     reasoning_effort: None,
                 });
             }
@@ -410,7 +497,7 @@ pub(crate) fn resolve_scheduled_model_route(
 
     let registry = ProviderRegistry::with_builtins();
     for desc in registry.list() {
-        if credential_available_for_route(state, &desc.id, CredentialKind::ApiKey) {
+        if credential_available_for_route(state, &desc.id, CredentialKind::ApiKey, None) {
             if let Some(model) = catalog
                 .models_iter()
                 .find(|m| m.provider_id == desc.id && m.credential_kind == CredentialKind::ApiKey)
@@ -419,6 +506,7 @@ pub(crate) fn resolve_scheduled_model_route(
                     provider_id: model.provider_id.clone(),
                     model_id: model.model_id.clone(),
                     credential_kind: CredentialKind::ApiKey,
+                    credential_id: None,
                     reasoning_effort: None,
                 });
             }
@@ -828,7 +916,7 @@ async fn run_scheduled_turn_inner(
         &route.provider_id,
         &route.model_id,
         route.credential_kind,
-        None,
+        route.credential_id.as_deref(),
         &seri_providers::TurnExecutionOptions::default(),
         &cancel,
     )
@@ -838,11 +926,12 @@ async fn run_scheduled_turn_inner(
         Err(error) => return RunOutcome::Failed { error },
     };
 
-    let _ = state.db.update_session_route(
+    let _ = state.db.update_session_route_with_credential(
         session_id,
         &target.provider_id,
         &target.model_id,
         credential_kind_to_str(target.credential_kind),
+        target.credential_id.as_deref(),
         route.reasoning_effort.map(ReasoningEffort::as_str),
     );
 

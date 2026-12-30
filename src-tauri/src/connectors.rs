@@ -14,6 +14,7 @@ use seri_connectors::{
     StandardOAuthPkceOptions, TurnDispatchBridge,
 };
 use seri_core::{InterruptResponse, TurnEvent};
+use seri_providers::{CredentialKind, ReasoningEffort};
 use seri_storage::models::{
     ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
     CreateConnectorAccountInput, CreateIntegrationThreadInput, IntegrationThreadKind,
@@ -24,6 +25,12 @@ use seri_storage::secrets::{mask_secret, SecretKey};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::automation::{
+    resolve_scheduled_model_route, resolve_session_pinned_route, ScheduledModelRoute,
+    SessionRouteLookup,
+};
+use crate::chat::routing::{credential_kind_to_str, reasoning_effort_to_str};
+use crate::credentials::subscription_service_display_name;
 use crate::state::AppState;
 
 pub const CONNECTOR_STATUS_CHANGED_EVENT: &str = "seri:connector-status-changed";
@@ -63,6 +70,55 @@ fn extract_final_assistant_text(view: &crate::chat::SessionTranscriptView) -> St
     String::new()
 }
 
+pub(crate) fn resolve_bridged_turn_route(
+    state: &AppState,
+    session_id: &str,
+    project_id: &str,
+) -> Result<ScheduledModelRoute, String> {
+    if let Ok(Some(session)) = state.db.get_session(session_id) {
+        match resolve_session_pinned_route(state, &session) {
+            SessionRouteLookup::Found(route) => return Ok(route),
+            SessionRouteLookup::UnavailableSubscription {
+                provider_id,
+                model_id,
+                ..
+            } => {
+                return Err(format!(
+                    "Chat bridge reply blocked: this conversation is pinned to {} subscription ({provider_id}/{model_id}), which is expired or disconnected. Reconnect it in Settings; chat bridges never silently fall back to a metered API key or another account.",
+                    subscription_service_display_name(&provider_id),
+                ));
+            }
+            SessionRouteLookup::None => {}
+        }
+
+        if let Some(parent_id) = session
+            .parent_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(Some(parent)) = state.db.get_session(parent_id) {
+                match resolve_session_pinned_route(state, &parent) {
+                    SessionRouteLookup::Found(route) => return Ok(route),
+                    SessionRouteLookup::UnavailableSubscription {
+                        provider_id,
+                        model_id,
+                        ..
+                    } => {
+                        return Err(format!(
+                            "Chat bridge reply blocked: the parent conversation is pinned to {} subscription ({provider_id}/{model_id}), which is expired or disconnected. Reconnect it in Settings; chat bridges never silently fall back to a metered API key or another account.",
+                            subscription_service_display_name(&provider_id),
+                        ));
+                    }
+                    SessionRouteLookup::None => {}
+                }
+            }
+        }
+    }
+
+    resolve_scheduled_model_route(state, project_id)
+}
+
 impl TurnDispatchBridge for AppTurnDispatchBridge {
     fn run_bridged_turn<'a>(
         &'a self,
@@ -72,7 +128,7 @@ impl TurnDispatchBridge for AppTurnDispatchBridge {
     ) -> BoxFuture<'a, Result<BridgedTurnResult, String>> {
         let state = self.state.clone();
         Box::pin(async move {
-            let route = crate::automation::resolve_scheduled_model_route(&state, &req.project_id)?;
+            let route = resolve_bridged_turn_route(&state, &req.session_id, &req.project_id)?;
 
             let cancel_state = state.clone();
             let cancel_sid = req.session_id.clone();
@@ -92,7 +148,7 @@ impl TurnDispatchBridge for AppTurnDispatchBridge {
                 provider_id: route.provider_id,
                 model_id: route.model_id,
                 credential_kind: route.credential_kind,
-                credential_id: None,
+                credential_id: route.credential_id,
                 reasoning_effort: route.reasoning_effort,
                 max_duration_secs: None,
                 plan_mode: false,
@@ -1157,6 +1213,16 @@ pub struct AttachIntegrationThreadInput {
     #[serde(default)]
     pub read_only: bool,
     pub watch_interval_mins: Option<u32>,
+    #[serde(default)]
+    pub model_provider: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub credential_kind: Option<CredentialKind>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -1234,6 +1300,15 @@ pub async fn attach_integration_thread_impl(
                 scoped_tools_only,
                 read_only: input.read_only,
                 watch_interval_mins: input.watch_interval_mins,
+                model_provider: input.model_provider,
+                model_id: input.model_id,
+                credential_kind: input
+                    .credential_kind
+                    .map(|k| credential_kind_to_str(k).to_string()),
+                credential_id: input.credential_id,
+                reasoning_effort: input
+                    .reasoning_effort
+                    .map(|e| reasoning_effort_to_str(e).to_string()),
             })
             .map_err(|err| err.to_string());
     }
@@ -1342,6 +1417,15 @@ pub async fn attach_integration_thread_impl(
             scoped_tools_only,
             read_only: input.read_only,
             watch_interval_mins: input.watch_interval_mins,
+            model_provider: input.model_provider,
+            model_id: input.model_id,
+            credential_kind: input
+                .credential_kind
+                .map(|k| credential_kind_to_str(k).to_string()),
+            credential_id: input.credential_id,
+            reasoning_effort: input
+                .reasoning_effort
+                .map(|e| reasoning_effort_to_str(e).to_string()),
         })
         .map_err(|err| err.to_string())?;
 

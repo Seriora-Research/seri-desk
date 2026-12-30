@@ -8,6 +8,7 @@ import {
   GitPullRequest,
   Globe,
   Infinity as InfinityIcon,
+  LayoutGrid,
   Moon,
   MoreVertical,
   Network,
@@ -1474,6 +1475,8 @@ const SidebarUpdatePill = memo(function SidebarUpdatePill() {
 interface SidebarIconRailProps {
   workspaceProjects: readonly Project[];
   activeProjectId: string;
+  activeMainView: "chat" | "integrations";
+  connectorAttentionCount: number;
   pendingReviewCount: number;
   resolvedTheme: "light" | "dark";
   onToggleTheme: () => void;
@@ -1482,6 +1485,8 @@ interface SidebarIconRailProps {
 const SidebarIconRail = memo(function SidebarIconRail({
   workspaceProjects,
   activeProjectId,
+  activeMainView,
+  connectorAttentionCount,
   pendingReviewCount,
   resolvedTheme,
   onToggleTheme,
@@ -1490,6 +1495,7 @@ const SidebarIconRail = memo(function SidebarIconRail({
   const activeStreamingSessionIds = useAppSelector((s) => s.activeStreamingSessionIds);
   const selectProject = useAppSelector((s) => s.selectProject);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
   const openSettings = useAppSelector((s) => s.openSettings);
   const openReflexes = useAppSelector((s) => s.openReflexes);
   const openArena = useAppSelector((s) => s.openArena);
@@ -1529,6 +1535,28 @@ const SidebarIconRail = memo(function SidebarIconRail({
           className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
         >
           <Zap className="h-4 w-4" strokeWidth={1.5} />
+        </button>
+
+        <button
+          type="button"
+          data-testid="sidebar-integrations-btn"
+          aria-label="Integrations"
+          aria-current={activeMainView === "integrations" ? "page" : undefined}
+          title="Integrations, Chat Bridges & Custom MCP"
+          onClick={() => openIntegrations({ tab: "catalog" })}
+          className={`ds-focus-ring relative inline-flex h-8 w-8 items-center justify-center rounded-[6px] transition-colors ${
+            activeMainView === "integrations"
+              ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+              : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+          }`}
+        >
+          <LayoutGrid className="h-4 w-4" strokeWidth={1.5} />
+          {connectorAttentionCount > 0 && (
+            <span
+              data-testid="sidebar-integrations-attention"
+              className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--ds-status-orange)]"
+            />
+          )}
         </button>
 
         <div className="my-2 h-px w-4 bg-[var(--ds-border-color)]" aria-hidden="true" />
@@ -1639,6 +1667,12 @@ export const Sidebar = memo(function Sidebar() {
   const sidebarOpen = useAppSelector((s) => s.sidebarOpen);
   const projects = useAppSelector((s) => s.projects);
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
+  const activeMainView = useAppSelector((s) => s.activeMainView);
+  const connectorAttentionCount = useAppSelector(
+    (s) =>
+      s.connectorAccounts.filter((a) => a.status === "error" || a.status === "reauth-required")
+        .length,
+  );
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
   const { resolved: resolvedTheme, toggle: toggleTheme } = useTheme();
 
@@ -1646,6 +1680,7 @@ export const Sidebar = memo(function Sidebar() {
   const selectSession = useAppSelector((s) => s.selectSession);
   const setSplitSessionId = useAppSelector((s) => s.setSplitSessionId);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
   const deleteSession = useAppSelector((s) => s.deleteSession);
   const renameSession = useAppSelector((s) => s.renameSession);
   const updateProject = useAppSelector((s) => s.updateProject);
@@ -1952,6 +1987,8 @@ export const Sidebar = memo(function Sidebar() {
         <SidebarIconRail
           workspaceProjects={workspaceProjects}
           activeProjectId={activeProjectId}
+          activeMainView={activeMainView}
+          connectorAttentionCount={connectorAttentionCount}
           pendingReviewCount={pendingReviewCount}
           resolvedTheme={resolvedTheme}
           onToggleTheme={toggleTheme}
@@ -1996,6 +2033,36 @@ export const Sidebar = memo(function Sidebar() {
             >
               <Zap className="h-3.5 w-3.5 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
               <span>Reflexes</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-integrations-btn"
+              aria-current={activeMainView === "integrations" ? "page" : undefined}
+              onClick={() => openIntegrations({ tab: "catalog" })}
+              className={`ds-focus-ring flex h-7 w-full items-center justify-between gap-2 rounded-[6px] px-2.5 text-[12.5px] transition-colors ${
+                activeMainView === "integrations"
+                  ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
+                  : "font-normal text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              }`}
+            >
+              <span className="flex items-center gap-2 truncate">
+                <LayoutGrid
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    activeMainView === "integrations"
+                      ? "text-[var(--ds-text-primary)]"
+                      : "text-[var(--ds-text-muted)]"
+                  }`}
+                  strokeWidth={1.5}
+                />
+                <span className="truncate">Integrations</span>
+              </span>
+              {connectorAttentionCount > 0 && (
+                <span
+                  data-testid="sidebar-integrations-attention"
+                  className="h-2 w-2 shrink-0 rounded-full bg-[var(--ds-status-orange)]"
+                />
+              )}
             </button>
           </div>
 
