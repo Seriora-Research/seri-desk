@@ -1,8 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::{Arc, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+use argon2::Argon2;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 
 use crate::error::StorageError;
+use crate::fs::atomic_write;
 
 pub const DEFAULT_KEYCHAIN_SERVICE: &str = "com.seriora.seri";
 
@@ -446,6 +452,247 @@ pub fn mask_secret(value: &str) -> String {
     format!("{prefix}...{suffix}")
 }
 
+const VAULT_FILE_MAGIC: &[u8; 4] = b"SRVS";
+const VAULT_FILE_VERSION: u8 = 1;
+const VAULT_FILE_AAD: &[u8] = b"seri-secret-vault-v1";
+const VAULT_SALT_LEN: usize = 16;
+const VAULT_NONCE_LEN: usize = 24;
+const VAULT_HEADER_LEN: usize = 4 + 1 + VAULT_SALT_LEN + VAULT_NONCE_LEN;
+
+pub const SERI_VAULT_PASSPHRASE_ENV: &str = "SERI_VAULT_PASSPHRASE";
+pub const SERI_VAULT_PASSPHRASE_FILE_ENV: &str = "SERI_VAULT_PASSPHRASE_FILE";
+pub const SYSTEMD_VAULT_CRED_NAME: &str = "seri-vault-passphrase";
+
+/// Resolves a headless vault passphrase from `SERI_VAULT_PASSPHRASE`, `SERI_VAULT_PASSPHRASE_FILE`,
+/// or `systemd-creds` (`$CREDENTIALS_DIRECTORY/seri-vault-passphrase`).
+pub fn load_headless_vault_passphrase() -> Result<Option<String>, StorageError> {
+    if let Ok(val) = std::env::var(SERI_VAULT_PASSPHRASE_ENV) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(trimmed.to_string()));
+        }
+    }
+    if let Ok(file_path) = std::env::var(SERI_VAULT_PASSPHRASE_FILE_ENV) {
+        let trimmed = file_path.trim();
+        if !trimmed.is_empty() {
+            let content = std::fs::read_to_string(trimmed).map_err(|err| {
+                StorageError::Keychain(format!(
+                    "Failed reading {SERI_VAULT_PASSPHRASE_FILE_ENV} '{trimmed}': {err}"
+                ))
+            })?;
+            let pass = content.trim();
+            if pass.is_empty() {
+                return Err(StorageError::Keychain(format!(
+                    "Passphrase file '{trimmed}' is empty."
+                )));
+            }
+            return Ok(Some(pass.to_string()));
+        }
+    }
+    if let Ok(cred_dir) = std::env::var("CREDENTIALS_DIRECTORY") {
+        let candidate = PathBuf::from(cred_dir.trim()).join(SYSTEMD_VAULT_CRED_NAME);
+        if candidate.is_file() {
+            let content = std::fs::read_to_string(&candidate).map_err(|err| {
+                StorageError::Keychain(format!(
+                    "Failed reading systemd credential '{}': {err}",
+                    candidate.display()
+                ))
+            })?;
+            let pass = content.trim();
+            if !pass.is_empty() {
+                return Ok(Some(pass.to_string()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Passphrase-encrypted on-disk `SecretStore` for headless Linux servers and containers
+/// without a desktop Keychain / D-Bus Secret Service.
+///
+/// Uses Argon2id KDF + XChaCha20-Poly1305 authenticated encryption with atomic writes
+/// and `0o600` permissions on Unix. Never writes plaintext secrets to disk.
+pub struct EncryptedFileSecretStore {
+    path: PathBuf,
+    salt: [u8; VAULT_SALT_LEN],
+    key: [u8; 32],
+    entries: Mutex<BTreeMap<String, String>>,
+}
+
+impl fmt::Debug for EncryptedFileSecretStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.entries.lock().map(|g| g.len()).unwrap_or(0);
+        f.debug_struct("EncryptedFileSecretStore")
+            .field("path", &self.path)
+            .field("entry_count", &count)
+            .finish()
+    }
+}
+
+impl EncryptedFileSecretStore {
+    pub fn open(path: impl Into<PathBuf>, passphrase: &str) -> Result<Self, StorageError> {
+        let path = path.into();
+        let trimmed = passphrase.trim();
+        if trimmed.len() < 8 {
+            return Err(StorageError::Keychain(
+                "Vault passphrase must be at least 8 characters long.".to_string(),
+            ));
+        }
+
+        if path.is_file() {
+            let raw = std::fs::read(&path).map_err(|err| {
+                StorageError::Keychain(format!(
+                    "Failed reading encrypted secret vault '{}': {err}",
+                    path.display()
+                ))
+            })?;
+            if raw.len() < VAULT_HEADER_LEN || &raw[0..4] != VAULT_FILE_MAGIC {
+                return Err(StorageError::Keychain(
+                    "Encrypted secret vault header is invalid or corrupted.".to_string(),
+                ));
+            }
+            if raw[4] != VAULT_FILE_VERSION {
+                return Err(StorageError::Keychain(format!(
+                    "Unsupported encrypted secret vault version {}.",
+                    raw[4]
+                )));
+            }
+            let mut salt = [0u8; VAULT_SALT_LEN];
+            salt.copy_from_slice(&raw[5..5 + VAULT_SALT_LEN]);
+            let mut nonce_bytes = [0u8; VAULT_NONCE_LEN];
+            nonce_bytes.copy_from_slice(&raw[5 + VAULT_SALT_LEN..VAULT_HEADER_LEN]);
+            let ciphertext = &raw[VAULT_HEADER_LEN..];
+
+            let key = derive_vault_file_key(trimmed, &salt)?;
+            let cipher = XChaCha20Poly1305::new((&key).into());
+            let plaintext = cipher
+                .decrypt(
+                    XNonce::from_slice(&nonce_bytes),
+                    Payload {
+                        msg: ciphertext,
+                        aad: VAULT_FILE_AAD,
+                    },
+                )
+                .map_err(|_| {
+                    StorageError::Keychain(
+                        "Wrong passphrase or tampered encrypted secret vault.".to_string(),
+                    )
+                })?;
+            let entries: BTreeMap<String, String> =
+                serde_json::from_slice(&plaintext).map_err(|err| {
+                    StorageError::Keychain(format!(
+                        "Encrypted secret vault payload is invalid: {err}"
+                    ))
+                })?;
+            return Ok(Self {
+                path,
+                salt,
+                key,
+                entries: Mutex::new(entries),
+            });
+        }
+
+        let mut salt = [0u8; VAULT_SALT_LEN];
+        getrandom::fill(&mut salt).map_err(|err| {
+            StorageError::Keychain(format!("CSPRNG failed creating secret vault salt: {err}"))
+        })?;
+        let key = derive_vault_file_key(trimmed, &salt)?;
+        let store = Self {
+            path,
+            salt,
+            key,
+            entries: Mutex::new(BTreeMap::new()),
+        };
+        store.flush_locked(&BTreeMap::new())?;
+        Ok(store)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn flush_locked(&self, entries: &BTreeMap<String, String>) -> Result<(), StorageError> {
+        let plaintext = serde_json::to_vec(entries).map_err(|err| {
+            StorageError::Keychain(format!("Secret vault serialize error: {err}"))
+        })?;
+        let mut nonce_bytes = [0u8; VAULT_NONCE_LEN];
+        getrandom::fill(&mut nonce_bytes).map_err(|err| {
+            StorageError::Keychain(format!("CSPRNG failed generating vault nonce: {err}"))
+        })?;
+        let cipher = XChaCha20Poly1305::new((&self.key).into());
+        let ciphertext = cipher
+            .encrypt(
+                XNonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: &plaintext,
+                    aad: VAULT_FILE_AAD,
+                },
+            )
+            .map_err(|_| StorageError::Keychain("Secret vault encryption failed.".to_string()))?;
+
+        let mut out = Vec::with_capacity(VAULT_HEADER_LEN + ciphertext.len());
+        out.extend_from_slice(VAULT_FILE_MAGIC);
+        out.push(VAULT_FILE_VERSION);
+        out.extend_from_slice(&self.salt);
+        out.extend_from_slice(&nonce_bytes);
+        out.extend_from_slice(&ciphertext);
+
+        atomic_write(&self.path, &out)?;
+        restrict_file_permissions(&self.path);
+        Ok(())
+    }
+}
+
+impl SecretStore for EncryptedFileSecretStore {
+    fn get(&self, key: &SecretKey) -> Result<Option<String>, StorageError> {
+        let guard = self
+            .entries
+            .lock()
+            .map_err(|_| StorageError::Keychain("secret vault lock poisoned".to_string()))?;
+        Ok(guard.get(&key.storage_key()).cloned())
+    }
+
+    fn set(&self, key: &SecretKey, value: &str) -> Result<(), StorageError> {
+        let mut guard = self
+            .entries
+            .lock()
+            .map_err(|_| StorageError::Keychain("secret vault lock poisoned".to_string()))?;
+        guard.insert(key.storage_key(), value.to_string());
+        self.flush_locked(&guard)
+    }
+
+    fn delete(&self, key: &SecretKey) -> Result<(), StorageError> {
+        let mut guard = self
+            .entries
+            .lock()
+            .map_err(|_| StorageError::Keychain("secret vault lock poisoned".to_string()))?;
+        if guard.remove(&key.storage_key()).is_some() {
+            self.flush_locked(&guard)?;
+        }
+        Ok(())
+    }
+}
+
+fn derive_vault_file_key(
+    passphrase: &str,
+    salt: &[u8; VAULT_SALT_LEN],
+) -> Result<[u8; 32], StorageError> {
+    let mut key = [0u8; 32];
+    Argon2::default()
+        .hash_password_into(passphrase.as_bytes(), salt, &mut key)
+        .map_err(|err| StorageError::Keychain(format!("Argon2id key derivation failed: {err}")))?;
+    Ok(key)
+}
+
+#[cfg(unix)]
+fn restrict_file_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn restrict_file_permissions(_path: &Path) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,5 +971,53 @@ mod tests {
         assert!(!debug_repr.contains("eyJhbGciOiJSUzI1NiJ9"));
         assert!(!debug_repr.contains("secretpayload"));
         assert!(!debug_repr.contains("provider:anthropic"));
+    }
+
+    #[test]
+    fn encrypted_file_secret_store_roundtrips_rejects_wrong_passphrase_and_tampering() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("secrets.vault.enc");
+        let key = SecretKey::provider_api_key("openai").unwrap();
+
+        {
+            let store = EncryptedFileSecretStore::open(&vault_path, "correct-horse-battery-staple")
+                .unwrap();
+            store.set(&key, "sk-proj-headless-secret-999").unwrap();
+            assert_eq!(
+                store.get(&key).unwrap().as_deref(),
+                Some("sk-proj-headless-secret-999")
+            );
+            let debug_repr = format!("{store:?}");
+            assert!(!debug_repr.contains("sk-proj-headless-secret-999"));
+            assert!(!debug_repr.contains("correct-horse"));
+        }
+
+        // Raw file on disk must never contain plaintext secret.
+        let raw_bytes = std::fs::read(&vault_path).unwrap();
+        let raw_lossy = String::from_utf8_lossy(&raw_bytes);
+        assert!(!raw_lossy.contains("sk-proj-headless-secret-999"));
+
+        // Reopen with right passphrase -> secret restored.
+        let reopened =
+            EncryptedFileSecretStore::open(&vault_path, "correct-horse-battery-staple").unwrap();
+        assert_eq!(
+            reopened.get(&key).unwrap().as_deref(),
+            Some("sk-proj-headless-secret-999")
+        );
+
+        // Wrong passphrase -> rejected.
+        assert!(EncryptedFileSecretStore::open(&vault_path, "wrong-passphrase-123").is_err());
+
+        // Short passphrase -> rejected.
+        assert!(EncryptedFileSecretStore::open(dir.path().join("short.enc"), "123").is_err());
+
+        // Tampering ciphertext -> rejected.
+        let mut tampered = raw_bytes;
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xFF;
+        std::fs::write(&vault_path, &tampered).unwrap();
+        assert!(
+            EncryptedFileSecretStore::open(&vault_path, "correct-horse-battery-staple").is_err()
+        );
     }
 }
