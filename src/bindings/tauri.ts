@@ -562,6 +562,8 @@ export type AttachIntegrationThreadInput_Deserialize = {
 	credentialKind?: CredentialKind | null,
 	credentialId?: string | null,
 	reasoningEffort?: ReasoningEffort | null,
+	externalChatId?: string | null,
+	externalThreadId?: string | null,
 };
 
 export type AttachIntegrationThreadInput_Serialize = {
@@ -577,6 +579,8 @@ export type AttachIntegrationThreadInput_Serialize = {
 	credentialKind: CredentialKind | null,
 	credentialId: string | null,
 	reasoningEffort: ReasoningEffort | null,
+	externalChatId: string | null,
+	externalThreadId: string | null,
 };
 
 export type AttachedImageView = {
@@ -1677,6 +1681,7 @@ export type IntegrationThreadMeta_Deserialize = {
 	digestSummary: string,
 	digestUpdatedAtMs: number,
 	routeInherited?: boolean,
+	linkedExternalChatId?: string | null,
 };
 
 export type IntegrationThreadMeta_Serialize = {
@@ -1691,6 +1696,7 @@ export type IntegrationThreadMeta_Serialize = {
 	digestSummary: string,
 	digestUpdatedAtMs: number,
 	routeInherited: boolean,
+	linkedExternalChatId: string | null,
 };
 
 export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Deserialize;

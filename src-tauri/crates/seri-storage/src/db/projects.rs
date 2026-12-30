@@ -36,7 +36,12 @@ macro_rules! session_select_sql {
                 sit.unread_count, sit.digest_summary, sit.digest_updated_at_ms,
                 s.pinned, s.archived, s.marked_unread, s.sort_order,
                 (SELECT MAX(m.created_at_ms) FROM messages m WHERE m.session_id = s.id) AS last_message_at_ms,
-                COALESCE(sit.route_inherited, 1) AS route_inherited
+                COALESCE(sit.route_inherited, 1) AS route_inherited,
+                (SELECT csl.external_chat_id
+                 FROM connector_session_links csl
+                 WHERE csl.session_id = s.id
+                 ORDER BY csl.updated_at_ms DESC
+                 LIMIT 1) AS linked_external_chat_id
          FROM sessions s
          LEFT JOIN session_integration_threads sit ON sit.session_id = s.id"
     };
@@ -292,6 +297,66 @@ impl Database {
             sessions.push(row?);
         }
         Ok(sessions)
+    }
+
+    pub fn list_switchboard_parent_sessions(
+        &self,
+        preferred_project_id: &str,
+        limit: usize,
+    ) -> Result<Vec<SessionSummary>, StorageError> {
+        let conn = self.read_lock()?;
+        let sql = concat!(
+            session_select_sql!(),
+            " INNER JOIN projects p ON p.id = s.project_id
+              WHERE s.archived = 0
+                AND p.archived = 0
+                AND sit.session_id IS NULL
+              ORDER BY CASE WHEN s.project_id = ?1 THEN 0 ELSE 1 END,
+                       s.pinned DESC,
+                       s.updated_at_ms DESC,
+                       s.created_at_ms DESC
+              LIMIT ?2"
+        );
+        let capped = i64::try_from(limit.clamp(1, 50)).unwrap_or(15);
+        let mut stmt = conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(params![preferred_project_id, capped], map_session_row)?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            sessions.push(row?);
+        }
+        Ok(sessions)
+    }
+
+    pub fn find_parent_session_by_handle(
+        &self,
+        preferred_project_id: &str,
+        raw_handle: &str,
+    ) -> Result<Option<SessionSummary>, StorageError> {
+        let normalized = raw_handle
+            .trim()
+            .trim_start_matches('@')
+            .to_ascii_lowercase();
+        if normalized.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.read_lock()?;
+        let sql = concat!(
+            session_select_sql!(),
+            " INNER JOIN projects p ON p.id = s.project_id
+              WHERE s.archived = 0
+                AND p.archived = 0
+                AND sit.session_id IS NULL
+                AND LOWER(s.agent_name) = ?1
+              ORDER BY CASE WHEN s.project_id = ?2 THEN 0 ELSE 1 END,
+                       s.updated_at_ms DESC
+              LIMIT 1"
+        );
+        let found = conn
+            .prepare_cached(sql)?
+            .query_row(params![normalized, preferred_project_id], map_session_row)
+            .optional()
+            .map_err(StorageError::from);
+        found
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<SessionSummary>, StorageError> {
@@ -2407,6 +2472,7 @@ pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary>
                 digest_summary: row.get(30)?,
                 digest_updated_at_ms: row.get(31)?,
                 route_inherited: row.get::<_, i64>(37)? != 0,
+                linked_external_chat_id: row.get(38)?,
             })
         }
         None => None,

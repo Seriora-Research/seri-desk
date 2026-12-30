@@ -650,6 +650,22 @@ export function ConnectorConfigureView({
               </div>
             )}
 
+            <div className="pt-1 text-[11px] text-[var(--ds-text-muted)]">
+              Mobile switchboard:{" "}
+              <code className="rounded bg-[var(--ds-bg-elevated)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--ds-text-secondary)]">
+                /threads
+              </code>
+              ,{" "}
+              <code className="rounded bg-[var(--ds-bg-elevated)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--ds-text-secondary)]">
+                /switch &lt;n&gt;
+              </code>
+              , or{" "}
+              <code className="rounded bg-[var(--ds-bg-elevated)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--ds-text-secondary)]">
+                @handle &lt;message&gt;
+              </code>{" "}
+              to route one bot across any parent conversation.
+            </div>
+
             {pairingChallenge && (
               <div
                 data-testid="connector-pairing-challenge"

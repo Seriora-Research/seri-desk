@@ -223,6 +223,8 @@ pub struct IntegrationThreadMeta {
     pub digest_updated_at_ms: i64,
     #[serde(default = "default_route_inherited")]
     pub route_inherited: bool,
+    #[serde(default)]
+    pub linked_external_chat_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

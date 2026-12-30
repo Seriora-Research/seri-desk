@@ -670,6 +670,7 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
           digestSummary: session.integrationThread.digestSummary,
           digestUpdatedAtMs: session.integrationThread.digestUpdatedAtMs,
           routeInherited: session.integrationThread.routeInherited ?? true,
+          linkedExternalChatId: session.integrationThread.linkedExternalChatId ?? null,
         }
       : null,
     pinned: session.pinned ?? false,
@@ -7750,6 +7751,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             digestSummary: "",
             digestUpdatedAtMs: 0,
             routeInherited: !hasExplicitRoute,
+            linkedExternalChatId: null,
           },
           pinned: false,
           archived: false,
@@ -7773,6 +7775,30 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           ) ?? null);
       const kind = desc.capabilities.chatChannel ? "bridge" : "mcp-thread";
       const scopeLabel = input.scopeLabel?.trim() || desc.displayName;
+      let linkedExternalChatId: string | null = null;
+      if (kind === "bridge" && resolvedAccount) {
+        const channelBinding = Array.from(connectorBindings.values()).find(
+          (b) => b.accountId === resolvedAccount.id && b.kind === "channel",
+        );
+        let parsedPolicy: {
+          ownerDmChatId?: string | null;
+          allowedChannelIds?: string[];
+        } = {};
+        if (channelBinding) {
+          try {
+            parsedPolicy = JSON.parse(channelBinding.routingPolicyJson);
+          } catch {
+            parsedPolicy = {};
+          }
+        }
+        linkedExternalChatId =
+          input.externalChatId?.trim() ||
+          parsedPolicy.allowedChannelIds?.find(
+            (cid) => cid.toLowerCase() === scopeLabel.toLowerCase(),
+          ) ||
+          parsedPolicy.ownerDmChatId?.trim() ||
+          null;
+      }
       const now = nextTimestamp();
       const created: SessionSummary_Serialize = {
         id: nextId("sess"),
@@ -7807,6 +7833,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           digestSummary: "",
           digestUpdatedAtMs: 0,
           routeInherited: !hasExplicitRoute,
+          linkedExternalChatId,
         },
         pinned: false,
         archived: false,

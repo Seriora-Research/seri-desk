@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ use crate::descriptor::{ConnectorAuthProgressEvent, ConnectorStatus, ConnectorSt
 use crate::error::ConnectorError;
 use crate::registry::ConnectorRegistry;
 use crate::runtime::approval_bridge::{parse_text_approval_command, ApprovalBridge};
-use crate::runtime::outbound::{sanitize_outbound_text, OutboundReplySink};
+use crate::runtime::outbound::{sanitize_outbound_text, split_markdown_chunks, OutboundReplySink};
 use crate::runtime::pairing::{PairingChallengeView, PairingRegistry, PendingPairingCandidate};
 use crate::traits::{
     BoxFuture, ChannelSession, ConnectorContext, DownloadedAttachment, InboundAttachmentKind,
@@ -48,9 +48,13 @@ pub struct BridgeRoutingPolicy {
     /// Whether `PermissionApproval` prompts are forwarded to the owner's DM (`AllowOnce` / `Deny` only).
     #[serde(default = "default_true")]
     pub remote_approvals_enabled: bool,
-    /// Optional parent conversation session ID under which bridged chat threads are nested.
+    /// Optional legacy parent conversation session ID under which bridged chat threads are nested.
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    /// Per-project parent conversation map (`project_id -> parent_session_id`) so attaching a
+    /// bridge in one project never hijacks another project's parent thread.
+    #[serde(default)]
+    pub parent_sessions_by_project: BTreeMap<String, String>,
 }
 
 fn default_true() -> bool {
@@ -60,6 +64,20 @@ fn default_true() -> bool {
 impl BridgeRoutingPolicy {
     pub fn from_json(raw: &str) -> Self {
         serde_json::from_str(raw).unwrap_or_default()
+    }
+
+    pub fn parent_session_for_project(&self, project_id: &str) -> Option<&str> {
+        self.parent_sessions_by_project
+            .get(project_id)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.parent_session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
     }
 
     pub fn is_sender_allowed(&self, sender_id: &str) -> bool {
@@ -663,6 +681,74 @@ impl ChatBridgeSupervisor {
         self.running.lock().await.len()
     }
 
+    /// Delivers a Seri Desktop assistant reply out to the linked external chat channel (2-way sync)
+    /// through mandatory outbound DLP. Returns `Ok(None)` cleanly if the session has no active
+    /// bridge link or the bridge transport is currently paused/disconnected.
+    pub async fn send_desktop_reply_to_session(
+        &self,
+        session_id: &str,
+        text: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(link) = self
+            .db
+            .get_connector_session_link_by_session(session_id)
+            .map_err(|err| err.to_string())?
+        else {
+            return Ok(None);
+        };
+        let channel_session = {
+            let guard = self.running.lock().await;
+            guard
+                .get(&link.account_id)
+                .map(|running| Arc::clone(&running.session))
+        };
+        let Some(channel_session) = channel_session else {
+            return Ok(None);
+        };
+
+        let sanitized = sanitize_outbound_text(text, &[]);
+        let chunks = split_markdown_chunks(&sanitized, 3_800);
+        if chunks.is_empty() {
+            return Ok(None);
+        }
+
+        let target = OutboundTarget {
+            external_chat_id: link.external_chat_id.clone(),
+            external_thread_id: (!link.external_thread_id.is_empty())
+                .then_some(link.external_thread_id.clone()),
+            reply_to_message_id: None,
+        };
+
+        let mut last_sent_id: Option<String> = None;
+        for chunk in chunks {
+            let receipt = channel_session
+                .send_message(
+                    &target,
+                    OutboundMessage::plain(chunk),
+                    self.root_cancel.child_token(),
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            last_sent_id = Some(receipt.external_message_id);
+        }
+
+        if let Some(ref outbound_id) = last_sent_id {
+            let _ = self
+                .db
+                .upsert_connector_session_link(UpsertConnectorSessionLinkInput {
+                    account_id: link.account_id,
+                    external_chat_id: link.external_chat_id,
+                    external_thread_id: link.external_thread_id,
+                    binding_id: link.binding_id,
+                    session_id: link.session_id,
+                    last_inbound_msg_id: link.last_inbound_msg_id,
+                    last_outbound_msg_id: Some(outbound_id.clone()),
+                });
+        }
+
+        Ok(last_sent_id)
+    }
+
     pub async fn shutdown_all(&self) {
         self.root_cancel.cancel();
         let drained: Vec<RunningBridge> = {
@@ -833,11 +919,18 @@ async fn handle_inbound_message(
             .ok()
             .flatten();
         let msg = match link {
-            Some(l) => format!(
-                "Seri Bridge active · project `{}` · session `{}`",
-                binding.project_id,
-                &l.session_id[..l.session_id.len().min(8)]
-            ),
+            Some(l) => {
+                let sess_label = db
+                    .get_session(&l.session_id)
+                    .ok()
+                    .flatten()
+                    .map(|s| format!("\"{}\" (`{}`)", s.title, &s.id[..s.id.len().min(8)]))
+                    .unwrap_or_else(|| format!("`{}`", &l.session_id[..l.session_id.len().min(8)]));
+                format!(
+                    "Seri Bridge active · project `{}` · session {sess_label}",
+                    binding.project_id
+                )
+            }
             None => format!(
                 "Seri Bridge active · project `{}` · ready for new session",
                 binding.project_id
@@ -845,6 +938,146 @@ async fn handle_inbound_message(
         };
         let _ = session
             .send_message(&target, OutboundMessage::plain(msg), parent_cancel)
+            .await;
+        return;
+    }
+
+    if trimmed.eq_ignore_ascii_case("/threads") {
+        let parents = db
+            .list_switchboard_parent_sessions(&binding.project_id, 12)
+            .unwrap_or_default();
+        let current_link = db
+            .get_connector_session_link(&env.account_id, &env.external_chat_id, &thread_key)
+            .ok()
+            .flatten();
+        let current_parent_id = current_link
+            .as_ref()
+            .and_then(|l| db.get_session(&l.session_id).ok().flatten())
+            .map(|s| s.parent_session_id.unwrap_or(s.id));
+        let projects: HashMap<String, String> = db
+            .list_projects(false)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect();
+        let msg = if parents.is_empty() {
+            "No active Seri conversations yet. Send any message to start one.".to_string()
+        } else {
+            let mut lines = vec!["Active Seri conversations:".to_string()];
+            for (idx, p) in parents.iter().enumerate() {
+                let active_mark = if current_parent_id.as_deref() == Some(p.id.as_str()) {
+                    "● "
+                } else {
+                    "  "
+                };
+                let handle = p
+                    .agent_name
+                    .as_deref()
+                    .map(|h| format!("@{h} · "))
+                    .unwrap_or_default();
+                let proj_name = projects
+                    .get(&p.project_id)
+                    .map(String::as_str)
+                    .unwrap_or(&p.project_id);
+                lines.push(format!(
+                    "{active_mark}{}. {handle}{} ({proj_name})",
+                    idx + 1,
+                    p.title
+                ));
+            }
+            lines.push(String::new());
+            lines.push("Send `/switch <number|@handle>` to switch chats, or `@handle <message>` for a quick turn.".to_string());
+            lines.join("\n")
+        };
+        let _ = session
+            .send_message(&target, OutboundMessage::plain(msg), parent_cancel)
+            .await;
+        return;
+    }
+
+    if let Some(switch_arg) = trimmed
+        .strip_prefix("/switch")
+        .or_else(|| trimmed.strip_prefix("/SWITCH"))
+        .map(str::trim)
+        .filter(|arg| !arg.is_empty())
+    {
+        let parents = db
+            .list_switchboard_parent_sessions(&binding.project_id, 25)
+            .unwrap_or_default();
+        let chosen = if let Ok(index) = switch_arg.parse::<usize>() {
+            index.checked_sub(1).and_then(|i| parents.get(i).cloned())
+        } else if switch_arg.starts_with('@') {
+            db.find_parent_session_by_handle(&binding.project_id, switch_arg)
+                .ok()
+                .flatten()
+        } else {
+            let q = switch_arg.to_ascii_lowercase();
+            parents
+                .iter()
+                .find(|p| {
+                    p.title.to_ascii_lowercase().contains(&q)
+                        || p.agent_name
+                            .as_deref()
+                            .is_some_and(|h| h.to_ascii_lowercase() == q)
+                })
+                .cloned()
+        };
+
+        let Some(target_parent) = chosen else {
+            let _ = session
+                .send_message(
+                    &target,
+                    OutboundMessage::plain(format!(
+                        "Could not find conversation '{switch_arg}'. Send /threads to list available conversations."
+                    )),
+                    parent_cancel,
+                )
+                .await;
+            return;
+        };
+
+        let sender_label = env.sender_display_name.as_deref().unwrap_or(&env.sender_id);
+        let child_id = find_or_create_bridge_child_for_parent(
+            &db,
+            &target_parent,
+            &env.connector_id,
+            &env.account_id,
+            sender_label,
+        );
+        let Some(child_id) = child_id else {
+            let _ = session
+                .send_message(
+                    &target,
+                    OutboundMessage::plain("Failed to link bridge sub-thread."),
+                    parent_cancel,
+                )
+                .await;
+            return;
+        };
+
+        let _ = db.upsert_connector_session_link(UpsertConnectorSessionLinkInput {
+            account_id: env.account_id.clone(),
+            external_chat_id: env.external_chat_id.clone(),
+            external_thread_id: thread_key.clone(),
+            binding_id: binding.id.clone(),
+            session_id: child_id,
+            last_inbound_msg_id: Some(env.external_message_id.clone()),
+            last_outbound_msg_id: None,
+        });
+        let handle_prefix = target_parent
+            .agent_name
+            .as_deref()
+            .map(|h| format!("@{h} · "))
+            .unwrap_or_default();
+        let _ = session
+            .send_message(
+                &target,
+                OutboundMessage::plain(format!(
+                    "Switched live bridge to {handle_prefix}\"{}\". Your messages now route there with its pinned subscription.",
+                    target_parent.title
+                )),
+                parent_cancel,
+            )
             .await;
         return;
     }
@@ -906,16 +1139,56 @@ async fn handle_inbound_message(
         return;
     }
 
-    let session_id =
+    let mut routed_handle_prefix: Option<String> = None;
+    let mut routed_one_shot_session: Option<(String, String)> = None;
+    if env.is_direct_message && message_body.starts_with('@') {
+        if let Some((raw_handle, rest)) = parse_leading_handle_dispatch(&message_body) {
+            if let Ok(Some(target_parent)) =
+                db.find_parent_session_by_handle(&binding.project_id, raw_handle)
+            {
+                let sender_label = env.sender_display_name.as_deref().unwrap_or(&env.sender_id);
+                if let Some(child_id) = find_or_create_bridge_child_for_parent(
+                    &db,
+                    &target_parent,
+                    &env.connector_id,
+                    &env.account_id,
+                    sender_label,
+                ) {
+                    routed_handle_prefix = target_parent
+                        .agent_name
+                        .clone()
+                        .or_else(|| Some(raw_handle.to_string()));
+                    routed_one_shot_session = Some((child_id, target_parent.project_id));
+                    message_body = rest.to_string();
+                }
+            }
+        }
+    }
+
+    let (session_id, turn_project_id, persist_link) = if let Some((sid, pid)) =
+        routed_one_shot_session
+    {
+        let has_existing_link = db
+            .get_connector_session_link(&env.account_id, &env.external_chat_id, &thread_key)
+            .ok()
+            .flatten()
+            .is_some();
+        (sid, pid, !has_existing_link)
+    } else {
         match db.get_connector_session_link(&env.account_id, &env.external_chat_id, &thread_key) {
-            Ok(Some(link)) => link.session_id,
+            Ok(Some(link)) => {
+                let resolved_pid = db
+                    .get_session(&link.session_id)
+                    .ok()
+                    .flatten()
+                    .map(|s| s.project_id)
+                    .unwrap_or_else(|| binding.project_id.clone());
+                (link.session_id, resolved_pid, true)
+            }
             _ => {
                 let sender_label = env.sender_display_name.as_deref().unwrap_or(&env.sender_id);
                 let resolved_parent = policy
-                    .parent_session_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .parent_session_for_project(&binding.project_id)
                     .and_then(|pid| db.get_session(pid).ok().flatten())
                     .filter(|s| s.project_id == binding.project_id)
                     .map(|s| s.id);
@@ -954,9 +1227,10 @@ async fn handle_inbound_message(
                     last_inbound_msg_id: Some(env.external_message_id.clone()),
                     last_outbound_msg_id: None,
                 });
-                created.id
+                (created.id, binding.project_id.clone(), true)
             }
-        };
+        }
+    };
 
     let _ = session.send_typing(&target).await;
 
@@ -1009,7 +1283,7 @@ async fn handle_inbound_message(
         .run_bridged_turn(
             BridgedTurnRequest {
                 session_id: session_id.clone(),
-                project_id: binding.project_id.clone(),
+                project_id: turn_project_id,
                 connector_id: env.connector_id.clone(),
                 account_id: env.account_id.clone(),
                 prompt_text: wrapped_prompt,
@@ -1024,7 +1298,12 @@ async fn handle_inbound_message(
     }
 
     let final_reply = match res {
-        Ok(ok) => ok.final_assistant_text,
+        Ok(ok) => match routed_handle_prefix {
+            Some(ref handle) if !ok.final_assistant_text.trim().is_empty() => {
+                format!("[@{handle}] {}", ok.final_assistant_text)
+            }
+            _ => ok.final_assistant_text,
+        },
         Err(err) => format!("Error running turn: {err}"),
     };
 
@@ -1038,15 +1317,17 @@ async fn handle_inbound_message(
             .flatten()
     };
 
-    let _ = db.upsert_connector_session_link(UpsertConnectorSessionLinkInput {
-        account_id: env.account_id,
-        external_chat_id: env.external_chat_id,
-        external_thread_id: thread_key,
-        binding_id: binding.id,
-        session_id: session_id.clone(),
-        last_inbound_msg_id: Some(env.external_message_id),
-        last_outbound_msg_id: sent_id,
-    });
+    if persist_link {
+        let _ = db.upsert_connector_session_link(UpsertConnectorSessionLinkInput {
+            account_id: env.account_id,
+            external_chat_id: env.external_chat_id,
+            external_thread_id: thread_key,
+            binding_id: binding.id,
+            session_id: session_id.clone(),
+            last_inbound_msg_id: Some(env.external_message_id),
+            last_outbound_msg_id: sent_id,
+        });
+    }
 
     let user_snip: String = clean_text
         .split_whitespace()
@@ -1064,4 +1345,205 @@ async fn handle_inbound_message(
         .collect();
     let digest = format!("{sender_label}: \"{user_snip}\" → {reply_snip}");
     let _ = db.update_integration_thread_digest(&session_id, &digest, true);
+}
+
+fn parse_leading_handle_dispatch(text: &str) -> Option<(&str, &str)> {
+    let without_at = text.strip_prefix('@')?;
+    let split_idx = without_at.find(|c: char| c.is_whitespace() || c == ':' || c == ',')?;
+    let handle = &without_at[..split_idx];
+    if handle.is_empty()
+        || !handle
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let rest = without_at[split_idx..]
+        .trim_start_matches([':', ',', ' ', '\t', '\n', '\r'])
+        .trim();
+    if rest.is_empty() {
+        return None;
+    }
+    Some((handle, rest))
+}
+
+fn find_or_create_bridge_child_for_parent(
+    db: &Database,
+    parent: &seri_storage::models::SessionSummary,
+    connector_id: &str,
+    account_id: &str,
+    sender_label: &str,
+) -> Option<String> {
+    if let Ok(children) = db.list_child_integration_threads(&parent.id) {
+        if let Some(existing) = children.iter().find(|child| {
+            child.integration_thread.as_ref().is_some_and(|meta| {
+                meta.kind == IntegrationThreadKind::Bridge
+                    && meta.connector_id == connector_id
+                    && (meta.account_id.as_deref() == Some(account_id) || meta.account_id.is_none())
+            })
+        }) {
+            return Some(existing.id.clone());
+        }
+    }
+    db.create_integration_thread_session(CreateIntegrationThreadInput {
+        project_id: parent.project_id.clone(),
+        parent_session_id: Some(parent.id.clone()),
+        title: Some(sender_label.to_string()),
+        connector_id: connector_id.to_string(),
+        account_id: Some(account_id.to_string()),
+        kind: IntegrationThreadKind::Bridge,
+        scope_label: sender_label.to_string(),
+        scoped_tools_only: false,
+        read_only: false,
+        watch_interval_mins: None,
+        model_provider: None,
+        model_id: None,
+        credential_kind: None,
+        credential_id: None,
+        reasoning_effort: None,
+    })
+    .ok()
+    .map(|created| created.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seri_storage::models::{CreateAgentSessionInput, CreateProjectInput, CreateSessionInput};
+
+    #[test]
+    fn parse_leading_handle_dispatch_handles_whitespace_colon_and_rejects_invalid() {
+        assert_eq!(
+            parse_leading_handle_dispatch("@oncall check sentry"),
+            Some(("oncall", "check sentry"))
+        );
+        assert_eq!(
+            parse_leading_handle_dispatch("@lead:   ship PR #220"),
+            Some(("lead", "ship PR #220"))
+        );
+        assert_eq!(
+            parse_leading_handle_dispatch("@dev-ops, restart worker"),
+            Some(("dev-ops", "restart worker"))
+        );
+        assert_eq!(parse_leading_handle_dispatch("@oncall"), None);
+        assert_eq!(parse_leading_handle_dispatch("@oncall   "), None);
+        assert_eq!(parse_leading_handle_dispatch("plain text"), None);
+        assert_eq!(parse_leading_handle_dispatch("@bad!handle hi"), None);
+    }
+
+    #[test]
+    fn bridge_routing_policy_resolves_per_project_parents_without_hijack() {
+        let mut policy = BridgeRoutingPolicy {
+            parent_session_id: Some("legacy-parent".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.parent_session_for_project("proj-a"),
+            Some("legacy-parent")
+        );
+
+        policy
+            .parent_sessions_by_project
+            .insert("proj-a".to_string(), "parent-a".to_string());
+        policy
+            .parent_sessions_by_project
+            .insert("proj-b".to_string(), "parent-b".to_string());
+
+        assert_eq!(
+            policy.parent_session_for_project("proj-a"),
+            Some("parent-a")
+        );
+        assert_eq!(
+            policy.parent_session_for_project("proj-b"),
+            Some("parent-b")
+        );
+        assert_eq!(
+            policy.parent_session_for_project("proj-c"),
+            Some("legacy-parent")
+        );
+    }
+
+    #[test]
+    fn switchboard_helpers_find_handles_and_reuse_existing_bridge_children() {
+        let db = Database::open_in_memory().unwrap();
+        let proj_a = db
+            .create_project(CreateProjectInput {
+                name: "Client Acme".to_string(),
+                roots: vec![],
+            })
+            .unwrap();
+        let proj_b = db
+            .create_project(CreateProjectInput {
+                name: "Side Lab".to_string(),
+                roots: vec![],
+            })
+            .unwrap();
+
+        let lead = db
+            .create_agent_session(CreateAgentSessionInput {
+                project_id: proj_a.id.clone(),
+                agent_name: Some("lead".to_string()),
+                title: Some("Launch Ops".to_string()),
+                system_prompt_override: None,
+                parent_session_id: None,
+                model_provider: Some("openai".to_string()),
+                model_id: Some("gpt-5.4".to_string()),
+                credential_kind: Some("subscription".to_string()),
+                credential_id: Some("sub-work".to_string()),
+                reasoning_effort: None,
+                workspace_mode: seri_storage::models::SessionWorkspaceMode::Inherit,
+                worktree_path: None,
+                worktree_branch: None,
+            })
+            .unwrap();
+        let _lab = db
+            .create_session(CreateSessionInput {
+                project_id: proj_b.id.clone(),
+                title: Some("Lab Notes".to_string()),
+            })
+            .unwrap();
+
+        // Cross-project @handle lookup works even when preferred project is proj_b.
+        let found = db
+            .find_parent_session_by_handle(&proj_b.id, "@lead")
+            .unwrap()
+            .expect("expected @lead to resolve across active projects");
+        assert_eq!(found.id, lead.id);
+
+        // Create a real connector account row to satisfy the FK on session_integration_threads.account_id.
+        let acc = db
+            .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+                id: Some("acc-tg".to_string()),
+                connector_id: "telegram".to_string(),
+                label: "Telegram Bot".to_string(),
+                auth_kind: "bot_token".to_string(),
+                secret_id: "connector:telegram:test".to_string(),
+                masked_hint: None,
+                external_identity_json: "{}".to_string(),
+                config_json: "{}".to_string(),
+                enabled: true,
+                status: "connected".to_string(),
+            })
+            .unwrap();
+
+        // Creating bridge child via switchboard helper inherits @lead's Work subscription,
+        // and calling it again reuses the exact same child without creating duplicates.
+        let child_1 =
+            find_or_create_bridge_child_for_parent(&db, &found, "telegram", &acc.id, "Lionel")
+                .expect("expected child creation");
+        let child_2 =
+            find_or_create_bridge_child_for_parent(&db, &found, "telegram", &acc.id, "Lionel")
+                .expect("expected child reuse");
+        assert_eq!(child_1, child_2);
+
+        let loaded = db.get_session(&child_1).unwrap().unwrap();
+        assert_eq!(loaded.parent_session_id.as_deref(), Some(lead.id.as_str()));
+        assert_eq!(loaded.credential_id.as_deref(), Some("sub-work"));
+
+        // Switchboard listing excludes integration children and prioritizes preferred project.
+        let list = db.list_switchboard_parent_sessions(&proj_b.id, 10).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].project_id, proj_b.id);
+        assert!(list.iter().all(|s| s.integration_thread.is_none()));
+    }
 }
