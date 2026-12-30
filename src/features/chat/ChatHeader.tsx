@@ -725,7 +725,7 @@ export const ChatHeader = memo(function ChatHeader() {
             <span
               data-testid="wake-lock-pill"
               title="Keeping system awake while Seri works"
-              className="ds-border mr-1.5 inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--ds-text-muted)]"
+              className="mr-1.5 inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 text-[10.5px] text-[var(--ds-text-muted)]"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-text-secondary)]" />
               <span>Awake</span>
@@ -741,7 +741,7 @@ export const ChatHeader = memo(function ChatHeader() {
                   data-testid="bg-processes-pill"
                   aria-expanded={bgMenuOpen}
                   onClick={() => setBgMenuOpen((prev) => !prev)}
-                  className="ds-border ds-focus-ring flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+                  className="ds-focus-ring flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
                 >
                   <span
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -763,7 +763,7 @@ export const ChatHeader = memo(function ChatHeader() {
                 {bgMenuOpen && (
                   <div
                     data-testid="bg-processes-popover"
-                    className="ds-border absolute right-0 top-full z-40 mt-1.5 w-[340px] rounded-[10px] bg-[var(--ds-bg-elevated)] p-2 shadow-lg"
+                    className="ds-menu ds-animate-popover absolute right-0 top-full z-40 mt-1.5 w-[340px] rounded-[12px] bg-[var(--ds-bg-elevated)] p-2"
                   >
                     <div className="mb-1.5 flex items-center justify-between px-1.5">
                       <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
@@ -892,7 +892,7 @@ export const ChatHeader = memo(function ChatHeader() {
               data-testid="recovery-status-pill"
               aria-expanded={recoveryMenuOpen}
               onClick={() => setRecoveryMenuOpen((prev) => !prev)}
-              className="ds-border ds-focus-ring flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+              className="ds-focus-ring flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
             >
               <span
                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -914,7 +914,7 @@ export const ChatHeader = memo(function ChatHeader() {
             {recoveryMenuOpen && (
               <div
                 data-testid="recovery-popover"
-                className="ds-border absolute right-0 top-full z-40 mt-1.5 w-[310px] rounded-[10px] bg-[var(--ds-bg-elevated)] p-2 shadow-lg"
+                className="ds-menu ds-animate-popover absolute right-0 top-full z-40 mt-1.5 w-[310px] rounded-[12px] bg-[var(--ds-bg-elevated)] p-2"
               >
                 <div className="mb-1.5 flex items-center justify-between px-1.5">
                   <span className="text-[11px] font-medium text-[var(--ds-text-secondary)]">
@@ -1022,8 +1022,8 @@ export const ChatHeader = memo(function ChatHeader() {
                 title={`Active browser session: ${activeBrowserUrl}`}
                 className={`mr-1.5 flex items-center gap-0.5 rounded-full py-0.5 pr-1 pl-1.5 text-[11px] transition-colors ${
                   browserSplitOpen
-                    ? "ds-border bg-[var(--ds-bg-hover)] ring-1 ring-[var(--ds-border-strong)]"
-                    : "ds-border bg-[var(--ds-bg-elevated)]"
+                    ? "bg-[var(--ds-bg-active)]"
+                    : "bg-[var(--ds-bg-recessed)] hover:bg-[var(--ds-bg-hover)]"
                 }`}
               >
                 <button
@@ -1060,7 +1060,7 @@ export const ChatHeader = memo(function ChatHeader() {
             {activeWorktreeId && (
               <div
                 data-testid="worktree-header-bar"
-                className="ds-border mr-1.5 flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-elevated)] px-2 py-0.5 text-[11px]"
+                className="mr-1.5 flex items-center gap-1.5 rounded-[6px] bg-[var(--ds-bg-recessed)] px-2 py-0.5 text-[11px]"
               >
                 <GitBranch className="h-3 w-3 shrink-0 text-[var(--ds-accent)]" strokeWidth={1.6} />
                 <span

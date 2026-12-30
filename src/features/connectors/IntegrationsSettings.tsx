@@ -126,7 +126,7 @@ export function IntegrationsSettings() {
           <div className="text-[11px] font-medium tracking-[0.05em] text-[var(--ds-text-muted)] uppercase">
             Connected ({accounts.length})
           </div>
-          <div className="ds-border divide-y divide-[var(--ds-border-color)] rounded-[12px] bg-[var(--ds-bg-canvas)]">
+          <div className="divide-y divide-[var(--ds-border-color)] rounded-[12px] bg-[var(--ds-bg-recessed)]">
             {accounts.map((acc) => {
               const desc = descriptorById.get(acc.connectorId);
               const activeBindings = bindings.filter(
@@ -139,9 +139,10 @@ export function IntegrationsSettings() {
                   className="flex items-center justify-between gap-3 px-4 py-3"
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <span className="ds-border flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]">
                       <ConnectorIcon
                         iconKey={desc?.iconKey ?? acc.connectorId}
+                        variant="brand"
                         className="h-4 w-4"
                       />
                     </span>
@@ -208,8 +209,8 @@ export function IntegrationsSettings() {
                   onClick={() => setCategory(cat)}
                   className={`ds-focus-ring cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] transition-colors ${
                     active
-                      ? "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)] ds-border"
-                      : "bg-[var(--ds-bg-canvas)] text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)] ds-border"
+                      ? "bg-[var(--ds-bg-active)] font-medium text-[var(--ds-text-primary)]"
+                      : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                   }`}
                 >
                   {CATEGORY_LABELS[cat]}
@@ -232,13 +233,17 @@ export function IntegrationsSettings() {
                 <div
                   key={desc.id}
                   data-testid={`connector-card-${desc.id}`}
-                  className="ds-border flex flex-col justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] p-4"
+                  className="flex flex-col justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-recessed)] p-4 transition-colors hover:bg-[var(--ds-bg-hover)]/75"
                 >
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <span className="ds-border flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
-                          <ConnectorIcon iconKey={desc.iconKey} className="h-4 w-4" />
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]">
+                          <ConnectorIcon
+                            iconKey={desc.iconKey}
+                            variant="brand"
+                            className="h-4 w-4"
+                          />
                         </span>
                         <div>
                           <div className="text-[13px] font-medium text-[var(--ds-text-primary)]">

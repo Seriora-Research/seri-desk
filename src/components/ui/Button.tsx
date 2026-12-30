@@ -12,7 +12,7 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
     "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)] hover:bg-[var(--ds-bg-inverted-hover)]",
   secondary:
-    "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] ds-border hover:bg-[var(--ds-bg-hover)]",
+    "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]",
   ghost:
     "bg-transparent text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]",
   danger:

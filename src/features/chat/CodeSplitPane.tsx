@@ -371,7 +371,7 @@ export function CodeSplitPane() {
                 key={tab.path}
                 className={`group flex max-w-[200px] shrink-0 items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11.5px] transition-colors ${
                   isActive
-                    ? "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] ring-1 ring-inset ring-[var(--ds-border-color)]"
+                    ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
                     : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 }`}
               >

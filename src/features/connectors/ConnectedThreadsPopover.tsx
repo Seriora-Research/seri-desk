@@ -93,7 +93,7 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
         aria-haspopup="menu"
         title={`View ${attachedChildren.length} connected integration sub-thread(s)`}
         onClick={() => setOpen((prev) => !prev)}
-        className="ds-border ds-focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+        className="ds-focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
       >
         <span
           aria-hidden="true"
@@ -129,7 +129,7 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
       {open && (
         <div
           data-testid="connected-threads-popover"
-          className="ds-border ds-animate-popover absolute top-full right-0 z-40 mt-1.5 w-[336px] rounded-[10px] bg-[var(--ds-bg-elevated)] p-2 shadow-lg"
+          className="ds-menu ds-animate-popover absolute top-full right-0 z-40 mt-1.5 w-[336px] rounded-[12px] bg-[var(--ds-bg-elevated)] p-2"
         >
           <div className="mb-1.5 flex items-center justify-between gap-2 px-1.5">
             <span className="truncate text-[11px] font-medium text-[var(--ds-text-secondary)]">
@@ -164,9 +164,7 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
                     void onSelectSession(child.id, child.projectId);
                   }}
                   className={`ds-focus-ring flex w-full cursor-pointer items-start gap-2.5 rounded-[8px] px-2.5 py-2 text-left transition-colors ${
-                    isSelected
-                      ? "bg-[var(--ds-bg-hover)] shadow-[inset_0_0_0_1px_var(--ds-border-color)]"
-                      : "hover:bg-[var(--ds-bg-hover)]"
+                    isSelected ? "bg-[var(--ds-bg-hover)]" : "hover:bg-[var(--ds-bg-recessed)]"
                   }`}
                 >
                   <ConnectorIcon
@@ -208,7 +206,7 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
             })}
           </div>
 
-          <div className="mt-1.5 border-t border-[var(--ds-border-color)] pt-1.5">
+          <div className="mt-1.5 pt-1">
             <button
               type="button"
               data-testid="connected-threads-popover-attach"
@@ -216,7 +214,7 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
                 setOpen(false);
                 onAttachIntegration(parentSession.id);
               }}
-              className="ds-focus-ring flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              className="ds-focus-ring flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[8px] bg-[var(--ds-bg-recessed)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>Attach integration to {parentSession.title}</span>

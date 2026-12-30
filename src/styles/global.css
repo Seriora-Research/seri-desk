@@ -83,10 +83,12 @@ b {
 }
 
 .ds-input {
-  background-color: var(--ds-bg-elevated);
+  background-color: var(--ds-bg-recessed);
   color: var(--ds-text-primary);
-  box-shadow: var(--ds-shadow-border);
   border-radius: var(--ds-radius-control);
+  transition:
+    background-color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .ds-input::placeholder {

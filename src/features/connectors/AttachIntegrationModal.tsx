@@ -149,17 +149,16 @@ export function AttachIntegrationModal() {
         type="button"
         data-testid={`attach-connector-option-${desc.id}`}
         onClick={() => handleSelectConnector(desc)}
-        className={`ds-focus-ring flex min-w-0 items-center gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
+        className={`ds-focus-ring flex min-w-0 items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left transition-colors ${
           isSelected
-            ? "bg-[var(--ds-accent-soft)] shadow-[0_0_0_1px_var(--ds-accent)]"
-            : "ds-border bg-[var(--ds-bg-canvas)] hover:bg-[var(--ds-bg-hover)]"
+            ? "bg-[var(--ds-accent-soft)]"
+            : "bg-[var(--ds-bg-recessed)] hover:bg-[var(--ds-bg-hover)]"
         }`}
       >
         <span
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px]"
           style={{
             backgroundColor: theme.tint,
-            boxShadow: `inset 0 0 0 1px ${theme.border}`,
           }}
         >
           <ConnectorIcon iconKey={desc.iconKey} variant="brand" className="h-3.5 w-3.5" />
@@ -169,12 +168,17 @@ export function AttachIntegrationModal() {
             <span className="truncate text-[12.5px] font-medium text-[var(--ds-text-primary)]">
               {desc.displayName}
             </span>
-            {isConnected && (
-              <span
-                title="Connected"
-                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
-              />
-            )}
+            <span className="flex shrink-0 items-center gap-1.5">
+              {isConnected && (
+                <span
+                  title="Connected"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+                />
+              )}
+              {isSelected && (
+                <Check className="h-3.5 w-3.5 text-[var(--ds-accent)]" strokeWidth={2.2} />
+              )}
+            </span>
           </div>
           <div className="truncate text-[10.5px] text-[var(--ds-text-muted)]">{desc.tagline}</div>
         </div>
@@ -191,7 +195,7 @@ export function AttachIntegrationModal() {
       className="max-w-[620px]"
     >
       <div className="flex max-h-[84vh] flex-col">
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--ds-border-color)] px-4 py-3.5">
+        <div className="flex items-start justify-between gap-3 px-4 pt-4 pb-2">
           <div className="min-w-0">
             <h2 className="truncate text-[14px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
               Attach integration to{" "}
@@ -235,7 +239,7 @@ export function AttachIntegrationModal() {
               {toolConnectors.length > 0 && (
                 <section>
                   <div className="mb-2 flex items-center justify-between text-[10.5px] font-semibold tracking-[0.06em] text-[var(--ds-text-muted)] uppercase">
-                    <span>MCP &amp; Native Tool Sub-Chats (Scoped Context)</span>
+                    <span>Integrations (Scoped Sub-Chats)</span>
                     <span className="font-mono">{toolConnectors.length}</span>
                   </div>
                   <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -273,7 +277,7 @@ export function AttachIntegrationModal() {
                       placeholder={
                         DEFAULT_SCOPE_SUGGESTIONS[pickedDesc.id] ?? pickedDesc.displayName
                       }
-                      className="ds-input h-8 min-w-0 flex-1 px-2.5 text-[12.5px]"
+                      className="ds-input h-8 min-w-0 flex-1 bg-[var(--ds-bg-canvas)] px-2.5 text-[12.5px]"
                     />
                     <button
                       type="button"

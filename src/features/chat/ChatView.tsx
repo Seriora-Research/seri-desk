@@ -735,7 +735,7 @@ export function ChatView() {
                       activeSession?.id ?? NEW_CONVERSATION_PARENT_SENTINEL,
                     )
                   }
-                  className="ds-border ds-focus-ring mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-3 py-1 text-[11.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                  className="ds-focus-ring mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-3 py-1 text-[11.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                 >
                   <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
                   <span>Attach integration</span>
