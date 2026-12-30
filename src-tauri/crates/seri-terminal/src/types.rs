@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+pub use seri_core::{TerminalHandoffAction, TerminalHandoffReason};
 use specta_typescript::Number;
 
 pub const DEFAULT_TERMINAL_COLS: u16 = 120;
@@ -78,15 +79,6 @@ pub enum TerminalKind {
 pub enum TerminalScope {
     Session,
     Project,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "kebab-case")]
-pub enum TerminalHandoffReason {
-    SecretPrompt,
-    InteractiveAuth,
-    TuiInteraction,
-    ManualStep,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

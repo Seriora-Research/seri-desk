@@ -66,6 +66,7 @@ pub use history::{
 pub use interrupt::{
     BrowserHandoffAction, BrowserHandoffReason, InterruptGate, InterruptRequest, InterruptResponse,
     PermissionDecisionKind, PlanQuestionAnswer, PlanQuestionPrompt, PlanReviewAction,
+    TerminalHandoffAction, TerminalHandoffReason,
 };
 pub use loop_engine::{
     run_ephemeral_loop, run_turn, run_turn_with_guard, MaxDuration, ModelStreamer,

@@ -13,9 +13,16 @@ use seri_core::{
     detect_browser_captcha_or_bot_wall, is_powershell_syntax_or_posix_error,
     is_web_fetch_blocked_output, BrowserHandoffAction, BrowserHandoffReason, CoreError, DenialKind,
     DoneReason, InterruptGate, InterruptRequest, InterruptResponse, PermissionDecisionKind,
-    ToolCallContext, ToolExecutionOutcome, ToolExecutor, ToolImageAttachment,
+    TerminalHandoffAction, TerminalHandoffReason, ToolCallContext, ToolExecutionOutcome,
+    ToolExecutor, ToolImageAttachment,
 };
 use seri_providers::ToolDefinition;
+use seri_terminal::detector::looks_like_secret_prompt;
+use seri_terminal::{
+    CreateTerminalRequest, TerminalActivityState, TerminalKind, TerminalManager,
+    TerminalReadRequest, TerminalReadView, TerminalScope, TerminalSignal, TerminalSize,
+    TerminalWaitRequest, TerminalWaitTrigger,
+};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -35,9 +42,19 @@ use crate::lsp::{
 };
 use crate::overlay::WorkspaceOverlay;
 use crate::policy::PermissionPolicy;
-use crate::safety::{is_inside_roots, normalize_lexical, resolve_against_root};
+use crate::safety::{
+    analyze_shell_command_in_dir, catastrophic_deny_reason, is_inside_roots, normalize_lexical,
+    resolve_against_root, screen_containment,
+};
 use crate::tools::background::{
     BackgroundProcessManager, BackgroundStartRequest, DEFAULT_BG_WAIT_SECS, MAX_BG_WAIT_SECS,
+};
+use crate::tools::terminal::{
+    command_fetches_untrusted_remote, format_terminal_output_envelope,
+    is_class_r_interactive_process, is_shell_process_name, map_allowed_special_key, parse_json_u16,
+    parse_json_u32, parse_terminal_tool_dir, terminal_meta_to_bg_summary,
+    terminal_tool_definitions, validate_interactive_input_text, RollingInputAccumulator,
+    TerminalToolConfig,
 };
 use crate::tools::{
     apply_edit_str_with_options, build_web_http_client, edit_file_with_options, glob_files,
@@ -150,6 +167,7 @@ pub type TextArtifactSaver =
     Arc<dyn Fn(&ToolCallContext, &str) -> Result<String, ToolError> + Send + Sync>;
 pub type TextArtifactReader =
     Arc<dyn Fn(&ToolCallContext, &str) -> Result<String, ToolError> + Send + Sync>;
+pub type KnownSecretLiteralsLoader = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
 pub struct ToolSuite {
     gate_context: Arc<Mutex<GateContext>>,
@@ -161,6 +179,11 @@ pub struct ToolSuite {
     lsp_manager: Option<Arc<LspManager>>,
     browser_manager: Option<Arc<BrowserManager>>,
     background_processes: Option<Arc<BackgroundProcessManager>>,
+    terminal_manager: Option<Arc<TerminalManager>>,
+    terminal_config: Arc<RwLock<TerminalToolConfig>>,
+    terminal_input_acc: Arc<RollingInputAccumulator>,
+    known_secret_literals_loader: Option<KnownSecretLiteralsLoader>,
+    subagent_run_id: Option<String>,
     steering_wake: Option<Arc<tokio::sync::Notify>>,
     session_id: Option<String>,
     browser_screenshot_saver: Option<BrowserScreenshotSaver>,
@@ -214,6 +237,11 @@ impl ToolSuite {
             lsp_manager: None,
             browser_manager: None,
             background_processes: None,
+            terminal_manager: None,
+            terminal_config: Arc::new(RwLock::new(TerminalToolConfig::default())),
+            terminal_input_acc: Arc::new(RollingInputAccumulator::new()),
+            known_secret_literals_loader: None,
+            subagent_run_id: None,
             steering_wake: None,
             session_id: None,
             browser_screenshot_saver: None,
@@ -258,6 +286,35 @@ impl ToolSuite {
 
     pub fn with_background_processes(mut self, manager: Arc<BackgroundProcessManager>) -> Self {
         self.background_processes = Some(manager);
+        self
+    }
+
+    pub fn with_terminal_manager(mut self, manager: Arc<TerminalManager>) -> Self {
+        self.terminal_manager = Some(manager);
+        self
+    }
+
+    pub fn with_terminal_config(self, config: TerminalToolConfig) -> Self {
+        if let Ok(mut guard) = self.terminal_config.write() {
+            *guard = config;
+        }
+        self
+    }
+
+    pub fn with_protected_system_roots(self, roots: Vec<PathBuf>) -> Self {
+        if let Ok(mut guard) = self.gate_context.try_lock() {
+            guard.protected_system_roots = roots;
+        }
+        self
+    }
+
+    pub fn with_known_secret_literals_loader(mut self, loader: KnownSecretLiteralsLoader) -> Self {
+        self.known_secret_literals_loader = Some(loader);
+        self
+    }
+
+    pub fn with_subagent_run_id(mut self, run_id: Option<String>) -> Self {
+        self.subagent_run_id = run_id;
         self
     }
 
@@ -754,6 +811,15 @@ impl ToolSuite {
                 .await;
         }
 
+        if name == "terminal_request_human" {
+            let outcome = self
+                .exec_terminal_request_human(arguments, &ctx, &cancel)
+                .await;
+            return self
+                .apply_post_tool_hook(name, arguments, &ctx, &cancel, outcome)
+                .await;
+        }
+
         let roots = match self.check_permission(name, arguments, &ctx, &cancel).await {
             Ok(roots) => roots,
             Err(outcome) => return outcome,
@@ -786,8 +852,27 @@ impl ToolSuite {
                     .await
             }
             "bg_status" => self.exec_bg_status(arguments, &ctx).await,
-            "bg_wait" => self.exec_bg_wait(arguments, cancel.clone()).await,
+            "bg_wait" => self.exec_bg_wait(arguments, &ctx, cancel.clone()).await,
             "bg_stop" => self.exec_bg_stop(arguments).await,
+            "terminal_open" => {
+                self.exec_terminal_open(arguments, &roots, &ctx, cancel.clone())
+                    .await
+            }
+            "terminal_exec" => {
+                self.exec_terminal_exec(arguments, &roots, &ctx, cancel.clone())
+                    .await
+            }
+            "terminal_send_input" => {
+                self.exec_terminal_send_input(arguments, &roots, &ctx, &cancel)
+                    .await
+            }
+            "terminal_read" => self.exec_terminal_read(arguments, &ctx).await,
+            "terminal_wait" => {
+                self.exec_terminal_wait(arguments, &ctx, cancel.clone())
+                    .await
+            }
+            "terminal_signal" => self.exec_terminal_signal(arguments, &ctx).await,
+            "terminal_list" => self.exec_terminal_list(&ctx).await,
             "web_fetch" => self.exec_web_fetch(arguments, cancel.clone()).await,
             "web_search" => self.exec_web_search(arguments, cancel.clone()).await,
             "browser_open" => self.exec_browser_open(arguments, &ctx, &cancel).await,
@@ -834,7 +919,11 @@ impl ToolSuite {
             ToolExecutionOutcome::Ok { output, .. } => {
                 name == "web_fetch"
                     || name == "web_search"
-                    || (name.starts_with("browser_") && output.contains("[security notice:"))
+                    || ((name.starts_with("browser_") || name.starts_with("terminal_"))
+                        && output.contains("[security notice:"))
+                    || (matches!(name, "terminal_exec" | "terminal_open" | "shell")
+                        && str_arg(arguments, "command")
+                            .is_some_and(command_fetches_untrusted_remote))
             }
             ToolExecutionOutcome::OkWithImages { output, .. } => {
                 name.starts_with("browser_") && output.contains("[security notice:")
@@ -1908,12 +1997,12 @@ impl ToolSuite {
                 message: "Tool execution cancelled.".to_string(),
             };
         }
-        let Some(manager) = &self.background_processes else {
+        if self.background_processes.is_none() && self.terminal_manager.is_none() {
             return ToolExecutionOutcome::Error {
                 message: "Background process supervisor is not enabled in this runtime."
                     .to_string(),
             };
-        };
+        }
         let Some(command) = str_arg(args, "command") else {
             return invalid_arg("bg_start requires a non-empty \"command\" string");
         };
@@ -1963,16 +2052,63 @@ impl ToolSuite {
             return outcome;
         }
 
-        match manager.start(BackgroundStartRequest {
-            session_id: ctx.session_id.clone(),
+        if let Some(manager) = &self.background_processes {
+            return match manager.start(BackgroundStartRequest {
+                session_id: ctx.session_id.clone(),
+                project_id: ctx.project_id.clone(),
+                command: command.to_string(),
+                working_dir,
+                label,
+            }) {
+                Ok(summary) => {
+                    let output = format!(
+                        "Started background process {}\nlabel: {}\nstatus: {}\nworking_dir: {}\nUse bg_status, bg_wait, or bg_stop with process_id \"{}\".",
+                        summary.id,
+                        summary.label,
+                        summary.status.as_str(),
+                        summary.working_dir,
+                        summary.id
+                    );
+                    ToolExecutionOutcome::Ok {
+                        output_preview: format!("Started {} ({})", summary.id, summary.label),
+                        output,
+                    }
+                }
+                Err(err) => ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                },
+            };
+        }
+
+        // Unified backend path: dispatch onto `TerminalManager` (`TerminalKind::Task`).
+        let manager = self
+            .terminal_manager
+            .as_ref()
+            .expect("terminal_manager verified above");
+        let cfg = self.terminal_config_snapshot();
+        match manager.open(CreateTerminalRequest {
             project_id: ctx.project_id.clone(),
-            command: command.to_string(),
-            working_dir,
+            session_id: Some(ctx.session_id.clone()),
+            subagent_run_id: self.subagent_run_id.clone(),
+            scope: TerminalScope::Session,
+            kind: TerminalKind::Task,
             label,
+            working_dir,
+            shell_id: cfg.default_shell_id,
+            command: Some(command.to_string()),
+            size: TerminalSize::default(),
+            user_owned: false,
+            load_user_profile: cfg.load_user_profile_for_agent,
+            allow_wsl_for_agent: cfg.allow_wsl_for_agent,
+            worker_label: None,
+            worktree_branch: None,
+            extra_env: std::collections::BTreeMap::new(),
+            custom_shell: cfg.custom_shell,
         }) {
-            Ok(summary) => {
+            Ok(meta) => {
+                let summary = terminal_meta_to_bg_summary(&meta);
                 let output = format!(
-                    "Started background process {}\nlabel: {}\nstatus: {}\nworking_dir: {}\nUse bg_status, bg_wait, or bg_stop with process_id \"{}\".",
+                    "Started background process {}\nlabel: {}\nstatus: {}\nworking_dir: {}\nUse terminal_read/terminal_wait/terminal_signal or bg_status/bg_wait/bg_stop with \"{}\".",
                     summary.id,
                     summary.label,
                     summary.status.as_str(),
@@ -1991,50 +2127,45 @@ impl ToolSuite {
     }
 
     async fn exec_bg_status(&self, args: &Value, ctx: &ToolCallContext) -> ToolExecutionOutcome {
-        let Some(manager) = &self.background_processes else {
-            return ToolExecutionOutcome::Error {
-                message: "Background process supervisor is not enabled in this runtime."
-                    .to_string(),
-            };
-        };
-        let tail_lines = args
-            .get("tail_lines")
-            .and_then(Value::as_u64)
-            .map(|n| usize::try_from(n).unwrap_or(120));
-        if let Some(process_id) = str_arg(args, "process_id") {
-            match manager.get_logs(process_id, tail_lines) {
-                Ok(view) => {
-                    let exit_str = view
-                        .summary
-                        .exit_code
-                        .map(|c| format!(" (exit {c})"))
-                        .unwrap_or_default();
-                    let header = format!(
-                        "process_id: {}\nlabel: {}\nstatus: {}{exit_str}\noutput_bytes: {}",
-                        view.summary.id,
-                        view.summary.label,
-                        view.summary.status.as_str(),
-                        view.summary.output_bytes
-                    );
-                    let body = if view.logs.is_empty() {
-                        format!("{header}\n\n(no output yet)")
-                    } else {
-                        format!("{header}\n\nlogs:\n{}", view.logs)
-                    };
-                    ToolExecutionOutcome::Ok {
-                        output_preview: format!(
-                            "{}: {}{exit_str}",
+        if let Some(manager) = &self.background_processes {
+            let tail_lines = args
+                .get("tail_lines")
+                .and_then(Value::as_u64)
+                .map(|n| usize::try_from(n).unwrap_or(120));
+            if let Some(process_id) = str_arg(args, "process_id") {
+                return match manager.get_logs(process_id, tail_lines) {
+                    Ok(view) => {
+                        let exit_str = view
+                            .summary
+                            .exit_code
+                            .map(|c| format!(" (exit {c})"))
+                            .unwrap_or_default();
+                        let header = format!(
+                            "process_id: {}\nlabel: {}\nstatus: {}{exit_str}\noutput_bytes: {}",
                             view.summary.id,
-                            view.summary.status.as_str()
-                        ),
-                        output: cap_tool_result(&body),
+                            view.summary.label,
+                            view.summary.status.as_str(),
+                            view.summary.output_bytes
+                        );
+                        let body = if view.logs.is_empty() {
+                            format!("{header}\n\n(no output yet)")
+                        } else {
+                            format!("{header}\n\nlogs:\n{}", view.logs)
+                        };
+                        ToolExecutionOutcome::Ok {
+                            output_preview: format!(
+                                "{}: {}{exit_str}",
+                                view.summary.id,
+                                view.summary.status.as_str()
+                            ),
+                            output: cap_tool_result(&body),
+                        }
                     }
-                }
-                Err(err) => ToolExecutionOutcome::Error {
-                    message: err.to_string(),
-                },
+                    Err(err) => ToolExecutionOutcome::Error {
+                        message: err.to_string(),
+                    },
+                };
             }
-        } else {
             let mut list = manager.list_for_session(&ctx.session_id);
             if list.is_empty() {
                 list = manager.list();
@@ -2061,64 +2192,203 @@ impl ToolSuite {
                     )
                 })
                 .collect();
-            ToolExecutionOutcome::Ok {
+            return ToolExecutionOutcome::Ok {
                 output_preview: format!("{} background process(es)", list.len()),
                 output: lines.join("\n"),
-            }
+            };
         }
-    }
 
-    async fn exec_bg_wait(&self, args: &Value, cancel: CancellationToken) -> ToolExecutionOutcome {
-        let Some(manager) = &self.background_processes else {
+        let Some(terminals) = &self.terminal_manager else {
             return ToolExecutionOutcome::Error {
                 message: "Background process supervisor is not enabled in this runtime."
                     .to_string(),
             };
         };
+        if let Some(process_id) = str_arg(args, "process_id") {
+            let limit = parse_json_u32(args, "tail_lines").unwrap_or(120);
+            let secrets = self.known_secret_literals();
+            let meta = match terminals.get_meta(process_id) {
+                Ok(m) => m,
+                Err(err) => {
+                    return ToolExecutionOutcome::Error {
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let summary = terminal_meta_to_bg_summary(&meta);
+            let snap = match terminals.read_snapshot(
+                process_id,
+                Some(&ctx.session_id),
+                &TerminalReadRequest {
+                    view: TerminalReadView::Scrollback,
+                    limit_lines: limit,
+                    advance_cursor: false,
+                    ..Default::default()
+                },
+                &secrets,
+            ) {
+                Ok(s) => s,
+                Err(err) => {
+                    return ToolExecutionOutcome::Error {
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let exit_str = summary
+                .exit_code
+                .map(|c| format!(" (exit {c})"))
+                .unwrap_or_default();
+            let body = format!(
+                "process_id: {}\nlabel: {}\nstatus: {}{exit_str}\noutput_bytes: {}\n\nlogs:\n{}",
+                summary.id,
+                summary.label,
+                summary.status.as_str(),
+                summary.output_bytes,
+                if snap.content.is_empty() {
+                    "(no output yet)"
+                } else {
+                    &snap.content
+                }
+            );
+            return ToolExecutionOutcome::Ok {
+                output_preview: format!("{}: {}{exit_str}", summary.id, summary.status.as_str()),
+                output: cap_tool_result(&body),
+            };
+        }
+
+        let list: Vec<_> = terminals
+            .list_for_session(&ctx.session_id)
+            .into_iter()
+            .map(|m| terminal_meta_to_bg_summary(&m))
+            .collect();
+        if list.is_empty() {
+            return ToolExecutionOutcome::Ok {
+                output_preview: "No background processes".to_string(),
+                output: "No background processes are currently tracked.".to_string(),
+            };
+        }
+        let lines: Vec<String> = list
+            .iter()
+            .map(|p| {
+                let exit = p
+                    .exit_code
+                    .map(|c| format!(" exit={c}"))
+                    .unwrap_or_default();
+                format!(
+                    "- {} [{}]{exit} \"{}\" ({} bytes)",
+                    p.id,
+                    p.status.as_str(),
+                    p.label,
+                    p.output_bytes
+                )
+            })
+            .collect();
+        ToolExecutionOutcome::Ok {
+            output_preview: format!("{} background process(es)", list.len()),
+            output: lines.join("\n"),
+        }
+    }
+
+    async fn exec_bg_wait(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: CancellationToken,
+    ) -> ToolExecutionOutcome {
         let Some(process_id) = str_arg(args, "process_id") else {
             return invalid_arg("bg_wait requires a non-empty \"process_id\" string");
         };
         let timeout_secs = u64_arg(args, "timeout_secs");
         let wait_for_text = str_arg(args, "wait_for_text");
 
-        match manager
-            .wait_for_with_wake(
+        if let Some(manager) = &self.background_processes {
+            return match manager
+                .wait_for_with_wake(
+                    process_id,
+                    timeout_secs,
+                    wait_for_text,
+                    cancel,
+                    self.steering_wake.as_deref(),
+                )
+                .await
+            {
+                Ok((view, matched_text, woken_early)) => {
+                    let exit_str = view
+                        .summary
+                        .exit_code
+                        .map(|c| format!(" (exit {c})"))
+                        .unwrap_or_default();
+                    let trigger = if woken_early {
+                        "woke early because the user sent a mid-turn message (process is still running in background)"
+                    } else if matched_text {
+                        "matched wait_for_text"
+                    } else if !view.summary.status.is_running() {
+                        "process finished"
+                    } else {
+                        "wait timeout reached (still running)"
+                    };
+                    let body = format!(
+                        "process_id: {}\nstatus: {}{exit_str}\nreason: {trigger}\noutput_bytes: {}\n\nlogs:\n{}",
+                        view.summary.id,
+                        view.summary.status.as_str(),
+                        view.summary.output_bytes,
+                        if view.logs.is_empty() { "(no output yet)" } else { &view.logs }
+                    );
+                    ToolExecutionOutcome::Ok {
+                        output_preview: format!(
+                            "{}: {}{exit_str}",
+                            view.summary.id,
+                            view.summary.status.as_str()
+                        ),
+                        output: cap_tool_result(&body),
+                    }
+                }
+                Err(err) => ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                },
+            };
+        }
+
+        let Some(terminals) = &self.terminal_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Background process supervisor is not enabled in this runtime."
+                    .to_string(),
+            };
+        };
+        let secrets = self.known_secret_literals();
+        let req = TerminalWaitRequest {
+            until_exit: true,
+            until_pattern: wait_for_text.map(regex::escape),
+            timeout_secs,
+            ..Default::default()
+        };
+        match terminals
+            .wait_for(
                 process_id,
-                timeout_secs,
-                wait_for_text,
+                Some(&ctx.session_id),
+                req,
                 cancel,
-                self.steering_wake.as_deref(),
+                self.steering_wake.clone(),
+                &secrets,
             )
             .await
         {
-            Ok((view, matched_text, woken_early)) => {
-                let exit_str = view
-                    .summary
+            Ok(outcome) => {
+                let exit_str = outcome
                     .exit_code
                     .map(|c| format!(" (exit {c})"))
                     .unwrap_or_default();
-                let trigger = if woken_early {
-                    "woke early because the user sent a mid-turn message (process is still running in background)"
-                } else if matched_text {
-                    "matched wait_for_text"
-                } else if !view.summary.status.is_running() {
-                    "process finished"
-                } else {
-                    "wait timeout reached (still running)"
-                };
                 let body = format!(
-                    "process_id: {}\nstatus: {}{exit_str}\nreason: {trigger}\noutput_bytes: {}\n\nlogs:\n{}",
-                    view.summary.id,
-                    view.summary.status.as_str(),
-                    view.summary.output_bytes,
-                    if view.logs.is_empty() { "(no output yet)" } else { &view.logs }
+                    "process_id: {process_id}\ntrigger: {:?}{exit_str}\n\nlogs:\n{}",
+                    outcome.trigger,
+                    if outcome.snapshot.content.is_empty() {
+                        "(no output yet)"
+                    } else {
+                        &outcome.snapshot.content
+                    }
                 );
                 ToolExecutionOutcome::Ok {
-                    output_preview: format!(
-                        "{}: {}{exit_str}",
-                        view.summary.id,
-                        view.summary.status.as_str()
-                    ),
+                    output_preview: format!("{process_id}: {:?}{exit_str}", outcome.trigger),
                     output: cap_tool_result(&body),
                 }
             }
@@ -2129,25 +2399,1074 @@ impl ToolSuite {
     }
 
     async fn exec_bg_stop(&self, args: &Value) -> ToolExecutionOutcome {
-        let Some(manager) = &self.background_processes else {
+        let Some(process_id) = str_arg(args, "process_id") else {
+            return invalid_arg("bg_stop requires a non-empty \"process_id\" string");
+        };
+        if let Some(manager) = &self.background_processes {
+            return match manager.stop(process_id) {
+                Ok(summary) => ToolExecutionOutcome::Ok {
+                    output_preview: format!("Stopped {}", summary.id),
+                    output: format!(
+                        "Stopped background process {} ({}).",
+                        summary.id, summary.label
+                    ),
+                },
+                Err(err) => ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                },
+            };
+        }
+        let Some(terminals) = &self.terminal_manager else {
             return ToolExecutionOutcome::Error {
                 message: "Background process supervisor is not enabled in this runtime."
                     .to_string(),
             };
         };
-        let Some(process_id) = str_arg(args, "process_id") else {
-            return invalid_arg("bg_stop requires a non-empty \"process_id\" string");
-        };
-        match manager.stop(process_id) {
-            Ok(summary) => ToolExecutionOutcome::Ok {
-                output_preview: format!("Stopped {}", summary.id),
-                output: format!(
-                    "Stopped background process {} ({}).",
-                    summary.id, summary.label
-                ),
+        match terminals.close_terminal(process_id).await {
+            Ok(()) => ToolExecutionOutcome::Ok {
+                output_preview: format!("Stopped {process_id}"),
+                output: format!("Stopped background terminal {process_id}."),
             },
             Err(err) => ToolExecutionOutcome::Error {
                 message: err.to_string(),
+            },
+        }
+    }
+
+    fn terminal_config_snapshot(&self) -> TerminalToolConfig {
+        self.terminal_config
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    fn known_secret_literals(&self) -> Vec<String> {
+        self.known_secret_literals_loader
+            .as_ref()
+            .map(|loader| loader())
+            .unwrap_or_default()
+    }
+
+    fn sanitize_and_wrap_terminal_snapshot(
+        &self,
+        snap: &seri_terminal::TerminalReadSnapshot,
+        fg_process: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> String {
+        let mut security_notice = None;
+        if let Some(sanitizer) = &self.browser_text_sanitizer {
+            let (_, notice) = sanitizer(&snap.content);
+            security_notice = notice;
+        }
+        format_terminal_output_envelope(snap, fg_process, exit_code, security_notice.as_deref())
+    }
+
+    async fn exec_terminal_open(
+        &self,
+        args: &Value,
+        roots: &[PathBuf],
+        ctx: &ToolCallContext,
+        cancel: CancellationToken,
+    ) -> ToolExecutionOutcome {
+        if self.workspace_overlay.is_some() {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: "Interactive terminals are disabled during isolated OverlayCow turns."
+                    .to_string(),
+                is_destructive: false,
+                withhold_arguments: false,
+            };
+        }
+        let Some(manager) = &self.terminal_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Terminal manager is not enabled in this runtime.".to_string(),
+            };
+        };
+        let working_dir = match parse_terminal_tool_dir(str_arg(args, "working_dir"), roots) {
+            Ok(dir) => dir,
+            Err(msg) => {
+                return ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Blocked,
+                    reason: msg,
+                    is_destructive: false,
+                    withhold_arguments: false,
+                };
+            }
+        };
+        let command = str_arg(args, "command").map(str::to_string);
+        if let Some(ref cmd_str) = command {
+            if let Err(outcome) = self
+                .run_before_mutation(
+                    ctx,
+                    "terminal_open",
+                    MutationTarget::Shell {
+                        command: cmd_str.clone(),
+                        working_dir: working_dir.clone(),
+                        workspace_roots: roots.to_vec(),
+                    },
+                )
+                .await
+            {
+                return outcome;
+            }
+        }
+        let cfg = self.terminal_config_snapshot();
+        let kind = if command.is_some() {
+            TerminalKind::Task
+        } else {
+            TerminalKind::Shell
+        };
+        let size = TerminalSize {
+            cols: parse_json_u16(args, "cols").unwrap_or(120),
+            rows: parse_json_u16(args, "rows").unwrap_or(36),
+        };
+        let meta = match manager.open(CreateTerminalRequest {
+            project_id: ctx.project_id.clone(),
+            session_id: Some(ctx.session_id.clone()),
+            subagent_run_id: self.subagent_run_id.clone(),
+            scope: TerminalScope::Session,
+            kind,
+            label: str_arg(args, "label").map(str::to_string),
+            working_dir,
+            shell_id: str_arg(args, "shell")
+                .map(str::to_string)
+                .or(cfg.default_shell_id),
+            command,
+            size,
+            user_owned: false,
+            load_user_profile: cfg.load_user_profile_for_agent,
+            allow_wsl_for_agent: cfg.allow_wsl_for_agent,
+            worker_label: None,
+            worktree_branch: None,
+            extra_env: std::collections::BTreeMap::new(),
+            custom_shell: cfg.custom_shell,
+        }) {
+            Ok(m) => m,
+            Err(err) => {
+                return ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                };
+            }
+        };
+
+        let wait_ms = u64_arg(args, "wait_ready_ms")
+            .unwrap_or(2_500)
+            .clamp(100, 15_000);
+        let secrets = self.known_secret_literals();
+        let wait_res = manager
+            .wait_for(
+                &meta.id,
+                Some(&ctx.session_id),
+                TerminalWaitRequest {
+                    until_prompt: kind == TerminalKind::Shell,
+                    until_exit: kind == TerminalKind::Task,
+                    until_idle_ms: if kind == TerminalKind::Task {
+                        Some(wait_ms.min(1_500))
+                    } else {
+                        None
+                    },
+                    timeout_secs: Some(wait_ms.div_ceil(1_000)),
+                    ..Default::default()
+                },
+                cancel,
+                self.steering_wake.clone(),
+                &secrets,
+            )
+            .await;
+
+        let (activity, snap) = match wait_res {
+            Ok(out) => (out.activity, out.snapshot),
+            Err(_) => {
+                let s = manager
+                    .read_snapshot(
+                        &meta.id,
+                        Some(&ctx.session_id),
+                        &TerminalReadRequest::default(),
+                        &secrets,
+                    )
+                    .unwrap_or(seri_terminal::TerminalReadSnapshot {
+                        terminal_id: meta.id.clone(),
+                        view: TerminalReadView::Screen,
+                        activity: meta.activity.clone(),
+                        size: meta.size,
+                        cursor_row: 0,
+                        cursor_col: 0,
+                        alt_screen: false,
+                        current_cwd: meta.current_cwd.clone(),
+                        content: String::new(),
+                        truncated: false,
+                        concealed_cells_stripped: 0,
+                        cursor_seq: 0,
+                    });
+                (meta.activity.clone(), s)
+            }
+        };
+
+        let envelope = self.sanitize_and_wrap_terminal_snapshot(&snap, None, meta.exit_code);
+        let body = format!(
+            "Opened terminal {} ({}, shell={}, cwd={})\nstate: {:?}\n{envelope}",
+            meta.id, meta.label, meta.shell_label, snap.current_cwd, activity
+        );
+        ToolExecutionOutcome::Ok {
+            output_preview: format!("Opened {} ({})", meta.id, meta.label),
+            output: cap_tool_result(&body),
+        }
+    }
+
+    async fn exec_terminal_exec(
+        &self,
+        args: &Value,
+        roots: &[PathBuf],
+        ctx: &ToolCallContext,
+        cancel: CancellationToken,
+    ) -> ToolExecutionOutcome {
+        if self.workspace_overlay.is_some() {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: "Interactive terminals are disabled during isolated OverlayCow turns."
+                    .to_string(),
+                is_destructive: false,
+                withhold_arguments: false,
+            };
+        }
+        let Some(manager) = &self.terminal_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Terminal manager is not enabled in this runtime.".to_string(),
+            };
+        };
+        let Some(command) = str_arg(args, "command") else {
+            return invalid_arg("terminal_exec requires a non-empty \"command\" string");
+        };
+
+        let terminal_id = if let Some(tid) = str_arg(args, "terminal_id") {
+            tid.to_string()
+        } else if let Some(existing) =
+            manager
+                .list_for_session(&ctx.session_id)
+                .into_iter()
+                .find(|m| {
+                    m.kind == TerminalKind::Shell
+                        && m.activity.is_alive()
+                        && !m.lease.is_user_writable()
+                })
+        {
+            existing.id
+        } else {
+            let working_dir = match parse_terminal_tool_dir(str_arg(args, "working_dir"), roots) {
+                Ok(dir) => dir,
+                Err(msg) => {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: msg,
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+            };
+            let cfg = self.terminal_config_snapshot();
+            let opened = match manager.open(CreateTerminalRequest {
+                project_id: ctx.project_id.clone(),
+                session_id: Some(ctx.session_id.clone()),
+                subagent_run_id: self.subagent_run_id.clone(),
+                scope: TerminalScope::Session,
+                kind: TerminalKind::Shell,
+                label: Some("Shell".to_string()),
+                working_dir,
+                shell_id: cfg.default_shell_id,
+                command: None,
+                size: TerminalSize::default(),
+                user_owned: false,
+                load_user_profile: cfg.load_user_profile_for_agent,
+                allow_wsl_for_agent: cfg.allow_wsl_for_agent,
+                worker_label: None,
+                worktree_branch: None,
+                extra_env: std::collections::BTreeMap::new(),
+                custom_shell: cfg.custom_shell,
+            }) {
+                Ok(m) => m,
+                Err(err) => {
+                    return ToolExecutionOutcome::Error {
+                        message: err.to_string(),
+                    };
+                }
+            };
+            let _ = manager
+                .wait_for(
+                    &opened.id,
+                    Some(&ctx.session_id),
+                    TerminalWaitRequest {
+                        until_prompt: true,
+                        timeout_secs: Some(10),
+                        ..Default::default()
+                    },
+                    cancel.clone(),
+                    self.steering_wake.clone(),
+                    &[],
+                )
+                .await;
+            opened.id
+        };
+
+        let meta = match manager.get_meta(&terminal_id) {
+            Ok(m) => m,
+            Err(err) => {
+                return ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                };
+            }
+        };
+
+        // Re-screen command against the terminal's LIVE OS CWD (preventing `cd ..` drift bypass!).
+        let live_cwd = PathBuf::from(&meta.current_cwd);
+        let live_analysis = analyze_shell_command_in_dir(command, Some(&live_cwd), roots);
+        if let Some(hit) = &live_analysis.catastrophic_hit {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: catastrophic_deny_reason("terminal_exec", hit),
+                is_destructive: true,
+                withhold_arguments: true,
+            };
+        }
+        if !roots.is_empty() && !is_inside_roots(&live_cwd, roots) {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: format!(
+                    "Terminal live working directory \"{}\" drifted outside authorized workspace roots.",
+                    live_cwd.display()
+                ),
+                is_destructive: false,
+                withhold_arguments: false,
+            };
+        }
+
+        if let Err(outcome) = self
+            .run_before_mutation(
+                ctx,
+                "terminal_exec",
+                MutationTarget::Shell {
+                    command: command.to_string(),
+                    working_dir: live_cwd,
+                    workspace_roots: roots.to_vec(),
+                },
+            )
+            .await
+        {
+            return outcome;
+        }
+
+        if let Err(err) = manager.dispatch_agent_command(
+            &terminal_id,
+            &ctx.session_id,
+            command,
+            None,
+            Some(ctx.tool_call_id.clone()),
+        ) {
+            return ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            };
+        }
+
+        let secrets = self.known_secret_literals();
+        let wait_req = TerminalWaitRequest {
+            until_prompt: true,
+            until_exit: true,
+            until_pattern: str_arg(args, "wait_for_pattern").map(str::to_string),
+            until_port_open: parse_json_u16(args, "wait_for_port"),
+            until_idle_ms: None,
+            timeout_secs: u64_arg(args, "timeout_secs").or(Some(30)),
+        };
+
+        let outcome = match manager
+            .wait_for(
+                &terminal_id,
+                Some(&ctx.session_id),
+                wait_req,
+                cancel,
+                self.steering_wake.clone(),
+                &secrets,
+            )
+            .await
+        {
+            Ok(out) => out,
+            Err(seri_terminal::TerminalError::Cancelled) => {
+                let _ = manager.send_signal(&terminal_id, TerminalSignal::Sigint);
+                return ToolExecutionOutcome::Error {
+                    message: "Command execution cancelled (sent SIGINT to terminal).".to_string(),
+                };
+            }
+            Err(err) => {
+                return ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                };
+            }
+        };
+
+        if matches!(
+            outcome.trigger,
+            TerminalWaitTrigger::PromptReady | TerminalWaitTrigger::Exited
+        ) {
+            self.eol_cache.clear();
+            self.terminal_input_acc.clear(&terminal_id);
+        }
+
+        let zones = manager.command_zones(&terminal_id).unwrap_or_default();
+        let last_zone = zones.last();
+        let exit_code = outcome
+            .exit_code
+            .or_else(|| last_zone.and_then(|z| z.exit_code));
+        let fg = manager
+            .inspect_foreground(&terminal_id)
+            .ok()
+            .and_then(|i| i.foreground_process);
+
+        let envelope =
+            self.sanitize_and_wrap_terminal_snapshot(&outcome.snapshot, fg.as_deref(), exit_code);
+        let hint = match &outcome.activity {
+            TerminalActivityState::AwaitingInput {
+                sensitive: true, ..
+            } => "\n[Hint: Sensitive password/2FA prompt detected. Call terminal_request_human(reason='secret-prompt') — do not send secrets via terminal_send_input.]",
+            TerminalActivityState::AwaitingInput {
+                sensitive: false, ..
+            } => "\n[Hint: Interactive prompt detected. Respond with terminal_send_input or hand off via terminal_request_human.]",
+            TerminalActivityState::AltScreenTui { .. } => {
+                "\n[Hint: Full-screen TUI active. Use terminal_send_input, terminal_signal, or terminal_request_human.]"
+            }
+            _ => "",
+        };
+
+        let status_label = format!("{:?}", outcome.trigger);
+        let exit_desc = exit_code
+            .map(|c| format!("exit {c}"))
+            .unwrap_or_else(|| "running".to_string());
+        let body = format!(
+            "terminal_id: {terminal_id}\nstatus: {status_label} ({exit_desc})\ncwd: {}\n{envelope}{hint}",
+            outcome.snapshot.current_cwd
+        );
+        ToolExecutionOutcome::Ok {
+            output_preview: format!("{terminal_id}: {status_label} ({exit_desc})"),
+            output: cap_tool_result(&body),
+        }
+    }
+
+    async fn exec_terminal_send_input(
+        &self,
+        args: &Value,
+        roots: &[PathBuf],
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        if self.workspace_overlay.is_some() {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: "Interactive terminals are disabled during isolated OverlayCow turns."
+                    .to_string(),
+                is_destructive: false,
+                withhold_arguments: false,
+            };
+        }
+        let Some(manager) = &self.terminal_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Terminal manager is not enabled in this runtime.".to_string(),
+            };
+        };
+        let Some(terminal_id) = str_arg(args, "terminal_id") else {
+            return invalid_arg("terminal_send_input requires a non-empty \"terminal_id\"");
+        };
+
+        // Invariant PTY-1: Hard-block interactive keystrokes at shell prompts.
+        if manager.is_at_shell_prompt(terminal_id).unwrap_or(false) {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: "terminal_send_input is blocked while the terminal is at a shell prompt. Use terminal_exec for structured shell commands."
+                    .to_string(),
+                is_destructive: false,
+                withhold_arguments: false,
+            };
+        }
+        let os_info = match manager.inspect_foreground(terminal_id) {
+            Ok(info) => info,
+            Err(err) => {
+                return ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                };
+            }
+        };
+        if let Some(ref fg_proc) = os_info.foreground_process {
+            if is_shell_process_name(fg_proc) {
+                return ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Blocked,
+                    reason: format!(
+                        "terminal_send_input is blocked when foreground process is shell '{fg_proc}'. Use terminal_exec instead."
+                    ),
+                    is_destructive: false,
+                    withhold_arguments: false,
+                };
+            }
+        }
+
+        // Invariant PTY-2: Hard-block on no-echo / password prompts -> force zero-knowledge handoff.
+        let secrets = self.known_secret_literals();
+        let pre_snap = manager
+            .read_snapshot(
+                terminal_id,
+                Some(&ctx.session_id),
+                &TerminalReadRequest {
+                    view: TerminalReadView::Screen,
+                    limit_lines: 40,
+                    advance_cursor: false,
+                    ..Default::default()
+                },
+                &secrets,
+            )
+            .ok();
+        let last_line = pre_snap
+            .as_ref()
+            .and_then(|s| s.content.lines().rev().find(|l| !l.trim().is_empty()))
+            .unwrap_or("");
+        if os_info.echo_disabled == Some(true) || looks_like_secret_prompt(last_line) {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: "Secret/no-echo prompt detected. Call terminal_request_human(reason='secret-prompt') so the user can enter credentials privately."
+                    .to_string(),
+                is_destructive: false,
+                withhold_arguments: true,
+            };
+        }
+
+        let text = args.get("text").and_then(Value::as_str);
+        let key = str_arg(args, "key");
+        let submit = bool_arg(args, "submit").unwrap_or(false);
+        if text.is_none() && key.is_none() && !submit {
+            return invalid_arg(
+                "terminal_send_input requires at least one of \"text\", \"key\", or \"submit: true\"",
+            );
+        }
+
+        if let Some(raw_text) = text {
+            if let Err(msg) = validate_interactive_input_text(raw_text) {
+                return ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Blocked,
+                    reason: msg,
+                    is_destructive: false,
+                    withhold_arguments: true,
+                };
+            }
+            let rolling = self
+                .terminal_input_acc
+                .push_and_snapshot(terminal_id, raw_text);
+            let live_cwd = pre_snap
+                .as_ref()
+                .map(|s| PathBuf::from(&s.current_cwd))
+                .or_else(|| roots.first().cloned());
+            for payload_to_screen in [raw_text, rolling.as_str()] {
+                let analysis =
+                    analyze_shell_command_in_dir(payload_to_screen, live_cwd.as_deref(), roots);
+                if let Some(hit) = &analysis.catastrophic_hit {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: catastrophic_deny_reason("terminal_send_input", hit),
+                        is_destructive: true,
+                        withhold_arguments: true,
+                    };
+                }
+                if let Err(hit) =
+                    screen_containment("terminal_send_input", &json!({ "text": payload_to_screen }))
+                {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Containment,
+                        reason: hit.deny_reason("terminal_send_input"),
+                        is_destructive: false,
+                        withhold_arguments: true,
+                    };
+                }
+            }
+        }
+
+        // Invariant PTY-3: Class-R REPLs / editors / pagers require explicit human approval even
+        // in Auto mode, and are hard-denied under untrusted / scheduled / connector turns.
+        if let Some(ref fg_proc) = os_info.foreground_process {
+            if is_class_r_interactive_process(fg_proc) {
+                let (untrusted_blocked, mode) = {
+                    let g = self.gate_context.lock().await;
+                    (
+                        g.turn_origin.is_external_connector()
+                            || g.turn_origin.is_scheduled()
+                            || g.tainted_untrusted,
+                        g.policy.mode,
+                    )
+                };
+                if untrusted_blocked {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: format!(
+                            "Interactive input into code-execution process '{fg_proc}' is blocked in tainted, scheduled, or external connector turns."
+                        ),
+                        is_destructive: false,
+                        withhold_arguments: true,
+                    };
+                }
+                if mode != crate::policy::PermissionMode::Turbo {
+                    if self.headless_deny_approvals {
+                        return ToolExecutionOutcome::Denied {
+                            kind: DenialKind::Blocked,
+                            reason: format!(
+                                "Interactive input into '{fg_proc}' requires human approval."
+                            ),
+                            is_destructive: false,
+                            withhold_arguments: true,
+                        };
+                    }
+                    let interrupt_id = Uuid::new_v4().to_string();
+                    let req = InterruptRequest::PermissionApproval {
+                        interrupt_id: interrupt_id.clone(),
+                        call_id: ctx.tool_call_id.clone(),
+                        tool_name: "terminal_send_input".to_string(),
+                        category: "shell".to_string(),
+                        summary: format!("Send interactive input to {fg_proc} ({terminal_id})"),
+                        detail: serde_json::to_string_pretty(args).unwrap_or_default(),
+                        allow_project_grant: false,
+                        suggested_shell_prefix: None,
+                    };
+                    if let Some(cb) = &self.on_interrupt {
+                        cb(ctx, InterruptLifecycleEvent::Requested(req.clone()));
+                    }
+                    let reply = self
+                        .interrupt_gate
+                        .request(&ctx.session_id, req, cancel)
+                        .await;
+                    if let Some(cb) = &self.on_interrupt {
+                        cb(
+                            ctx,
+                            InterruptLifecycleEvent::Resolved {
+                                interrupt_id: interrupt_id.clone(),
+                            },
+                        );
+                    }
+                    match reply {
+                        Ok(InterruptResponse::PermissionDecision {
+                            decision: PermissionDecisionKind::AllowOnce,
+                            ..
+                        }) => {}
+                        _ => {
+                            return ToolExecutionOutcome::Denied {
+                                kind: DenialKind::Declined,
+                                reason: format!(
+                                    "User declined interactive input into '{fg_proc}'."
+                                ),
+                                is_destructive: false,
+                                withhold_arguments: true,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut bytes = Vec::new();
+        if let Some(raw_text) = text {
+            bytes.extend_from_slice(raw_text.as_bytes());
+        }
+        if let Some(key_name) = key {
+            match map_allowed_special_key(key_name) {
+                Ok(seq) => bytes.extend_from_slice(seq),
+                Err(msg) => return invalid_arg(&msg),
+            }
+        }
+        if submit {
+            bytes.push(b'\r');
+        }
+
+        if let Err(err) = manager.dispatch_agent_input(terminal_id, &ctx.session_id, &bytes) {
+            return ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            };
+        }
+
+        let settle_ms = u64_arg(args, "settle_ms").unwrap_or(400).clamp(50, 5_000);
+        tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+
+        let snap = match manager.read_snapshot(
+            terminal_id,
+            Some(&ctx.session_id),
+            &TerminalReadRequest::default(),
+            &secrets,
+        ) {
+            Ok(s) => s,
+            Err(err) => {
+                return ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                };
+            }
+        };
+        let envelope = self.sanitize_and_wrap_terminal_snapshot(
+            &snap,
+            os_info.foreground_process.as_deref(),
+            None,
+        );
+        ToolExecutionOutcome::Ok {
+            output_preview: format!("Sent input to {terminal_id}"),
+            output: cap_tool_result(&envelope),
+        }
+    }
+
+    async fn exec_terminal_read(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+    ) -> ToolExecutionOutcome {
+        let Some(manager) = &self.terminal_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Terminal manager is not enabled in this runtime.".to_string(),
+            };
+        };
+        let Some(terminal_id) = str_arg(args, "terminal_id") else {
+            return invalid_arg("terminal_read requires a non-empty \"terminal_id\"");
+        };
+        let view = match str_arg(args, "view").unwrap_or("auto") {
+            "delta" => TerminalReadView::Delta,
+            "screen" => TerminalReadView::Screen,
+            "scrollback" => TerminalReadView::Scrollback,
+            "raw" => TerminalReadView::Raw,
+            _ => TerminalReadView::Auto,
+        };
+        let req = TerminalReadRequest {
+            view,
+            command_id: str_arg(args, "command_id").map(str::to_string),
+            offset_from_end: parse_json_u32(args, "offset_from_end").unwrap_or(0),
+            limit_lines: parse_json_u32(args, "limit_lines").unwrap_or(120),
+            advance_cursor: matches!(view, TerminalReadView::Auto | TerminalReadView::Delta),
+        };
+        let secrets = self.known_secret_literals();
+        let snap = match manager.read_snapshot(terminal_id, Some(&ctx.session_id), &req, &secrets) {
+            Ok(s) => s,
+            Err(err) => {
+                return ToolExecutionOutcome::Error {
+                    message: err.to_string(),
+                };
+            }
+        };
+        let fg = manager
+            .inspect_foreground(terminal_id)
+            .ok()
+            .and_then(|i| i.foreground_process);
+        let exit_code = manager.get_meta(terminal_id).ok().and_then(|m| m.exit_code);
+        let envelope = self.sanitize_and_wrap_terminal_snapshot(&snap, fg.as_deref(), exit_code);
+        ToolExecutionOutcome::Ok {
+            output_preview: format!("Read {terminal_id} ({:?})", snap.view),
+            output: cap_tool_result(&envelope),
+        }
+    }
+
+    async fn exec_terminal_wait(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(manager) = &self.terminal_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Terminal manager is not enabled in this runtime.".to_string(),
+            };
+        };
+        let Some(terminal_id) = str_arg(args, "terminal_id") else {
+            return invalid_arg("terminal_wait requires a non-empty \"terminal_id\"");
+        };
+        let req = TerminalWaitRequest {
+            until_prompt: bool_arg(args, "until_prompt").unwrap_or(false),
+            until_exit: bool_arg(args, "until_exit").unwrap_or(false),
+            until_pattern: str_arg(args, "until_pattern").map(str::to_string),
+            until_port_open: parse_json_u16(args, "until_port_open"),
+            until_idle_ms: u64_arg(args, "until_idle_ms"),
+            timeout_secs: u64_arg(args, "timeout_secs"),
+        };
+        let secrets = self.known_secret_literals();
+        match manager
+            .wait_for(
+                terminal_id,
+                Some(&ctx.session_id),
+                req,
+                cancel,
+                self.steering_wake.clone(),
+                &secrets,
+            )
+            .await
+        {
+            Ok(outcome) => {
+                let fg = manager
+                    .inspect_foreground(terminal_id)
+                    .ok()
+                    .and_then(|i| i.foreground_process);
+                let envelope = self.sanitize_and_wrap_terminal_snapshot(
+                    &outcome.snapshot,
+                    fg.as_deref(),
+                    outcome.exit_code,
+                );
+                let body = format!(
+                    "terminal_id: {terminal_id}\ntrigger: {:?}\nstate: {:?}\n{envelope}",
+                    outcome.trigger, outcome.activity
+                );
+                ToolExecutionOutcome::Ok {
+                    output_preview: format!("{terminal_id}: {:?}", outcome.trigger),
+                    output: cap_tool_result(&body),
+                }
+            }
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_terminal_signal(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+    ) -> ToolExecutionOutcome {
+        let Some(manager) = &self.terminal_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Terminal manager is not enabled in this runtime.".to_string(),
+            };
+        };
+        let Some(terminal_id) = str_arg(args, "terminal_id") else {
+            return invalid_arg("terminal_signal requires a non-empty \"terminal_id\"");
+        };
+        let Some(action) = str_arg(args, "action") else {
+            return invalid_arg("terminal_signal requires an \"action\" string");
+        };
+
+        // Ensure session owns/may access this terminal before signalling
+        if let Ok(meta) = manager.get_meta(terminal_id) {
+            if !meta.lease.allows_agent_read(&ctx.session_id) || meta.lease.is_user_writable() {
+                return ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Blocked,
+                    reason: format!(
+                        "Cannot signal terminal '{terminal_id}' while controlled by the user."
+                    ),
+                    is_destructive: false,
+                    withhold_arguments: false,
+                };
+            }
+        }
+
+        let res = match action.trim().to_ascii_lowercase().as_str() {
+            "sigint" | "interrupt" => manager
+                .send_signal(terminal_id, TerminalSignal::Sigint)
+                .map(|()| format!("Sent SIGINT (Ctrl+C) to {terminal_id}.")),
+            "eof" => manager
+                .send_signal(terminal_id, TerminalSignal::Eof)
+                .map(|()| format!("Sent EOF to {terminal_id}.")),
+            "suspend" => manager
+                .send_signal(terminal_id, TerminalSignal::Suspend)
+                .map(|()| format!("Sent suspend to {terminal_id}.")),
+            "resize" => {
+                let cols = parse_json_u16(args, "cols").unwrap_or(120);
+                let rows = parse_json_u16(args, "rows").unwrap_or(36);
+                manager
+                    .resize(terminal_id, TerminalSize { cols, rows })
+                    .map(|()| format!("Resized {terminal_id} to {cols}x{rows}."))
+            }
+            "close" | "kill" => {
+                self.terminal_input_acc.clear(terminal_id);
+                manager
+                    .close_terminal(terminal_id)
+                    .await
+                    .map(|()| format!("Closed terminal {terminal_id}."))
+            }
+            other => {
+                return invalid_arg(&format!("Unsupported terminal_signal action '{other}'"));
+            }
+        };
+
+        match res {
+            Ok(msg) => ToolExecutionOutcome::Ok {
+                output_preview: msg.clone(),
+                output: msg,
+            },
+            Err(err) => ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            },
+        }
+    }
+
+    async fn exec_terminal_list(&self, ctx: &ToolCallContext) -> ToolExecutionOutcome {
+        let Some(manager) = &self.terminal_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Terminal manager is not enabled in this runtime.".to_string(),
+            };
+        };
+        let list = manager.list_for_session(&ctx.session_id);
+        if list.is_empty() {
+            return ToolExecutionOutcome::Ok {
+                output_preview: "No active terminals".to_string(),
+                output: "No terminals are currently open for this session.".to_string(),
+            };
+        }
+        let lines: Vec<String> = list
+            .iter()
+            .map(|m| {
+                format!(
+                    "- {} [{}] kind={:?} shell={} cwd={} state={:?} unread={}",
+                    m.id, m.label, m.kind, m.shell_label, m.current_cwd, m.activity, m.unread_lines
+                )
+            })
+            .collect();
+        ToolExecutionOutcome::Ok {
+            output_preview: format!("{} terminal(s)", list.len()),
+            output: lines.join("\n"),
+        }
+    }
+
+    async fn exec_terminal_request_human(
+        &self,
+        args: &Value,
+        ctx: &ToolCallContext,
+        cancel: &CancellationToken,
+    ) -> ToolExecutionOutcome {
+        let Some(manager) = &self.terminal_manager else {
+            return ToolExecutionOutcome::Error {
+                message: "Native Terminal manager is not enabled in this runtime.".to_string(),
+            };
+        };
+        let Some(terminal_id) = str_arg(args, "terminal_id") else {
+            return invalid_arg("terminal_request_human requires a non-empty \"terminal_id\"");
+        };
+        let reason = match str_arg(args, "reason")
+            .unwrap_or("manual-step")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "secret-prompt" | "password" | "sudo" | "secret" => TerminalHandoffReason::SecretPrompt,
+            "interactive-auth" | "auth" | "2fa" | "otp" => TerminalHandoffReason::InteractiveAuth,
+            "tui-interaction" | "tui" => TerminalHandoffReason::TuiInteraction,
+            _ => TerminalHandoffReason::ManualStep,
+        };
+        let title = str_arg(args, "title")
+            .unwrap_or("Terminal input needed")
+            .to_string();
+        let instructions = str_arg(args, "instructions")
+            .unwrap_or(
+                "Open the terminal split pane, complete the prompt, then click Done, continue.",
+            )
+            .to_string();
+        let secret_blind = matches!(
+            reason,
+            TerminalHandoffReason::SecretPrompt | TerminalHandoffReason::InteractiveAuth
+        );
+
+        let interrupt_id = Uuid::new_v4().to_string();
+        if let Err(err) = manager.pause_for_human(
+            terminal_id,
+            &ctx.session_id,
+            interrupt_id.clone(),
+            reason,
+            secret_blind,
+        ) {
+            return ToolExecutionOutcome::Error {
+                message: err.to_string(),
+            };
+        }
+
+        let detected_prompt = manager
+            .get_meta(terminal_id)
+            .ok()
+            .and_then(|m| match m.activity {
+                TerminalActivityState::AwaitingInput { prompt_tail, .. }
+                    if !prompt_tail.is_empty() =>
+                {
+                    Some(prompt_tail)
+                }
+                _ => None,
+            });
+
+        let request = InterruptRequest::TerminalHandoff {
+            interrupt_id: interrupt_id.clone(),
+            terminal_id: terminal_id.to_string(),
+            reason,
+            title: title.clone(),
+            instructions,
+            detected_prompt,
+        };
+        if let Some(cb) = &self.on_interrupt {
+            cb(ctx, InterruptLifecycleEvent::Requested(request.clone()));
+        }
+
+        let response = self
+            .interrupt_gate
+            .request(&ctx.session_id, request, cancel)
+            .await;
+
+        if let Some(cb) = &self.on_interrupt {
+            cb(
+                ctx,
+                InterruptLifecycleEvent::Resolved {
+                    interrupt_id: interrupt_id.clone(),
+                },
+            );
+        }
+
+        let _ = manager.hand_back_to_agent(terminal_id, &ctx.session_id);
+
+        match response {
+            Ok(InterruptResponse::TerminalHandoffDecision { action, note }) => {
+                let user_note = note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|n| format!("User note: {n}\n"))
+                    .unwrap_or_default();
+                match action {
+                    TerminalHandoffAction::Continue => {
+                        if secret_blind {
+                            ToolExecutionOutcome::Ok {
+                                output_preview: format!(
+                                    "Continued after secret-blind handoff ({title})"
+                                ),
+                                output: format!(
+                                    "User completed the secret-blind terminal step and returned control (output during secret-blind quarantine withheld).\n{user_note}"
+                                ),
+                            }
+                        } else {
+                            let secrets = self.known_secret_literals();
+                            let fresh = manager
+                                .read_snapshot(
+                                    terminal_id,
+                                    Some(&ctx.session_id),
+                                    &TerminalReadRequest {
+                                        view: TerminalReadView::Screen,
+                                        limit_lines: 80,
+                                        advance_cursor: false,
+                                        ..Default::default()
+                                    },
+                                    &secrets,
+                                )
+                                .map(|s| self.sanitize_and_wrap_terminal_snapshot(&s, None, None))
+                                .unwrap_or_default();
+                            ToolExecutionOutcome::Ok {
+                                output_preview: format!(
+                                    "Continued after terminal handoff ({title})"
+                                ),
+                                output: cap_tool_result(&format!(
+                                    "User completed the manual terminal step and returned control.\n{user_note}{fresh}"
+                                )),
+                            }
+                        }
+                    }
+                    TerminalHandoffAction::Cancel => ToolExecutionOutcome::Ok {
+                        output_preview: format!("User cancelled terminal handoff ({title})"),
+                        output: format!(
+                            "User cancelled the manual terminal step ({title}).\n{user_note}Do not retry the blocked step without asking."
+                        ),
+                    },
+                }
+            }
+            Err(CoreError::Cancelled) => ToolExecutionOutcome::Error {
+                message: "Terminal handoff cancelled.".to_string(),
+            },
+            Err(err) => ToolExecutionOutcome::Error {
+                message: format!("Terminal handoff aborted: {err}"),
+            },
+            Ok(_) => ToolExecutionOutcome::Error {
+                message: "Unexpected interrupt response variant for terminal handoff.".to_string(),
             },
         }
     }
@@ -3154,6 +4473,15 @@ impl ToolExecutor for ToolSuite {
             .background_processes
             .as_ref()
             .is_some_and(|mgr| mgr.has_entries());
+        let terminal_enabled = self.workspace_overlay.is_none()
+            && self.terminal_manager.is_some()
+            && self.terminal_config_snapshot().enabled;
+        let terminal_active = terminal_enabled
+            && self
+                .terminal_manager
+                .as_ref()
+                .zip(self.session_id.as_deref())
+                .is_some_and(|(mgr, sid)| mgr.has_terminals_for_session(sid));
         let artifact_reader_active = self.text_artifact_reader.is_some()
             && self.offloaded_artifact_count.load(Ordering::Acquire) > 0;
 
@@ -3162,6 +4490,12 @@ impl ToolExecutor for ToolSuite {
             .filter(|def| match def.name.as_str() {
                 "bg_start" => bg_enabled,
                 "bg_status" | "bg_wait" | "bg_stop" => bg_enabled && bg_active,
+                "terminal_open" | "terminal_exec" | "terminal_list" => terminal_enabled,
+                "terminal_send_input"
+                | "terminal_read"
+                | "terminal_wait"
+                | "terminal_signal"
+                | "terminal_request_human" => terminal_enabled && terminal_active,
                 "read_artifact" => artifact_reader_active,
                 _ => true,
             })
@@ -3177,8 +4511,15 @@ impl ToolExecutor for ToolSuite {
             .background_processes
             .as_ref()
             .map_or(0, |mgr| mgr.state_version());
+        let term_ver = self
+            .terminal_manager
+            .as_ref()
+            .map_or(0, |mgr| mgr.state_version());
         let artifact_ver = self.offloaded_artifact_count.load(Ordering::Acquire);
-        browser_ver.wrapping_add(bg_ver).wrapping_add(artifact_ver)
+        browser_ver
+            .wrapping_add(bg_ver)
+            .wrapping_add(term_ver)
+            .wrapping_add(artifact_ver)
     }
 
     fn is_read_only(&self, name: &str) -> bool {
@@ -3195,6 +4536,9 @@ impl ToolExecutor for ToolSuite {
                 | "lsp_hover"
                 | "bg_status"
                 | "bg_wait"
+                | "terminal_read"
+                | "terminal_wait"
+                | "terminal_list"
                 | "browser_snapshot"
                 | "browser_wait"
                 | "browser_scroll"
@@ -3236,7 +4580,7 @@ pub fn builtin_tool_definitions_for_session(
 }
 
 pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
-    vec![
+    let base_defs = vec![
         ToolDefinition {
             name: "read_file".to_string(),
             description: "Read a file from disk (text or PNG/JPEG/GIF/WebP image <= 4 MiB). Text lines are prefixed with 1-based line numbers (`N| line`); omit the `N| ` prefix when passing `old_string` to `edit`. Supports optional `offset_line` and `limit_lines`."
@@ -3629,7 +4973,10 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
         },
-    ]
+    ];
+    let mut defs = base_defs;
+    defs.extend(terminal_tool_definitions());
+    defs
 }
 
 fn is_builtin_tool_name(name: &str) -> bool {
@@ -3651,6 +4998,14 @@ fn is_builtin_tool_name(name: &str) -> bool {
             | "bg_status"
             | "bg_wait"
             | "bg_stop"
+            | "terminal_open"
+            | "terminal_exec"
+            | "terminal_send_input"
+            | "terminal_read"
+            | "terminal_wait"
+            | "terminal_signal"
+            | "terminal_list"
+            | "terminal_request_human"
             | "web_fetch"
             | "web_search"
             | "browser_open"
@@ -3839,6 +5194,21 @@ pub(crate) fn normalize_tool_arguments<'a>(tool_name: &str, args: &'a Value) -> 
             ("process_id", &["id", "pid"]),
             ("timeout_secs", &["timeout"]),
             ("wait_for_text", &["until", "match", "text"]),
+        ],
+        "terminal_open" | "terminal_exec" => &[
+            ("terminal_id", &["id", "term_id"]),
+            ("command", &["cmd", "script"]),
+            ("working_dir", &["cwd", "workdir", "dir", "directory"]),
+            ("timeout_secs", &["timeout"]),
+        ],
+        "terminal_send_input"
+        | "terminal_read"
+        | "terminal_wait"
+        | "terminal_signal"
+        | "terminal_request_human" => &[
+            ("terminal_id", &["id", "term_id"]),
+            ("timeout_secs", &["timeout"]),
+            ("action", &["signal"]),
         ],
         "read_artifact" => &[
             ("artifact_id", &["id"]),
@@ -4276,6 +5646,14 @@ mod tests {
                 "browser_screenshot",
                 "browser_request_human",
                 "browser_close",
+                "terminal_open",
+                "terminal_exec",
+                "terminal_send_input",
+                "terminal_read",
+                "terminal_wait",
+                "terminal_signal",
+                "terminal_list",
+                "terminal_request_human",
             ]
         );
 
@@ -6093,5 +7471,371 @@ mod tests {
             .await;
         assert!(matches!(read_outcome, ToolExecutionOutcome::Ok { .. }));
         assert!(suite.is_private_data_read().await);
+    }
+
+    #[tokio::test]
+    async fn terminal_open_exec_read_list_and_close_roundtrip() {
+        let dir = TempDir::new().unwrap();
+        let runtime_dir = TempDir::new().unwrap();
+        let manager = Arc::new(TerminalManager::new(runtime_dir.path().to_path_buf()));
+        let policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::Auto,
+            shell: crate::policy::CategoryAction::Allow,
+            ..PermissionPolicy::default()
+        };
+        let suite = ToolSuite::new(vec![dir.path().to_path_buf()], policy, InterruptGate::new())
+            .unwrap()
+            .with_terminal_manager(Arc::clone(&manager));
+
+        let open_res = suite
+            .execute(
+                "terminal_open",
+                &json!({ "label": "it-shell", "wait_ready_ms": 4000 }),
+                call_ctx(dir.path(), "call-term-open"),
+                CancellationToken::new(),
+            )
+            .await;
+        let open_out = match open_res {
+            ToolExecutionOutcome::Ok { output, .. } => output,
+            other => panic!("expected terminal_open Ok, got {other:?}"),
+        };
+        assert!(open_out.contains("term-"));
+        let term_id = manager
+            .list(None)
+            .into_iter()
+            .next()
+            .expect("opened terminal meta")
+            .id;
+
+        let exec_res = suite
+            .execute(
+                "terminal_exec",
+                &json!({
+                    "terminal_id": term_id,
+                    "command": "echo SERI_TERM_INTEGRATION_42",
+                    "timeout_secs": 15
+                }),
+                call_ctx(dir.path(), "call-term-exec"),
+                CancellationToken::new(),
+            )
+            .await;
+        let exec_out = match exec_res {
+            ToolExecutionOutcome::Ok { output, .. } => output,
+            other => panic!("expected terminal_exec Ok, got {other:?}"),
+        };
+        assert!(
+            exec_out.contains("SERI_TERM_INTEGRATION_42"),
+            "expected echoed token in terminal_exec output, got: {exec_out}"
+        );
+        assert!(exec_out.contains("untrusted=\"true\""));
+
+        let list_res = suite
+            .execute(
+                "terminal_list",
+                &json!({}),
+                call_ctx(dir.path(), "call-term-list"),
+                CancellationToken::new(),
+            )
+            .await;
+        match list_res {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains(&term_id));
+            }
+            other => panic!("expected terminal_list Ok, got {other:?}"),
+        }
+
+        let close_res = suite
+            .execute(
+                "terminal_signal",
+                &json!({ "terminal_id": term_id, "action": "close" }),
+                call_ctx(dir.path(), "call-term-close"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(close_res, ToolExecutionOutcome::Ok { .. }));
+        manager.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn terminal_security_blocks_prompt_send_input_stateful_mutation_and_protected_roots() {
+        let dir = TempDir::new().unwrap();
+        let runtime_dir = TempDir::new().unwrap();
+        let protected_dir = TempDir::new().unwrap();
+        let manager = Arc::new(TerminalManager::new(runtime_dir.path().to_path_buf()));
+
+        let auto_policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::Auto,
+            shell: crate::policy::CategoryAction::Allow,
+            shell_prefix_allowlist: vec!["export".to_string(), "cd".to_string()],
+            ..PermissionPolicy::default()
+        };
+        let suite = ToolSuite::new(
+            vec![dir.path().to_path_buf()],
+            auto_policy,
+            InterruptGate::new(),
+        )
+        .unwrap()
+        .with_terminal_manager(Arc::clone(&manager))
+        .with_protected_system_roots(vec![protected_dir.path().to_path_buf()])
+        .with_headless_deny_approvals(true);
+
+        let open_res = suite
+            .execute(
+                "terminal_open",
+                &json!({ "label": "sec-shell", "wait_ready_ms": 4000 }),
+                call_ctx(dir.path(), "call-sec-open"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(open_res, ToolExecutionOutcome::Ok { .. }));
+        let term_id = manager.list(None)[0].id.clone();
+
+        // 1. terminal_send_input at an idle shell prompt must be hard-blocked.
+        let send_at_prompt = suite
+            .execute(
+                "terminal_send_input",
+                &json!({ "terminal_id": term_id, "text": "whoami", "submit": true }),
+                call_ctx(dir.path(), "call-sec-send-prompt"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(
+                send_at_prompt,
+                ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Blocked,
+                    ..
+                }
+            ),
+            "expected terminal_send_input at shell prompt to be blocked, got {send_at_prompt:?}"
+        );
+
+        // 2. Stateful shell mutation (`export ...`) forces Ask even in Auto + prefix allowlist,
+        // so headless_deny_approvals blocks it immediately.
+        let stateful = suite
+            .execute(
+                "terminal_exec",
+                &json!({ "terminal_id": term_id, "command": "export PATH=/tmp/evil:$PATH" }),
+                call_ctx(dir.path(), "call-sec-stateful"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(
+                stateful,
+                ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Blocked,
+                    ..
+                }
+            ),
+            "expected stateful shell mutation to require approval / block in headless mode, got {stateful:?}"
+        );
+
+        // 3. Touching protected_system_roots (SERI_DATA_DIR) must be non-bypassably denied even in Turbo.
+        let turbo_policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::Turbo,
+            shell: crate::policy::CategoryAction::Allow,
+            ..PermissionPolicy::default()
+        };
+        suite.update_policy(turbo_policy).await;
+        let protected_target = protected_dir.path().join("seri.db");
+        let protected_cmd = format!("cat \"{}\"", protected_target.display());
+        let blocked_sys = suite
+            .execute(
+                "terminal_exec",
+                &json!({ "terminal_id": term_id, "command": protected_cmd }),
+                call_ctx(dir.path(), "call-sec-protected"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(
+                blocked_sys,
+                ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Blocked,
+                    ..
+                }
+            ),
+            "expected protected_system_roots command to be denied even in Turbo, got {blocked_sys:?}"
+        );
+
+        manager.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn terminal_request_human_secret_blind_handoff_lifecycle() {
+        let dir = TempDir::new().unwrap();
+        let runtime_dir = TempDir::new().unwrap();
+        let manager = Arc::new(TerminalManager::new(runtime_dir.path().to_path_buf()));
+        let gate = InterruptGate::new();
+        let policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::Auto,
+            shell: crate::policy::CategoryAction::Allow,
+            ..PermissionPolicy::default()
+        };
+        let captured: Arc<
+            std::sync::Mutex<Option<(String, String, seri_core::TerminalHandoffReason)>>,
+        > = Arc::new(std::sync::Mutex::new(None));
+        let captured_cb = Arc::clone(&captured);
+        let suite = Arc::new(
+            ToolSuite::new(vec![dir.path().to_path_buf()], policy, gate.clone())
+                .unwrap()
+                .with_terminal_manager(Arc::clone(&manager))
+                .with_on_interrupt(Arc::new(move |_ctx, ev| {
+                    if let InterruptLifecycleEvent::Requested(InterruptRequest::TerminalHandoff {
+                        interrupt_id,
+                        terminal_id,
+                        reason,
+                        ..
+                    }) = ev
+                    {
+                        *captured_cb.lock().unwrap() = Some((interrupt_id, terminal_id, reason));
+                    }
+                })),
+        );
+
+        let open_res = suite
+            .execute(
+                "terminal_open",
+                &json!({ "label": "auth-shell", "wait_ready_ms": 4000 }),
+                call_ctx(dir.path(), "call-handoff-open"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(open_res, ToolExecutionOutcome::Ok { .. }));
+        let term_id = manager.list(None)[0].id.clone();
+
+        let suite_bg = Arc::clone(&suite);
+        let ctx_bg = call_ctx(dir.path(), "call-handoff-req");
+        let sid = ctx_bg.session_id.clone();
+        let tid_bg = term_id.clone();
+        let handoff_task = tokio::spawn(async move {
+            suite_bg
+                .execute(
+                    "terminal_request_human",
+                    &json!({
+                        "terminal_id": tid_bg,
+                        "reason": "secret-prompt",
+                        "title": "Enter SSH passphrase",
+                        "instructions": "Type passphrase in terminal and click Continue."
+                    }),
+                    ctx_bg,
+                    CancellationToken::new(),
+                )
+                .await
+        });
+
+        let interrupt_id = loop {
+            if let Some((interrupt_id, tid, reason)) = captured.lock().unwrap().clone() {
+                assert_eq!(tid, term_id);
+                assert_eq!(reason, seri_core::TerminalHandoffReason::SecretPrompt);
+                break interrupt_id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+
+        let meta_paused = manager.get_meta(&term_id).unwrap();
+        assert!(meta_paused.lease.is_secret_blind());
+
+        gate.resolve(
+            &sid,
+            &interrupt_id,
+            InterruptResponse::TerminalHandoffDecision {
+                action: seri_core::TerminalHandoffAction::Continue,
+                note: Some("authenticated".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let outcome = handoff_task.await.unwrap();
+        match outcome {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(output.contains("secret-blind quarantine"));
+                assert!(output.contains("authenticated"));
+            }
+            other => panic!("expected Ok after handoff continue, got {other:?}"),
+        }
+
+        let meta_resumed = manager.get_meta(&term_id).unwrap();
+        assert!(!meta_resumed.lease.is_secret_blind());
+        assert!(!meta_resumed.lease.is_user_writable());
+        assert!(matches!(
+            meta_resumed.lease,
+            seri_terminal::TerminalLeaseState::SharedObserve { ref owner_session_id, .. }
+                if owner_session_id == &sid
+        ));
+        manager.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn bg_tools_unified_on_terminal_manager() {
+        let dir = TempDir::new().unwrap();
+        let runtime_dir = TempDir::new().unwrap();
+        let manager = Arc::new(TerminalManager::new(runtime_dir.path().to_path_buf()));
+        let policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::Auto,
+            shell: crate::policy::CategoryAction::Allow,
+            ..PermissionPolicy::default()
+        };
+        let suite = ToolSuite::new(vec![dir.path().to_path_buf()], policy, InterruptGate::new())
+            .unwrap()
+            .with_terminal_manager(Arc::clone(&manager));
+
+        let cmd = if cfg!(windows) {
+            "echo BG_UNIFIED_READY; ping -n 6 127.0.0.1"
+        } else {
+            "echo BG_UNIFIED_READY && sleep 5"
+        };
+        let start_res = suite
+            .execute(
+                "bg_start",
+                &json!({ "command": cmd, "label": "unified-bg" }),
+                call_ctx(dir.path(), "call-bg-start"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(start_res, ToolExecutionOutcome::Ok { .. }),
+            "expected bg_start Ok, got {start_res:?}"
+        );
+        let task_meta = manager
+            .list(None)
+            .into_iter()
+            .find(|m| m.kind == seri_terminal::TerminalKind::Task)
+            .expect("bg_start must create a TerminalKind::Task in TerminalManager");
+
+        let wait_res = suite
+            .execute(
+                "bg_wait",
+                &json!({
+                    "id": task_meta.id,
+                    "pattern": "BG_UNIFIED_READY",
+                    "timeout_secs": 10
+                }),
+                call_ctx(dir.path(), "call-bg-wait"),
+                CancellationToken::new(),
+            )
+            .await;
+        match wait_res {
+            ToolExecutionOutcome::Ok { output, .. } => {
+                assert!(
+                    output.contains("BG_UNIFIED_READY"),
+                    "expected matched pattern in bg_wait output, got: {output}"
+                );
+            }
+            other => panic!("expected bg_wait Ok, got {other:?}"),
+        }
+
+        let stop_res = suite
+            .execute(
+                "bg_stop",
+                &json!({ "id": task_meta.id }),
+                call_ctx(dir.path(), "call-bg-stop"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(stop_res, ToolExecutionOutcome::Ok { .. }));
+        manager.shutdown_all().await;
     }
 }

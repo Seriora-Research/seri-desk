@@ -91,6 +91,7 @@ seri-connectors = { path = "crates/seri-connectors" }
 seri-extensions = { path = "crates/seri-extensions" }
 seri-providers = { path = "crates/seri-providers" }
 seri-storage = { path = "crates/seri-storage" }
+seri-terminal = { path = "crates/seri-terminal" }
 seri-tools = { path = "crates/seri-tools" }
 seri-voice = { path = "crates/seri-voice" }
 specta.workspace = true

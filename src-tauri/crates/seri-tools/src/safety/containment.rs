@@ -523,7 +523,22 @@ fn extract_payload(tool_name: &str, args_json: &Value) -> ExtractedPayload {
         let Some(obj) = args_json.as_object() else {
             return ExtractedPayload::Unparseable("unparseable shell arguments".to_string());
         };
-        let Some(command) = obj.get("command").and_then(Value::as_str) else {
+        let normalized_tool = tool_name.trim().to_ascii_lowercase();
+        let extracted = if normalized_tool == "terminal_signal" {
+            Some(
+                obj.get("action")
+                    .or_else(|| obj.get("signal"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+            )
+        } else if normalized_tool == "terminal_open" {
+            Some(obj.get("command").and_then(Value::as_str).unwrap_or(""))
+        } else if normalized_tool == "terminal_send_input" {
+            Some(obj.get("text").and_then(Value::as_str).unwrap_or(""))
+        } else {
+            obj.get("command").and_then(Value::as_str)
+        };
+        let Some(command) = extracted else {
             return ExtractedPayload::Unparseable(
                 "missing or non-string shell command".to_string(),
             );
