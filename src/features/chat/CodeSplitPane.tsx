@@ -517,7 +517,7 @@ export function CodeSplitPane() {
           <div
             role="alert"
             data-testid="code-split-error"
-            className="m-4 rounded-[10px] border border-[var(--ds-border-color)] bg-[var(--ds-danger-bg)]/50 px-3.5 py-2.5 text-[12px] text-[var(--ds-danger-text)]"
+            className="m-4 rounded-[10px] bg-[var(--ds-danger-bg)]/60 px-3.5 py-2.5 text-[12px] text-[var(--ds-danger-text)]"
           >
             {error}
           </div>

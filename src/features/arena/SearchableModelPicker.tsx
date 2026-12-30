@@ -83,7 +83,7 @@ export function SearchableModelPicker({
         aria-expanded={open}
         data-testid={testId}
         onClick={() => setOpen((prev) => !prev)}
-        className="ds-border ds-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] bg-[var(--ds-bg-elevated)] px-3 py-2 text-left transition-colors duration-150 hover:bg-[var(--ds-bg-hover)]"
+        className="ds-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-left transition-colors duration-150 hover:bg-[var(--ds-bg-hover)]"
       >
         <div className="flex min-w-0 items-center gap-2">
           {prefixLabel && (

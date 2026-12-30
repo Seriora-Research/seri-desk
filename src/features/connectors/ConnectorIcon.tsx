@@ -3,90 +3,73 @@ import { Link2 } from "lucide-react";
 export interface ConnectorBrandTheme {
   fg: string;
   tint: string;
-  border: string;
 }
 
 const DEFAULT_BRAND_THEME: ConnectorBrandTheme = {
   fg: "var(--ds-text-secondary)",
   tint: "var(--ds-bg-recessed)",
-  border: "var(--ds-border-color)",
 };
 
 export const CONNECTOR_BRAND_THEMES: Readonly<Record<string, ConnectorBrandTheme>> = {
   telegram: {
     fg: "#38BDF8",
     tint: "rgba(56, 189, 248, 0.14)",
-    border: "rgba(56, 189, 248, 0.28)",
   },
   slack: {
     fg: "#E879F9",
     tint: "rgba(232, 121, 249, 0.14)",
-    border: "rgba(232, 121, 249, 0.28)",
   },
   discord: {
     fg: "#818CF8",
     tint: "rgba(129, 140, 248, 0.14)",
-    border: "rgba(129, 140, 248, 0.28)",
   },
   whatsapp: {
     fg: "#4ADE80",
     tint: "rgba(74, 222, 128, 0.14)",
-    border: "rgba(74, 222, 128, 0.28)",
   },
   linear: {
     fg: "#818CF8",
     tint: "rgba(129, 140, 248, 0.14)",
-    border: "rgba(129, 140, 248, 0.28)",
   },
   github: {
     fg: "var(--ds-text-primary)",
-    tint: "var(--ds-bg-recessed)",
-    border: "var(--ds-border-strong)",
+    tint: "var(--ds-bg-hover)",
   },
   sentry: {
     fg: "#C084FC",
     tint: "rgba(192, 132, 252, 0.14)",
-    border: "rgba(192, 132, 252, 0.28)",
   },
   supabase: {
     fg: "#34D399",
     tint: "rgba(52, 211, 153, 0.14)",
-    border: "rgba(52, 211, 153, 0.28)",
   },
   "google-workspace": {
     fg: "#F87171",
     tint: "rgba(248, 113, 113, 0.14)",
-    border: "rgba(248, 113, 113, 0.28)",
   },
   vercel: {
     fg: "var(--ds-text-primary)",
-    tint: "var(--ds-bg-recessed)",
-    border: "var(--ds-border-strong)",
+    tint: "var(--ds-bg-hover)",
   },
   notion: {
     fg: "var(--ds-text-primary)",
-    tint: "var(--ds-bg-recessed)",
-    border: "var(--ds-border-strong)",
+    tint: "var(--ds-bg-hover)",
   },
   figma: {
     fg: "#FB7185",
     tint: "rgba(251, 113, 133, 0.14)",
-    border: "rgba(251, 113, 133, 0.28)",
   },
   cloudflare: {
     fg: "#FB923C",
     tint: "rgba(251, 146, 60, 0.14)",
-    border: "rgba(251, 146, 60, 0.28)",
   },
   posthog: {
     fg: "#60A5FA",
     tint: "rgba(96, 165, 250, 0.14)",
-    border: "rgba(96, 165, 250, 0.28)",
   },
   atlassian: {
     fg: "#60A5FA",
     tint: "rgba(96, 165, 250, 0.14)",
-    border: "rgba(96, 165, 250, 0.28)",
   },
 };
 
