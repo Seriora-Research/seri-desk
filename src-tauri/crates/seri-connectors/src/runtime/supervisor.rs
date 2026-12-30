@@ -42,6 +42,11 @@ pub struct BridgeRoutingPolicy {
     /// Allowlisted group/channel IDs (groups are ignored unless explicitly listed here AND sender is allowed).
     #[serde(default)]
     pub allowed_channel_ids: Vec<String>,
+    /// When true, messages in allowlisted non-DM channels must mention or reply to the bot
+    /// (bridge slash commands from authorized owners still pass). Defaults to `false` so
+    /// explicitly paired channels work directly without repeating `@bot` on every message.
+    #[serde(default)]
+    pub require_mention_in_channels: bool,
     /// Whether this bridge auto-trusts a 1:1 private platform channel (e.g. WhatsApp Agent Platform).
     #[serde(default)]
     pub implicit_private_owner: bool,
@@ -84,6 +89,23 @@ impl BridgeRoutingPolicy {
         self.implicit_private_owner || self.allowed_sender_ids.iter().any(|id| id == sender_id)
     }
 
+    /// Preferred default outbound destination: the owner's 1:1 DM if paired, otherwise
+    /// the first explicitly paired/allowlisted channel ID.
+    /// Security-sensitive `InterruptGate` approvals must still read `owner_dm_chat_id` directly.
+    pub fn default_chat_id(&self) -> Option<&str> {
+        self.owner_dm_chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.allowed_channel_ids
+                    .iter()
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+            })
+    }
+
     pub fn is_chat_allowed(&self, env: &InboundEnvelope) -> bool {
         if !self.is_sender_allowed(&env.sender_id) {
             return false;
@@ -91,12 +113,30 @@ impl BridgeRoutingPolicy {
         if env.is_direct_message {
             return true;
         }
-        env.mentions_bot
-            && self
-                .allowed_channel_ids
-                .iter()
-                .any(|cid| cid == &env.external_chat_id)
+        let channel_allowed = self
+            .allowed_channel_ids
+            .iter()
+            .any(|cid| cid == &env.external_chat_id);
+        if !channel_allowed {
+            return false;
+        }
+        if self.require_mention_in_channels {
+            return env.mentions_bot || is_bridge_slash_command(&env.text);
+        }
+        true
     }
+}
+
+fn is_bridge_slash_command(text: &str) -> bool {
+    let Some(first) = text.split_whitespace().next() else {
+        return false;
+    };
+    let base = first.split('@').next().unwrap_or(first);
+    base.eq_ignore_ascii_case("/new")
+        || base.eq_ignore_ascii_case("/cancel")
+        || base.eq_ignore_ascii_case("/status")
+        || base.eq_ignore_ascii_case("/threads")
+        || base.eq_ignore_ascii_case("/switch")
 }
 
 #[derive(Debug, Clone)]
@@ -375,6 +415,7 @@ impl ChatBridgeSupervisor {
                             &env.external_chat_id,
                             &env.sender_id,
                             env.sender_display_name.clone(),
+                            env.is_direct_message,
                             &env.text,
                         ) {
                             let target = OutboundTarget {
@@ -526,6 +567,8 @@ impl ChatBridgeSupervisor {
             .as_ref()
             .map(|b| BridgeRoutingPolicy::from_json(&b.routing_policy_json))
             .unwrap_or_default();
+        let had_no_paired_chats =
+            policy.owner_dm_chat_id.is_none() && policy.allowed_channel_ids.is_empty();
         if !policy
             .allowed_sender_ids
             .iter()
@@ -533,7 +576,22 @@ impl ChatBridgeSupervisor {
         {
             policy.allowed_sender_ids.push(candidate.sender_id.clone());
         }
-        policy.owner_dm_chat_id = Some(candidate.external_chat_id.clone());
+        if candidate.is_direct_message {
+            policy.owner_dm_chat_id = Some(candidate.external_chat_id.clone());
+        } else {
+            if !policy
+                .allowed_channel_ids
+                .iter()
+                .any(|cid| cid == &candidate.external_chat_id)
+            {
+                policy
+                    .allowed_channel_ids
+                    .push(candidate.external_chat_id.clone());
+            }
+            if policy.owner_dm_chat_id.as_deref() == Some(candidate.external_chat_id.as_str()) {
+                policy.owner_dm_chat_id = None;
+            }
+        }
 
         let target_project = project_id
             .map(str::trim)
@@ -541,6 +599,41 @@ impl ChatBridgeSupervisor {
             .or_else(|| existing.as_ref().map(|b| b.project_id.as_str()))
             .unwrap_or(GENERAL_PROJECT_ID)
             .to_string();
+
+        let existing_link = self
+            .db
+            .get_connector_session_link(account_id, &candidate.external_chat_id, "")
+            .ok()
+            .flatten();
+        let pending_unlinked = if existing_link.is_none() {
+            self.db
+                .find_unlinked_bridge_session(
+                    account_id,
+                    &candidate.connector_id,
+                    &target_project,
+                    policy.parent_session_for_project(&target_project),
+                    !had_no_paired_chats,
+                )
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        if let Some(ref unlinked) = pending_unlinked {
+            if let Some(ref pid) = unlinked.parent_session_id {
+                if policy
+                    .parent_session_for_project(&unlinked.project_id)
+                    .is_none()
+                {
+                    policy
+                        .parent_sessions_by_project
+                        .insert(unlinked.project_id.clone(), pid.clone());
+                }
+                if policy.parent_session_id.is_none() {
+                    policy.parent_session_id = Some(pid.clone());
+                }
+            }
+        }
 
         let routing_policy_json = serde_json::to_string(&policy)
             .map_err(|err| ConnectorError::Protocol(err.to_string()))?;
@@ -557,19 +650,47 @@ impl ChatBridgeSupervisor {
                 routing_policy_json,
             })?;
 
+        if let Some(unlinked) = pending_unlinked {
+            if unlinked
+                .integration_thread
+                .as_ref()
+                .is_some_and(|meta| meta.account_id.is_none())
+            {
+                let _ = self
+                    .db
+                    .set_integration_thread_account_id(&unlinked.id, account_id);
+            }
+            let _ = self
+                .db
+                .upsert_connector_session_link(UpsertConnectorSessionLinkInput {
+                    account_id: account_id.to_string(),
+                    external_chat_id: candidate.external_chat_id.clone(),
+                    external_thread_id: String::new(),
+                    binding_id: saved.id.clone(),
+                    session_id: unlinked.id,
+                    last_inbound_msg_id: None,
+                    last_outbound_msg_id: None,
+                });
+        }
+
         if let Some(running) = self.running.lock().await.get(account_id) {
             let target = OutboundTarget {
                 external_chat_id: candidate.external_chat_id,
                 external_thread_id: None,
                 reply_to_message_id: None,
             };
+            let confirm_text = if candidate.is_direct_message {
+                "Paired with Seri Desktop. You can now send messages here."
+            } else if candidate.connector_id == "slack" {
+                "Paired this channel with Seri Desktop. Mention me here to chat."
+            } else {
+                "Paired this channel with Seri Desktop. You can now send messages here."
+            };
             let _ = running
                 .session
                 .send_message(
                     &target,
-                    OutboundMessage::plain(
-                        "Paired with Seri Desktop. You can now send messages here.",
-                    ),
+                    OutboundMessage::plain(confirm_text),
                     CancellationToken::new(),
                 )
                 .await;
@@ -830,12 +951,40 @@ async fn handle_inbound_message(
         return;
     };
 
-    let policy = BridgeRoutingPolicy::from_json(&binding.routing_policy_json);
+    let mut policy = BridgeRoutingPolicy::from_json(&binding.routing_policy_json);
     let target = OutboundTarget {
         external_chat_id: env.external_chat_id.clone(),
         external_thread_id: env.external_thread_id.clone(),
         reply_to_message_id: Some(env.external_message_id.clone()),
     };
+
+    // Self-heal legacy pairings where a server/group channel ID was stored in `owner_dm_chat_id`.
+    if !env.is_direct_message
+        && policy.is_sender_allowed(&env.sender_id)
+        && policy.owner_dm_chat_id.as_deref() == Some(env.external_chat_id.as_str())
+    {
+        policy.owner_dm_chat_id = None;
+        if !policy
+            .allowed_channel_ids
+            .iter()
+            .any(|cid| cid == &env.external_chat_id)
+        {
+            policy
+                .allowed_channel_ids
+                .push(env.external_chat_id.clone());
+        }
+        if let Ok(json_str) = serde_json::to_string(&policy) {
+            let _ = db.upsert_connector_binding(UpsertConnectorBindingInput {
+                id: Some(binding.id.clone()),
+                account_id: binding.account_id.clone(),
+                project_id: binding.project_id.clone(),
+                kind: binding.kind,
+                enabled: binding.enabled,
+                external_scope_json: binding.external_scope_json.clone(),
+                routing_policy_json: json_str,
+            });
+        }
+    }
 
     if !policy.is_chat_allowed(&env) {
         if env.is_direct_message && policy.allowed_sender_ids.is_empty() {
@@ -884,8 +1033,8 @@ async fn handle_inbound_message(
 
     // Zero-token slash commands for mobile control.
     if trimmed.eq_ignore_ascii_case("/new") {
-        if let Ok(Some(link)) =
-            db.get_connector_session_link(&env.account_id, &env.external_chat_id, &thread_key)
+        if let Some((link, _)) =
+            resolve_session_link(&db, &env.account_id, &env.external_chat_id, &thread_key)
         {
             let _ = db.delete_connector_session_link_by_session(&link.session_id);
         }
@@ -900,8 +1049,8 @@ async fn handle_inbound_message(
     }
 
     if trimmed.eq_ignore_ascii_case("/cancel") {
-        if let Ok(Some(link)) =
-            db.get_connector_session_link(&env.account_id, &env.external_chat_id, &thread_key)
+        if let Some((link, _)) =
+            resolve_session_link(&db, &env.account_id, &env.external_chat_id, &thread_key)
         {
             if let Ok(guard) = active_turns.lock() {
                 if let Some(tok) = guard.get(&link.session_id) {
@@ -920,10 +1069,8 @@ async fn handle_inbound_message(
     }
 
     if trimmed.eq_ignore_ascii_case("/status") {
-        let link = db
-            .get_connector_session_link(&env.account_id, &env.external_chat_id, &thread_key)
-            .ok()
-            .flatten();
+        let link = resolve_session_link(&db, &env.account_id, &env.external_chat_id, &thread_key)
+            .map(|(l, _)| l);
         let msg = match link {
             Some(l) => {
                 let sess_label = db
@@ -952,10 +1099,9 @@ async fn handle_inbound_message(
         let parents = db
             .list_switchboard_parent_sessions(&binding.project_id, 12)
             .unwrap_or_default();
-        let current_link = db
-            .get_connector_session_link(&env.account_id, &env.external_chat_id, &thread_key)
-            .ok()
-            .flatten();
+        let current_link =
+            resolve_session_link(&db, &env.account_id, &env.external_chat_id, &thread_key)
+                .map(|(l, _)| l);
         let current_parent_id = current_link
             .as_ref()
             .and_then(|l| db.get_session(&l.session_id).ok().flatten())
@@ -1061,10 +1207,20 @@ async fn handle_inbound_message(
             return;
         };
 
+        let switch_thread_key =
+            resolve_session_link(&db, &env.account_id, &env.external_chat_id, &thread_key)
+                .map(|(_, key)| key)
+                .unwrap_or_else(|| {
+                    if env.connector_id == "slack" && !env.is_direct_message {
+                        String::new()
+                    } else {
+                        thread_key.clone()
+                    }
+                });
         let _ = db.upsert_connector_session_link(UpsertConnectorSessionLinkInput {
             account_id: env.account_id.clone(),
             external_chat_id: env.external_chat_id.clone(),
-            external_thread_id: thread_key.clone(),
+            external_thread_id: switch_thread_key,
             binding_id: binding.id.clone(),
             session_id: child_id,
             last_inbound_msg_id: Some(env.external_message_id.clone()),
@@ -1147,7 +1303,7 @@ async fn handle_inbound_message(
 
     let mut routed_handle_prefix: Option<String> = None;
     let mut routed_one_shot_session: Option<(String, String)> = None;
-    if env.is_direct_message && message_body.starts_with('@') {
+    if message_body.starts_with('@') {
         if let Some((raw_handle, rest)) = parse_leading_handle_dispatch(&message_body) {
             if let Ok(Some(target_parent)) =
                 db.find_parent_session_by_handle(&binding.project_id, raw_handle)
@@ -1171,70 +1327,103 @@ async fn handle_inbound_message(
         }
     }
 
-    let (session_id, turn_project_id, persist_link) = if let Some((sid, pid)) =
+    let (session_id, turn_project_id, persist_link_thread_key) = if let Some((sid, pid)) =
         routed_one_shot_session
     {
-        let has_existing_link = db
-            .get_connector_session_link(&env.account_id, &env.external_chat_id, &thread_key)
+        let has_existing_link =
+            resolve_session_link(&db, &env.account_id, &env.external_chat_id, &thread_key)
+                .is_some();
+        let persist_key = (!has_existing_link).then(|| thread_key.clone());
+        (sid, pid, persist_key)
+    } else if let Some((link, matched_thread_key)) =
+        resolve_session_link(&db, &env.account_id, &env.external_chat_id, &thread_key)
+    {
+        let resolved_pid = db
+            .get_session(&link.session_id)
             .ok()
             .flatten()
-            .is_some();
-        (sid, pid, !has_existing_link)
+            .map(|s| s.project_id)
+            .unwrap_or_else(|| binding.project_id.clone());
+        (link.session_id, resolved_pid, Some(matched_thread_key))
     } else {
-        match db.get_connector_session_link(&env.account_id, &env.external_chat_id, &thread_key) {
-            Ok(Some(link)) => {
-                let resolved_pid = db
-                    .get_session(&link.session_id)
-                    .ok()
-                    .flatten()
-                    .map(|s| s.project_id)
-                    .unwrap_or_else(|| binding.project_id.clone());
-                (link.session_id, resolved_pid, true)
+        let resolved_parent = policy
+            .parent_session_for_project(&binding.project_id)
+            .and_then(|pid| db.get_session(pid).ok().flatten())
+            .filter(|s| s.project_id == binding.project_id)
+            .map(|s| s.id);
+        let default_link_thread_key = if env.connector_id == "slack" && !env.is_direct_message {
+            String::new()
+        } else {
+            thread_key.clone()
+        };
+        if let Ok(Some(unlinked)) = db.find_unlinked_bridge_session(
+            &env.account_id,
+            &env.connector_id,
+            &binding.project_id,
+            resolved_parent.as_deref(),
+            true,
+        ) {
+            if unlinked
+                .integration_thread
+                .as_ref()
+                .is_some_and(|meta| meta.account_id.is_none())
+            {
+                let _ = db.set_integration_thread_account_id(&unlinked.id, &env.account_id);
             }
-            _ => {
-                let sender_label = env.sender_display_name.as_deref().unwrap_or(&env.sender_id);
-                let resolved_parent = policy
-                    .parent_session_for_project(&binding.project_id)
-                    .and_then(|pid| db.get_session(pid).ok().flatten())
-                    .filter(|s| s.project_id == binding.project_id)
-                    .map(|s| s.id);
-                let title = if resolved_parent.is_some() {
-                    sender_label.to_string()
-                } else {
-                    format!("{} · {sender_label}", env.connector_id)
-                };
-                let Ok(created) =
-                    db.create_integration_thread_session(CreateIntegrationThreadInput {
-                        project_id: binding.project_id.clone(),
-                        parent_session_id: resolved_parent,
-                        title: Some(title),
-                        connector_id: env.connector_id.clone(),
-                        account_id: Some(env.account_id.clone()),
-                        kind: IntegrationThreadKind::Bridge,
-                        scope_label: sender_label.to_string(),
-                        scoped_tools_only: false,
-                        read_only: false,
-                        watch_interval_mins: None,
-                        model_provider: None,
-                        model_id: None,
-                        credential_kind: None,
-                        credential_id: None,
-                        reasoning_effort: None,
-                    })
-                else {
-                    return;
-                };
-                let _ = db.upsert_connector_session_link(UpsertConnectorSessionLinkInput {
-                    account_id: env.account_id.clone(),
-                    external_chat_id: env.external_chat_id.clone(),
-                    external_thread_id: thread_key.clone(),
-                    binding_id: binding.id.clone(),
-                    session_id: created.id.clone(),
-                    last_inbound_msg_id: Some(env.external_message_id.clone()),
-                    last_outbound_msg_id: None,
-                });
-                (created.id, binding.project_id.clone(), true)
-            }
+            let _ = db.upsert_connector_session_link(UpsertConnectorSessionLinkInput {
+                account_id: env.account_id.clone(),
+                external_chat_id: env.external_chat_id.clone(),
+                external_thread_id: default_link_thread_key.clone(),
+                binding_id: binding.id.clone(),
+                session_id: unlinked.id.clone(),
+                last_inbound_msg_id: Some(env.external_message_id.clone()),
+                last_outbound_msg_id: None,
+            });
+            (
+                unlinked.id,
+                unlinked.project_id,
+                Some(default_link_thread_key),
+            )
+        } else {
+            let sender_label = env.sender_display_name.as_deref().unwrap_or(&env.sender_id);
+            let title = if resolved_parent.is_some() {
+                sender_label.to_string()
+            } else {
+                format!("{} · {sender_label}", env.connector_id)
+            };
+            let Ok(created) = db.create_integration_thread_session(CreateIntegrationThreadInput {
+                project_id: binding.project_id.clone(),
+                parent_session_id: resolved_parent,
+                title: Some(title),
+                connector_id: env.connector_id.clone(),
+                account_id: Some(env.account_id.clone()),
+                kind: IntegrationThreadKind::Bridge,
+                scope_label: sender_label.to_string(),
+                scoped_tools_only: false,
+                read_only: false,
+                watch_interval_mins: None,
+                model_provider: None,
+                model_id: None,
+                credential_kind: None,
+                credential_id: None,
+                reasoning_effort: None,
+            }) else {
+                return;
+            };
+            let _ = db.upsert_connector_session_link(UpsertConnectorSessionLinkInput {
+                account_id: env.account_id.clone(),
+                external_chat_id: env.external_chat_id.clone(),
+                external_thread_id: thread_key.clone(),
+                binding_id: binding.id.clone(),
+                session_id: created.id.clone(),
+                last_inbound_msg_id: Some(env.external_message_id.clone()),
+                last_outbound_msg_id: None,
+            });
+            (
+                created.id,
+                binding.project_id.clone(),
+                Some(thread_key.clone()),
+            )
         }
     };
 
@@ -1323,11 +1512,11 @@ async fn handle_inbound_message(
             .flatten()
     };
 
-    if persist_link {
+    if let Some(link_thread_key) = persist_link_thread_key {
         let _ = db.upsert_connector_session_link(UpsertConnectorSessionLinkInput {
             account_id: env.account_id,
             external_chat_id: env.external_chat_id,
-            external_thread_id: thread_key,
+            external_thread_id: link_thread_key,
             binding_id: binding.id,
             session_id: session_id.clone(),
             last_inbound_msg_id: Some(env.external_message_id),
@@ -1351,6 +1540,24 @@ async fn handle_inbound_message(
         .collect();
     let digest = format!("{sender_label}: \"{user_snip}\" → {reply_snip}");
     let _ = db.update_integration_thread_digest(&session_id, &digest, true);
+}
+
+fn resolve_session_link(
+    db: &Database,
+    account_id: &str,
+    external_chat_id: &str,
+    thread_key: &str,
+) -> Option<(seri_storage::models::ConnectorSessionLinkRecord, String)> {
+    if let Ok(Some(link)) = db.get_connector_session_link(account_id, external_chat_id, thread_key)
+    {
+        return Some((link, thread_key.to_string()));
+    }
+    if !thread_key.is_empty() {
+        if let Ok(Some(link)) = db.get_connector_session_link(account_id, external_chat_id, "") {
+            return Some((link, String::new()));
+        }
+    }
+    None
 }
 
 fn parse_leading_handle_dispatch(text: &str) -> Option<(&str, &str)> {
@@ -1551,5 +1758,448 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].project_id, proj_b.id);
         assert!(list.iter().all(|s| s.integration_thread.is_none()));
+    }
+
+    #[test]
+    fn bridge_routing_policy_allows_paired_channels_and_respects_mention_flag() {
+        let mut policy = BridgeRoutingPolicy {
+            allowed_sender_ids: vec!["owner-1".to_string()],
+            owner_dm_chat_id: None,
+            allowed_channel_ids: vec!["chan-general".to_string()],
+            require_mention_in_channels: false,
+            ..Default::default()
+        };
+        assert_eq!(policy.default_chat_id(), Some("chan-general"));
+
+        let make_env =
+            |sender: &str, chat: &str, is_dm: bool, mentions: bool, text: &str| InboundEnvelope {
+                account_id: "acc-1".to_string(),
+                connector_id: "discord".to_string(),
+                external_event_id: "ev-1".to_string(),
+                external_message_id: "m-1".to_string(),
+                external_chat_id: chat.to_string(),
+                external_thread_id: None,
+                sender_id: sender.to_string(),
+                sender_display_name: Some("Lionel".to_string()),
+                is_direct_message: is_dm,
+                mentions_bot: mentions,
+                text: text.to_string(),
+                attachments: Vec::new(),
+                received_at_ms: 0,
+            };
+
+        // Paired owner in paired server channel works directly without @mention.
+        assert!(policy.is_chat_allowed(&make_env("owner-1", "chan-general", false, false, "Hola")));
+        // Paired owner in unpaired server channel stays blocked.
+        assert!(!policy.is_chat_allowed(&make_env("owner-1", "chan-other", false, true, "Hola")));
+        // Unauthorized user in paired server channel stays blocked (default-deny).
+        assert!(!policy.is_chat_allowed(&make_env(
+            "stranger-9",
+            "chan-general",
+            false,
+            true,
+            "Hola"
+        )));
+
+        // When require_mention_in_channels is enabled, plain chat requires mention/reply
+        // while bridge slash commands still pass for the authorized owner.
+        policy.require_mention_in_channels = true;
+        assert!(!policy.is_chat_allowed(&make_env(
+            "owner-1",
+            "chan-general",
+            false,
+            false,
+            "Hola"
+        )));
+        assert!(policy.is_chat_allowed(&make_env("owner-1", "chan-general", false, true, "Hola")));
+        assert!(policy.is_chat_allowed(&make_env(
+            "owner-1",
+            "chan-general",
+            false,
+            false,
+            "/threads"
+        )));
+    }
+
+    struct StubTurnBridge {
+        calls: Arc<Mutex<Vec<BridgedTurnRequest>>>,
+    }
+
+    impl TurnDispatchBridge for StubTurnBridge {
+        fn run_bridged_turn<'a>(
+            &'a self,
+            req: BridgedTurnRequest,
+            _on_event: Arc<dyn Fn(TurnEvent) + Send + Sync>,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'a, Result<BridgedTurnResult, String>> {
+            let calls = Arc::clone(&self.calls);
+            Box::pin(async move {
+                calls.lock().unwrap().push(req);
+                Ok(BridgedTurnResult {
+                    final_assistant_text: "Pong from Seri".to_string(),
+                })
+            })
+        }
+
+        fn resolve_interrupt<'a>(
+            &'a self,
+            _session_id: &'a str,
+            _interrupt_id: &'a str,
+            _response: InterruptResponse,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn emit_status_changed(&self, _event: ConnectorStatusChangedEvent) {}
+        fn emit_auth_progress(&self, _event: ConnectorAuthProgressEvent) {}
+    }
+
+    struct RecordingChannelSession {
+        sent: Arc<Mutex<Vec<(OutboundTarget, String)>>>,
+    }
+
+    impl ChannelSession for RecordingChannelSession {
+        fn send_message<'a>(
+            &'a self,
+            target: &'a OutboundTarget,
+            msg: OutboundMessage,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'a, Result<crate::traits::SentMessageReceipt, ConnectorError>> {
+            let sent = Arc::clone(&self.sent);
+            let target_owned = target.clone();
+            Box::pin(async move {
+                let idx = {
+                    let mut guard = sent.lock().unwrap();
+                    guard.push((target_owned, msg.text));
+                    guard.len()
+                };
+                Ok(crate::traits::SentMessageReceipt {
+                    external_message_id: format!("sent-{idx}"),
+                })
+            })
+        }
+
+        fn edit_message<'a>(
+            &'a self,
+            _target: &'a OutboundTarget,
+            _message_id: &'a str,
+            _msg: OutboundMessage,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'a, Result<(), ConnectorError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn channel_pairing_populates_allowed_channels_auto_links_subthread_and_routes_messages() {
+        let db = Database::open_in_memory().unwrap();
+        let secrets: Arc<dyn SecretStore> =
+            Arc::new(seri_storage::secrets::MemorySecretStore::new());
+        let http = reqwest::Client::new();
+        let oauth = OAuthSessionManager::new(Arc::clone(&secrets), http.clone());
+        let mcp = McpClient::new(http.clone());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bridge: Arc<dyn TurnDispatchBridge> = Arc::new(StubTurnBridge {
+            calls: Arc::clone(&calls),
+        });
+        let supervisor = ChatBridgeSupervisor::new(
+            Arc::new(ConnectorRegistry::with_builtins()),
+            db.clone(),
+            secrets,
+            oauth,
+            mcp,
+            http,
+            bridge.clone(),
+            true,
+        );
+
+        let account = db
+            .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+                id: Some("acc-disc".to_string()),
+                connector_id: "discord".to_string(),
+                label: "Discord".to_string(),
+                auth_kind: "bot-token".to_string(),
+                secret_id: "connector:discord:test".to_string(),
+                masked_hint: None,
+                external_identity_json: "{}".to_string(),
+                config_json: "{}".to_string(),
+                enabled: true,
+                status: "connected".to_string(),
+            })
+            .unwrap();
+
+        // User attached a `#releases` Discord sub-thread BEFORE pairing -> unlinked initially.
+        let parent = db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Revisar dominios".to_string()),
+            })
+            .unwrap();
+        let releases = db
+            .create_integration_thread_session(CreateIntegrationThreadInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                parent_session_id: Some(parent.id.clone()),
+                title: Some("#releases".to_string()),
+                connector_id: "discord".to_string(),
+                account_id: Some(account.id.clone()),
+                kind: IntegrationThreadKind::Bridge,
+                scope_label: "#releases".to_string(),
+                scoped_tools_only: false,
+                read_only: false,
+                watch_interval_mins: None,
+                model_provider: None,
+                model_id: None,
+                credential_kind: None,
+                credential_id: None,
+                reasoning_effort: None,
+            })
+            .unwrap();
+        assert!(releases
+            .integration_thread
+            .as_ref()
+            .unwrap()
+            .linked_external_chat_id
+            .is_none());
+
+        // Pair from a Discord server channel (`is_direct_message = false`).
+        let challenge = supervisor.start_pairing(&account.id).await.unwrap();
+        let cand = supervisor
+            .pairing
+            .try_match_inbound(
+                &account.id,
+                "discord",
+                "ch-general-123",
+                "user-lio",
+                Some("lio".to_string()),
+                false,
+                &format!("/pair {}", challenge.code),
+            )
+            .expect("expected server channel pairing code match");
+        assert!(!cand.is_direct_message);
+
+        let binding = supervisor
+            .confirm_pairing(&account.id, "user-lio", Some(GENERAL_PROJECT_ID))
+            .await
+            .unwrap();
+        let policy = BridgeRoutingPolicy::from_json(&binding.routing_policy_json);
+        assert_eq!(policy.allowed_sender_ids, vec!["user-lio".to_string()]);
+        assert_eq!(policy.owner_dm_chat_id, None);
+        assert_eq!(
+            policy.allowed_channel_ids,
+            vec!["ch-general-123".to_string()]
+        );
+        assert_eq!(policy.default_chat_id(), Some("ch-general-123"));
+
+        // Existing unlinked `#releases` sub-thread is automatically linked on confirmation!
+        let reloaded_releases = db.get_session(&releases.id).unwrap().unwrap();
+        assert_eq!(
+            reloaded_releases
+                .integration_thread
+                .as_ref()
+                .and_then(|m| m.linked_external_chat_id.as_deref()),
+            Some("ch-general-123")
+        );
+
+        // Sending a plain message "Hola" in that paired Discord channel routes to `#releases` and replies!
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let chan_session: Arc<dyn ChannelSession> = Arc::new(RecordingChannelSession {
+            sent: Arc::clone(&sent),
+        });
+        let active_turns = Arc::new(Mutex::new(HashMap::new()));
+        handle_inbound_message(
+            InboundEnvelope {
+                account_id: account.id.clone(),
+                connector_id: "discord".to_string(),
+                external_event_id: "discord_msg_1".to_string(),
+                external_message_id: "1".to_string(),
+                external_chat_id: "ch-general-123".to_string(),
+                external_thread_id: None,
+                sender_id: "user-lio".to_string(),
+                sender_display_name: Some("lio".to_string()),
+                is_direct_message: false,
+                mentions_bot: false,
+                text: "Hola".to_string(),
+                attachments: Vec::new(),
+                received_at_ms: 0,
+            },
+            crate::traits::ChannelFormattingProfile {
+                max_message_chars: 1_900,
+                supports_streaming_edits: false,
+                min_edit_interval_ms: 0,
+                markdown_dialect: crate::traits::ChannelMarkdownDialect::CommonMark,
+            },
+            db.clone(),
+            bridge.clone(),
+            chan_session.clone(),
+            active_turns.clone(),
+            CancellationToken::new(),
+        )
+        .await;
+
+        {
+            let recorded_calls = calls.lock().unwrap();
+            assert_eq!(recorded_calls.len(), 1);
+            assert_eq!(recorded_calls[0].session_id, releases.id);
+        }
+        {
+            let recorded_sent = sent.lock().unwrap();
+            assert_eq!(recorded_sent.len(), 1);
+            assert_eq!(recorded_sent[0].0.external_chat_id, "ch-general-123");
+            assert_eq!(recorded_sent[0].1, "Pong from Seri");
+        }
+
+        // Pairing a DM afterwards populates `owner_dm_chat_id` while preserving `allowed_channel_ids`.
+        let challenge_dm = supervisor.start_pairing(&account.id).await.unwrap();
+        supervisor
+            .pairing
+            .try_match_inbound(
+                &account.id,
+                "discord",
+                "dm-private-9",
+                "user-lio",
+                Some("lio".to_string()),
+                true,
+                &format!("/pair {}", challenge_dm.code),
+            )
+            .unwrap();
+        let binding_after_dm = supervisor
+            .confirm_pairing(&account.id, "user-lio", Some(GENERAL_PROJECT_ID))
+            .await
+            .unwrap();
+        let policy_after_dm = BridgeRoutingPolicy::from_json(&binding_after_dm.routing_policy_json);
+        assert_eq!(
+            policy_after_dm.owner_dm_chat_id.as_deref(),
+            Some("dm-private-9")
+        );
+        assert_eq!(
+            policy_after_dm.allowed_channel_ids,
+            vec!["ch-general-123".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_channel_in_owner_dm_self_heals_and_slack_channel_thread_ts_reuses_pinned_link()
+    {
+        let db = Database::open_in_memory().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bridge: Arc<dyn TurnDispatchBridge> = Arc::new(StubTurnBridge {
+            calls: Arc::clone(&calls),
+        });
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let chan_session: Arc<dyn ChannelSession> = Arc::new(RecordingChannelSession {
+            sent: Arc::clone(&sent),
+        });
+        let active_turns = Arc::new(Mutex::new(HashMap::new()));
+
+        let account = db
+            .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+                id: Some("acc-slack".to_string()),
+                connector_id: "slack".to_string(),
+                label: "Slack".to_string(),
+                auth_kind: "socket-mode".to_string(),
+                secret_id: "connector:slack:test".to_string(),
+                masked_hint: None,
+                external_identity_json: "{}".to_string(),
+                config_json: "{}".to_string(),
+                enabled: true,
+                status: "connected".to_string(),
+            })
+            .unwrap();
+
+        // Simulate legacy v0.8.0 bug: Slack channel C555 was mistakenly saved in `owner_dm_chat_id`.
+        let legacy_policy = BridgeRoutingPolicy {
+            allowed_sender_ids: vec!["U42".to_string()],
+            owner_dm_chat_id: Some("C555".to_string()),
+            allowed_channel_ids: Vec::new(),
+            ..Default::default()
+        };
+        db.upsert_connector_binding(UpsertConnectorBindingInput {
+            id: None,
+            account_id: account.id.clone(),
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            kind: ConnectorBindingKind::Channel,
+            enabled: true,
+            external_scope_json: "{}".to_string(),
+            routing_policy_json: serde_json::to_string(&legacy_policy).unwrap(),
+        })
+        .unwrap();
+
+        // Pre-existing unlinked Slack bridge sub-thread awaiting channel link.
+        let alerts = db
+            .create_integration_thread_session(CreateIntegrationThreadInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                parent_session_id: None,
+                title: Some("#dev-alerts".to_string()),
+                connector_id: "slack".to_string(),
+                account_id: Some(account.id.clone()),
+                kind: IntegrationThreadKind::Bridge,
+                scope_label: "#dev-alerts".to_string(),
+                scoped_tools_only: false,
+                read_only: false,
+                watch_interval_mins: None,
+                model_provider: None,
+                model_id: None,
+                credential_kind: None,
+                credential_id: None,
+                reasoning_effort: None,
+            })
+            .unwrap();
+
+        // First Slack @mention arrives with per-message `external_thread_id = Some(ts1)`.
+        for (idx, ts) in ["1700.001", "1700.002"].iter().enumerate() {
+            handle_inbound_message(
+                InboundEnvelope {
+                    account_id: account.id.clone(),
+                    connector_id: "slack".to_string(),
+                    external_event_id: format!("slack_ts_C555_{ts}"),
+                    external_message_id: (*ts).to_string(),
+                    external_chat_id: "C555".to_string(),
+                    external_thread_id: Some((*ts).to_string()),
+                    sender_id: "U42".to_string(),
+                    sender_display_name: Some("Lio".to_string()),
+                    is_direct_message: false,
+                    mentions_bot: true,
+                    text: format!("check prod {idx}"),
+                    attachments: Vec::new(),
+                    received_at_ms: 0,
+                },
+                crate::traits::ChannelFormattingProfile {
+                    max_message_chars: 3_800,
+                    supports_streaming_edits: false,
+                    min_edit_interval_ms: 0,
+                    markdown_dialect: crate::traits::ChannelMarkdownDialect::SlackMrkdwn,
+                },
+                db.clone(),
+                bridge.clone(),
+                chan_session.clone(),
+                active_turns.clone(),
+                CancellationToken::new(),
+            )
+            .await;
+        }
+
+        // Legacy policy self-healed out of `owner_dm_chat_id` into `allowed_channel_ids`.
+        let repaired_binding = db
+            .list_connector_bindings_for_account(&account.id)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.kind == ConnectorBindingKind::Channel)
+            .unwrap();
+        let repaired_policy = BridgeRoutingPolicy::from_json(&repaired_binding.routing_policy_json);
+        assert_eq!(repaired_policy.owner_dm_chat_id, None);
+        assert_eq!(
+            repaired_policy.allowed_channel_ids,
+            vec!["C555".to_string()]
+        );
+
+        // Both Slack messages routed into the same adopted `#dev-alerts` sub-thread (no duplicates!).
+        let recorded_calls = calls.lock().unwrap();
+        assert_eq!(recorded_calls.len(), 2);
+        assert_eq!(recorded_calls[0].session_id, alerts.id);
+        assert_eq!(recorded_calls[1].session_id, alerts.id);
     }
 }

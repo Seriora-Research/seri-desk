@@ -1601,14 +1601,7 @@ pub async fn attach_integration_thread_impl(
                             .find(|cid| cid.eq_ignore_ascii_case(&scope_label))
                             .cloned()
                     })
-                    .or_else(|| {
-                        policy
-                            .owner_dm_chat_id
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToOwned::to_owned)
-                    });
+                    .or_else(|| policy.default_chat_id().map(ToOwned::to_owned));
                 if let Some(chat_id) = target_chat_id {
                     let thread_id = input
                         .external_thread_id

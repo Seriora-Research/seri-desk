@@ -446,10 +446,14 @@ impl ToolAdapter for TelegramConnector {
                     bindings
                         .into_iter()
                         .filter(|b| b.kind == ConnectorBindingKind::Channel && b.enabled)
-                        .find_map(|b| BridgeRoutingPolicy::from_json(&b.routing_policy_json).owner_dm_chat_id)
+                        .find_map(|b| {
+                            BridgeRoutingPolicy::from_json(&b.routing_policy_json)
+                                .default_chat_id()
+                                .map(ToOwned::to_owned)
+                        })
                         .ok_or_else(|| {
                             ConnectorError::InvalidInput(
-                                "No chat_id provided and no paired owner DM configured for this Telegram bot."
+                                "No chat_id provided and no paired DM or group chat configured for this Telegram bot."
                                     .to_string(),
                             )
                         })?
@@ -799,6 +803,13 @@ fn translate_telegram_update(
         text.to_ascii_lowercase()
             .contains(&format!("@{}", u.to_ascii_lowercase()))
     });
+    let cleaned_text = match bot_username {
+        Some(u) if !u.trim().is_empty() => strip_telegram_bot_mention(&text, u),
+        _ => text.trim().to_string(),
+    };
+    if cleaned_text.is_empty() && attachments.is_empty() {
+        return None;
+    }
 
     Some(InboundEvent::Message(InboundEnvelope {
         account_id: account_id.to_string(),
@@ -811,10 +822,44 @@ fn translate_telegram_update(
         sender_display_name: Some(format_user_display(&sender)),
         is_direct_message: is_dm,
         mentions_bot: is_dm || replied_to_bot || mentioned_by_name,
-        text,
+        text: cleaned_text,
         attachments,
         received_at_ms: now_ms(),
     }))
+}
+
+fn strip_telegram_bot_mention(text: &str, bot_username: &str) -> String {
+    let target = format!("@{}", bot_username.trim().trim_start_matches('@'));
+    if target.len() <= 1 {
+        return text.trim().to_string();
+    }
+    let target_lower = target.to_ascii_lowercase();
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+
+    while let Some(rel) = lower[cursor..].find(&target_lower) {
+        let start = cursor + rel;
+        let end = start + target.len();
+        let after = text[end..].chars().next();
+        let after_ok = after.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '.');
+        let before = text[..start].chars().next_back();
+        let in_slash_cmd = text[..start]
+            .rsplit(|c: char| c.is_whitespace())
+            .next()
+            .is_some_and(|tok| tok.starts_with('/'));
+        let before_ok = before.is_none_or(char::is_whitespace) || in_slash_cmd;
+
+        if before_ok && after_ok {
+            out.push_str(&text[cursor..start]);
+            cursor = end;
+        } else {
+            out.push_str(&text[cursor..end]);
+            cursor = end;
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out.trim().to_string()
 }
 
 async fn telegram_send_message_http(
@@ -1327,5 +1372,21 @@ mod tests {
 
         session.shutdown().await;
         server.abort();
+    }
+
+    #[test]
+    fn telegram_group_mention_stripping_cleans_commands_without_corrupting_emails() {
+        assert_eq!(
+            strip_telegram_bot_mention("/pair@seri_test_bot 27B96F", "seri_test_bot"),
+            "/pair 27B96F"
+        );
+        assert_eq!(
+            strip_telegram_bot_mention("@SERI_TEST_BOT /threads", "seri_test_bot"),
+            "/threads"
+        );
+        assert_eq!(
+            strip_telegram_bot_mention("email me@seri_test_bot.com", "seri_test_bot"),
+            "email me@seri_test_bot.com"
+        );
     }
 }

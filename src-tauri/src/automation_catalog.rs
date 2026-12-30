@@ -131,10 +131,10 @@ pub fn list_automation_capabilities_impl(
     for binding in &bindings {
         if binding.kind == ConnectorBindingKind::Channel && binding.enabled {
             let policy = BridgeRoutingPolicy::from_json(&binding.routing_policy_json);
-            if let Some(dm_id) = policy.owner_dm_chat_id {
+            if let Some(chat_id) = policy.default_chat_id() {
                 owner_chat_by_account
                     .entry(binding.account_id.clone())
-                    .or_insert(dm_id);
+                    .or_insert_with(|| chat_id.to_string());
             }
         }
     }
@@ -283,9 +283,13 @@ fn resolve_delivery_chat_id(
     bindings
         .into_iter()
         .filter(|b| b.kind == ConnectorBindingKind::Channel && b.enabled)
-        .find_map(|b| BridgeRoutingPolicy::from_json(&b.routing_policy_json).owner_dm_chat_id)
+        .find_map(|b| {
+            BridgeRoutingPolicy::from_json(&b.routing_policy_json)
+                .default_chat_id()
+                .map(ToOwned::to_owned)
+        })
         .ok_or_else(|| {
-            "No destination channel specified and no paired owner DM configured yet. Pair your account in Integrations first.".to_string()
+            "No destination channel specified and no paired DM or channel configured yet. Pair your account in Integrations first.".to_string()
         })
 }
 

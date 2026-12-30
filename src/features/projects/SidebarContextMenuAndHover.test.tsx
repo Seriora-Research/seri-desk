@@ -181,4 +181,40 @@ describe("Sidebar context menus, inline rename, pin/archive/unread, Copy, and 10
     fireEvent.mouseLeave(rowItem as HTMLElement);
     expect(screen.queryByTestId(`sidebar-hover-card-${session.id}`)).not.toBeInTheDocument();
   });
+
+  it("keeps the full session row highlighted when hovering the right-side action buttons and matches selected overlay surface", async () => {
+    const client = createPreviewClient();
+    const first = await client.createSession({
+      projectId: "general",
+      title: "Selected conversation",
+    });
+    const second = await client.createSession({
+      projectId: "general",
+      title: "Buscar vuelos baratos Buenos Aires",
+    });
+
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+    await store.getState().selectSession(first.id, "general");
+
+    render(
+      <AppStoreContext.Provider value={store}>
+        <Sidebar />
+      </AppStoreContext.Provider>,
+    );
+
+    const unselectedBtn = screen.getByTestId(`session-item-${second.id}`);
+    expect(unselectedBtn).toHaveClass(
+      "group-hover:bg-[var(--ds-bg-hover)]",
+      "group-hover:text-[var(--ds-text-primary)]",
+      "group-focus-within:bg-[var(--ds-bg-hover)]",
+    );
+    expect(unselectedBtn).not.toHaveClass("hover:bg-[var(--ds-bg-hover)]");
+
+    const unselectedActions = screen.getByTestId(`session-actions-${second.id}`);
+    expect(unselectedActions).toHaveClass("inset-y-0", "right-0", "bg-[var(--ds-bg-hover)]");
+
+    const selectedActions = screen.getByTestId(`session-actions-${first.id}`);
+    expect(selectedActions).toHaveClass("bg-[var(--ds-bg-selected)]");
+  });
 });
