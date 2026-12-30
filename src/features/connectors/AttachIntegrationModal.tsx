@@ -1,5 +1,5 @@
 import { Check, ExternalLink, Loader2, Lock, Plus, ShieldCheck, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectorDescriptor_Serialize } from "../../bindings/tauri";
 import { Modal } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
@@ -69,17 +69,33 @@ export function AttachIntegrationModal() {
   const [scopedToolsOnly, setScopedToolsOnly] = useState<boolean>(true);
   const [readOnly, setReadOnly] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const [userPicked, setUserPicked] = useState<boolean>(false);
+  const lastOpenedParentRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (parentSessionId) {
+    if (!parentSessionId) {
+      lastOpenedParentRef.current = null;
+      return;
+    }
+    const isFreshOpen = lastOpenedParentRef.current !== parentSessionId;
+    if (isFreshOpen) {
+      lastOpenedParentRef.current = parentSessionId;
+      setUserPicked(false);
       setPickedId(defaultConnectorId);
       setScopeLabel(DEFAULT_SCOPE_SUGGESTIONS[defaultConnectorId] ?? "");
       const desc = descriptors.find((d) => d.id === defaultConnectorId);
       setScopedToolsOnly(!(desc?.capabilities.chatChannel ?? false));
       setReadOnly(false);
       setSubmitting(false);
+      return;
     }
-  }, [defaultConnectorId, descriptors, parentSessionId]);
+    if (!userPicked && descriptors.length > 0) {
+      setPickedId(defaultConnectorId);
+      setScopeLabel(DEFAULT_SCOPE_SUGGESTIONS[defaultConnectorId] ?? "");
+      const desc = descriptors.find((d) => d.id === defaultConnectorId);
+      setScopedToolsOnly(!(desc?.capabilities.chatChannel ?? false));
+    }
+  }, [defaultConnectorId, descriptors, parentSessionId, userPicked]);
 
   if (!parentSessionId) {
     return null;
@@ -91,6 +107,7 @@ export function AttachIntegrationModal() {
   const isBridge = Boolean(pickedDesc?.capabilities.chatChannel);
 
   const handleSelectConnector = (desc: ConnectorDescriptor_Serialize) => {
+    setUserPicked(true);
     setPickedId(desc.id);
     setScopeLabel(DEFAULT_SCOPE_SUGGESTIONS[desc.id] ?? desc.displayName);
     setScopedToolsOnly(!desc.capabilities.chatChannel);
@@ -132,7 +149,7 @@ export function AttachIntegrationModal() {
         type="button"
         data-testid={`attach-connector-option-${desc.id}`}
         onClick={() => handleSelectConnector(desc)}
-        className={`ds-focus-ring flex min-w-0 items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition-colors ${
+        className={`ds-focus-ring flex min-w-0 items-center gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
           isSelected
             ? "bg-[var(--ds-accent-soft)] shadow-[0_0_0_1px_var(--ds-accent)]"
             : "ds-border bg-[var(--ds-bg-canvas)] hover:bg-[var(--ds-bg-hover)]"
@@ -171,13 +188,14 @@ export function AttachIntegrationModal() {
       onClose={closeModal}
       ariaLabel="Attach integration sub-thread"
       testId="attach-integration-modal"
-      className="max-w-[560px]"
+      className="max-w-[620px]"
     >
       <div className="flex max-h-[84vh] flex-col">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--ds-border-color)] px-4 py-3.5">
           <div className="min-w-0">
             <h2 className="truncate text-[14px] font-semibold tracking-[-0.02em] text-[var(--ds-text-primary)]">
-              Attach integration to {parentSession ? `"${parentSession.title}"` : "conversation"}
+              Attach integration to{" "}
+              {parentSession ? `"${parentSession.title}"` : "new conversation"}
             </h2>
             <p className="mt-0.5 text-[11.5px] text-[var(--ds-text-muted)]">
               Sub-threads keep context isolated while automatically syncing a live digest to the
