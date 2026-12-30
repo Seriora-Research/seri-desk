@@ -70,7 +70,7 @@ export function AutomationsSettings() {
       )}
 
       {/* Primary Hub Launcher */}
-      <div className="ds-border flex flex-wrap items-center justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] px-4 py-4">
         <div className="flex min-w-0 items-start gap-3">
           <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)]">
             <Clock className="h-4 w-4" strokeWidth={1.6} />
@@ -106,7 +106,7 @@ export function AutomationsSettings() {
       </div>
 
       {/* Background Execution Preferences */}
-      <div className="ds-border flex flex-col divide-y divide-[var(--ds-border-color)] rounded-[12px] bg-[var(--ds-bg-canvas)]">
+      <div className="flex flex-col divide-y divide-[var(--ds-border-color)] rounded-[12px] bg-[var(--ds-bg-surface)]">
         <div className="px-4 py-3">
           <h4 className="text-[12.5px] font-semibold text-[var(--ds-text-primary)]">
             Background execution
@@ -139,11 +139,11 @@ export function AutomationsSettings() {
             disabled={savingPref !== null}
             onClick={() => void handleTogglePref("trayEnabled", !trayEnabled)}
             className={`ds-focus-ring relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
-              trayEnabled ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-hover)]"
+              trayEnabled ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-active)]"
             }`}
           >
             <span
-              className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+              className={`inline-block h-3.5 w-3.5 rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                 trayEnabled ? "translate-x-4.5" : "translate-x-0.5"
               }`}
             />
@@ -173,11 +173,11 @@ export function AutomationsSettings() {
             disabled={savingPref !== null}
             onClick={() => void handleTogglePref("autostartEnabled", !autostartEnabled)}
             className={`ds-focus-ring relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
-              autostartEnabled ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-hover)]"
+              autostartEnabled ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-active)]"
             }`}
           >
             <span
-              className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+              className={`inline-block h-3.5 w-3.5 rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                 autostartEnabled ? "translate-x-4.5" : "translate-x-0.5"
               }`}
             />
@@ -207,11 +207,11 @@ export function AutomationsSettings() {
             disabled={savingPref !== null}
             onClick={() => void handleTogglePref("notificationsEnabled", !notificationsEnabled)}
             className={`ds-focus-ring relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:opacity-50 ${
-              notificationsEnabled ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-hover)]"
+              notificationsEnabled ? "bg-[var(--ds-accent)]" : "bg-[var(--ds-bg-active)]"
             }`}
           >
             <span
-              className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+              className={`inline-block h-3.5 w-3.5 rounded-full bg-[var(--ds-on-accent)] shadow-sm transition-transform ${
                 notificationsEnabled ? "translate-x-4.5" : "translate-x-0.5"
               }`}
             />
@@ -222,7 +222,7 @@ export function AutomationsSettings() {
       {/* Advanced: Compiled Reflexes */}
       <div
         data-testid="automations-reflexes-card"
-        className="ds-border flex flex-wrap items-center justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-canvas)] px-4 py-3"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] px-4 py-3.5"
       >
         <div className="flex min-w-0 items-center gap-2.5">
           <Zap className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.6} />
