@@ -147,6 +147,71 @@ impl SessionRuntimeKind {
     }
 }
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum IntegrationThreadKind {
+    Bridge,
+    #[default]
+    McpThread,
+}
+
+impl IntegrationThreadKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bridge => "bridge",
+            Self::McpThread => "mcp-thread",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "bridge" => Some(Self::Bridge),
+            "mcp-thread" => Some(Self::McpThread),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationThreadMeta {
+    pub connector_id: String,
+    pub account_id: Option<String>,
+    pub kind: IntegrationThreadKind,
+    pub scope_label: String,
+    pub scoped_tools_only: bool,
+    pub read_only: bool,
+    pub watch_interval_mins: Option<u32>,
+    pub unread_count: u32,
+    pub digest_summary: String,
+    #[specta(type = Number)]
+    pub digest_updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateIntegrationThreadInput {
+    pub project_id: String,
+    pub parent_session_id: Option<String>,
+    pub title: Option<String>,
+    pub connector_id: String,
+    pub account_id: Option<String>,
+    pub kind: IntegrationThreadKind,
+    pub scope_label: String,
+    pub scoped_tools_only: bool,
+    pub read_only: bool,
+    pub watch_interval_mins: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateIntegrationThreadInput {
+    pub scope_label: Option<String>,
+    pub scoped_tools_only: Option<bool>,
+    pub read_only: Option<bool>,
+    pub watch_interval_mins: Option<Option<u32>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
@@ -182,6 +247,8 @@ pub struct SessionSummary {
     pub acp_agent_id: Option<String>,
     #[serde(default)]
     pub acp_session_id: Option<String>,
+    #[serde(default)]
+    pub integration_thread: Option<IntegrationThreadMeta>,
     #[specta(type = Number)]
     pub created_at_ms: i64,
     #[specta(type = Number)]

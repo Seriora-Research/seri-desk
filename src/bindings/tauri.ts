@@ -223,6 +223,9 @@ export const commands = {
 	startConnectorPairing: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<PairingChallengeView_Serialize>("start_connector_pairing", { accountId }, options),
 	listPendingPairings: (options?: InvokeOptions) => __TAURI_INVOKE<PendingPairingCandidate_Serialize[]>("list_pending_pairings", undefined, options),
 	confirmConnectorPairing: (accountId: string, senderId: string, projectId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ConnectorBindingRecord>("confirm_connector_pairing", { accountId, senderId, projectId }, options),
+	attachIntegrationThread: (input: AttachIntegrationThreadInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("attach_integration_thread", { input }, options),
+	updateIntegrationThread: (input: UpdateIntegrationThreadCmdInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_integration_thread", { input }, options),
+	markIntegrationThreadRead: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("mark_integration_thread_read", { sessionId }, options),
 };
 
 /* Types */
@@ -531,6 +534,28 @@ export type ArenaRunView_Serialize = {
 	appliedLaneId: string | null,
 	graftPreview: ArenaGraftPreview_Serialize | null,
 	autoGraftNote: string | null,
+};
+
+export type AttachIntegrationThreadInput = AttachIntegrationThreadInput_Serialize | AttachIntegrationThreadInput_Deserialize;
+
+export type AttachIntegrationThreadInput_Deserialize = {
+	parentSessionId: string,
+	connectorId: string,
+	accountId?: string | null,
+	scopeLabel?: string | null,
+	scopedToolsOnly?: boolean | null,
+	readOnly?: boolean,
+	watchIntervalMins?: number | null,
+};
+
+export type AttachIntegrationThreadInput_Serialize = {
+	parentSessionId: string,
+	connectorId: string,
+	accountId: string | null,
+	scopeLabel: string | null,
+	scopedToolsOnly: boolean | null,
+	readOnly: boolean,
+	watchIntervalMins: number | null,
 };
 
 export type AttachedImageView = {
@@ -1455,6 +1480,36 @@ export type ImportConnectorLocalInput_Serialize = {
 	authModeId: string,
 	label: string | null,
 	projectId: string | null,
+};
+
+export type IntegrationThreadKind = "bridge" | "mcp-thread";
+
+export type IntegrationThreadMeta = IntegrationThreadMeta_Serialize | IntegrationThreadMeta_Deserialize;
+
+export type IntegrationThreadMeta_Deserialize = {
+	connectorId: string,
+	accountId?: string | null,
+	kind: IntegrationThreadKind,
+	scopeLabel: string,
+	scopedToolsOnly: boolean,
+	readOnly: boolean,
+	watchIntervalMins?: number | null,
+	unreadCount: number,
+	digestSummary: string,
+	digestUpdatedAtMs: number,
+};
+
+export type IntegrationThreadMeta_Serialize = {
+	connectorId: string,
+	accountId: string | null,
+	kind: IntegrationThreadKind,
+	scopeLabel: string,
+	scopedToolsOnly: boolean,
+	readOnly: boolean,
+	watchIntervalMins: number | null,
+	unreadCount: number,
+	digestSummary: string,
+	digestUpdatedAtMs: number,
 };
 
 export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Deserialize;
@@ -3222,6 +3277,7 @@ export type SessionSummary_Deserialize = {
 	runtimeKind?: SessionRuntimeKind,
 	acpAgentId?: string | null,
 	acpSessionId?: string | null,
+	integrationThread?: IntegrationThreadMeta_Deserialize | null,
 	createdAtMs: number,
 	updatedAtMs: number,
 };
@@ -3247,6 +3303,7 @@ export type SessionSummary_Serialize = {
 	runtimeKind: SessionRuntimeKind,
 	acpAgentId: string | null,
 	acpSessionId: string | null,
+	integrationThread: IntegrationThreadMeta_Serialize | null,
 	createdAtMs: number,
 	updatedAtMs: number,
 };
@@ -3699,6 +3756,24 @@ export type UpdateInstallResult_Serialize = {
 	version: string | null,
 	restartRequired: boolean,
 	message: string | null,
+};
+
+export type UpdateIntegrationThreadCmdInput = UpdateIntegrationThreadCmdInput_Serialize | UpdateIntegrationThreadCmdInput_Deserialize;
+
+export type UpdateIntegrationThreadCmdInput_Deserialize = {
+	sessionId: string,
+	scopeLabel?: string | null,
+	scopedToolsOnly?: boolean | null,
+	readOnly?: boolean | null,
+	watchIntervalMins?: number | null,
+};
+
+export type UpdateIntegrationThreadCmdInput_Serialize = {
+	sessionId: string,
+	scopeLabel: string | null,
+	scopedToolsOnly: boolean | null,
+	readOnly: boolean | null,
+	watchIntervalMins: number | null,
 };
 
 export type UpdateLocalEndpointInput = UpdateLocalEndpointInput_Serialize | UpdateLocalEndpointInput_Deserialize;

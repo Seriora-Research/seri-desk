@@ -4,14 +4,20 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::{
     ConnectorAccountRecord, ConnectorBindingKind, ConnectorBindingRecord,
-    ConnectorSessionLinkRecord, CreateConnectorAccountInput, UpdateConnectorAccountInput,
+    ConnectorSessionLinkRecord, CreateConnectorAccountInput, CreateIntegrationThreadInput,
+    SessionSummary, UpdateConnectorAccountInput, UpdateIntegrationThreadInput,
     UpsertConnectorBindingInput, UpsertConnectorSessionLinkInput,
 };
 use crate::redact::redact_text;
 
+use super::projects::{
+    get_project_tx, get_session_tx, map_session_row, LIST_CHILD_INTEGRATION_SESSIONS_SQL,
+};
 use super::{now_ms, Database};
 
 const MAX_CONNECTOR_LABEL_CHARS: usize = 80;
+const MAX_SCOPE_LABEL_CHARS: usize = 120;
+const MAX_DIGEST_SUMMARY_CHARS: usize = 320;
 
 fn map_account_row(row: &Row<'_>) -> rusqlite::Result<ConnectorAccountRecord> {
     Ok(ConnectorAccountRecord {
@@ -551,12 +557,269 @@ impl Database {
         )?;
         Ok(deleted)
     }
+
+    pub fn create_integration_thread_session(
+        &self,
+        input: CreateIntegrationThreadInput,
+    ) -> Result<SessionSummary, StorageError> {
+        let project_id = input.project_id.trim();
+        if project_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "project_id must not be empty".to_string(),
+            ));
+        }
+        let connector_id = input.connector_id.trim();
+        if connector_id.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "connector_id must not be empty".to_string(),
+            ));
+        }
+        let scope_label = sanitize_scope_label(&input.scope_label);
+        let fallback_title = if scope_label.is_empty() {
+            connector_id.to_string()
+        } else {
+            scope_label.clone()
+        };
+        let title = input
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| redact_text(s).text)
+            .unwrap_or(fallback_title);
+
+        let now = now_ms();
+        let session_id = Uuid::new_v4().to_string();
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        if get_project_tx(&tx, project_id)?.is_none() {
+            return Err(StorageError::NotFound(format!(
+                "project '{project_id}' not found"
+            )));
+        }
+
+        // Flatten parent to root if caller passed a child integration thread, preventing 3-level nesting.
+        let resolved_parent_id: Option<String> = match input
+            .parent_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(pid) => {
+                let parent = get_session_tx(&tx, pid)?.ok_or_else(|| {
+                    StorageError::NotFound(format!("parent session '{pid}' not found"))
+                })?;
+                if parent.project_id != project_id {
+                    return Err(StorageError::InvalidInput(
+                        "parent session must belong to the same project".to_string(),
+                    ));
+                }
+                if parent.integration_thread.is_some() {
+                    parent.parent_session_id.or(Some(parent.id))
+                } else {
+                    Some(parent.id)
+                }
+            }
+            None => None,
+        };
+
+        tx.execute(
+            "INSERT INTO sessions (id, project_id, parent_session_id, title, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![session_id, project_id, resolved_parent_id, title, now],
+        )?;
+
+        let account_id = input
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let watch_mins = input
+            .watch_interval_mins
+            .map(|v| i64::from(v.clamp(1, 1440)));
+
+        tx.execute(
+            "INSERT INTO session_integration_threads
+                (session_id, connector_id, account_id, kind, scope_label,
+                 scoped_tools_only, read_only, watch_interval_mins,
+                 unread_count, digest_summary, digest_updated_at_ms,
+                 created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, '', 0, ?9, ?9)",
+            params![
+                session_id,
+                connector_id,
+                account_id,
+                input.kind.as_str(),
+                scope_label,
+                i64::from(input.scoped_tools_only),
+                i64::from(input.read_only),
+                watch_mins,
+                now,
+            ],
+        )?;
+
+        let created = get_session_tx(&tx, &session_id)?.ok_or_else(|| {
+            StorageError::NotFound(format!("session '{session_id}' missing after insert"))
+        })?;
+        tx.commit()?;
+        Ok(created)
+    }
+
+    pub fn list_child_integration_threads(
+        &self,
+        parent_session_id: &str,
+    ) -> Result<Vec<SessionSummary>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare_cached(LIST_CHILD_INTEGRATION_SESSIONS_SQL)?;
+        let rows = stmt.query_map(params![parent_session_id], map_session_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn update_integration_thread(
+        &self,
+        session_id: &str,
+        input: UpdateIntegrationThreadInput,
+    ) -> Result<SessionSummary, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let existing = get_session_tx(&tx, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}' not found")))?;
+        let Some(meta) = existing.integration_thread else {
+            return Err(StorageError::InvalidInput(format!(
+                "session '{session_id}' is not an integration sub-thread"
+            )));
+        };
+
+        let next_scope = match input.scope_label {
+            Some(raw) => sanitize_scope_label(&raw),
+            None => meta.scope_label,
+        };
+        let next_scoped = input.scoped_tools_only.unwrap_or(meta.scoped_tools_only);
+        let next_read_only = input.read_only.unwrap_or(meta.read_only);
+        let next_watch = match input.watch_interval_mins {
+            Some(v) => v.map(|m| m.clamp(1, 1440)),
+            None => meta.watch_interval_mins,
+        };
+        let now = now_ms();
+
+        tx.execute(
+            "UPDATE session_integration_threads
+             SET scope_label = ?2,
+                 scoped_tools_only = ?3,
+                 read_only = ?4,
+                 watch_interval_mins = ?5,
+                 updated_at_ms = ?6
+             WHERE session_id = ?1",
+            params![
+                session_id,
+                next_scope,
+                i64::from(next_scoped),
+                i64::from(next_read_only),
+                next_watch.map(i64::from),
+                now,
+            ],
+        )?;
+
+        if !next_scope.is_empty() && next_scope != existing.title {
+            tx.execute(
+                "UPDATE sessions SET title = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                params![session_id, next_scope, now],
+            )?;
+        }
+
+        let updated = get_session_tx(&tx, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}' missing")))?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn update_integration_thread_digest(
+        &self,
+        session_id: &str,
+        digest_summary: &str,
+        increment_unread: bool,
+    ) -> Result<bool, StorageError> {
+        let now = now_ms();
+        let cleaned = sanitize_digest_summary(digest_summary);
+        let delta = i64::from(increment_unread);
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE session_integration_threads
+             SET digest_summary = ?2,
+                 digest_updated_at_ms = ?3,
+                 unread_count = unread_count + ?4,
+                 updated_at_ms = ?3
+             WHERE session_id = ?1",
+            params![session_id, cleaned, now, delta],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn mark_integration_thread_read(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionSummary, StorageError> {
+        let now = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE session_integration_threads
+             SET unread_count = 0, updated_at_ms = ?2
+             WHERE session_id = ?1",
+            params![session_id, now],
+        )?;
+        drop(conn);
+        self.get_session(session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}' not found")))
+    }
+
+    pub fn set_integration_thread_parent(
+        &self,
+        session_id: &str,
+        parent_session_id: Option<&str>,
+    ) -> Result<SessionSummary, StorageError> {
+        let now = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE sessions
+             SET parent_session_id = ?2, updated_at_ms = ?3
+             WHERE id = ?1",
+            params![session_id, parent_session_id, now],
+        )?;
+        drop(conn);
+        self.get_session(session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}' not found")))
+    }
+}
+
+fn sanitize_scope_label(raw: &str) -> String {
+    let single_line: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_SCOPE_LABEL_CHARS)
+        .collect();
+    redact_text(&single_line).text
+}
+
+fn sanitize_digest_summary(raw: &str) -> String {
+    let single_line: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_DIGEST_SUMMARY_CHARS)
+        .collect();
+    redact_text(&single_line).text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::GENERAL_PROJECT_ID;
+    use crate::models::{IntegrationThreadKind, GENERAL_PROJECT_ID};
 
     #[test]
     fn connector_accounts_bindings_links_cursors_and_dedupe_roundtrip() {
@@ -656,5 +919,112 @@ mod tests {
             .get_connector_cursor(&account.id, "update_id")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn integration_thread_crud_digest_unread_and_flattening() {
+        let db = Database::open_in_memory().unwrap();
+        let account = db
+            .create_connector_account(CreateConnectorAccountInput {
+                id: None,
+                connector_id: "linear".to_string(),
+                label: "Work Linear".to_string(),
+                auth_kind: "mcp-oauth".to_string(),
+                secret_id: "conn-linear-it".to_string(),
+                masked_hint: Some("OAuth".to_string()),
+                external_identity_json: "{}".to_string(),
+                config_json: "{}".to_string(),
+                enabled: true,
+                status: "connected".to_string(),
+            })
+            .unwrap();
+
+        let parent = db
+            .create_session(crate::models::CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Release v0.7".to_string()),
+            })
+            .unwrap();
+
+        let child = db
+            .create_integration_thread_session(CreateIntegrationThreadInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                parent_session_id: Some(parent.id.clone()),
+                title: None,
+                connector_id: "linear".to_string(),
+                account_id: Some(account.id.clone()),
+                kind: IntegrationThreadKind::McpThread,
+                scope_label: "Sprint 14".to_string(),
+                scoped_tools_only: true,
+                read_only: false,
+                watch_interval_mins: Some(15),
+            })
+            .unwrap();
+
+        assert_eq!(child.parent_session_id.as_deref(), Some(parent.id.as_str()));
+        assert_eq!(child.title, "Sprint 14");
+        let meta = child.integration_thread.as_ref().unwrap();
+        assert_eq!(meta.connector_id, "linear");
+        assert_eq!(meta.kind, IntegrationThreadKind::McpThread);
+        assert!(meta.scoped_tools_only);
+        assert_eq!(meta.watch_interval_mins, Some(15));
+        assert_eq!(meta.unread_count, 0);
+
+        // Creating an integration thread targeting a child flattens to root parent.
+        let flattened = db
+            .create_integration_thread_session(CreateIntegrationThreadInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                parent_session_id: Some(child.id.clone()),
+                title: None,
+                connector_id: "github".to_string(),
+                account_id: None,
+                kind: IntegrationThreadKind::McpThread,
+                scope_label: "PR #188".to_string(),
+                scoped_tools_only: true,
+                read_only: true,
+                watch_interval_mins: None,
+            })
+            .unwrap();
+        assert_eq!(
+            flattened.parent_session_id.as_deref(),
+            Some(parent.id.as_str())
+        );
+
+        // Digest updates + unread count + mark read.
+        assert!(db
+            .update_integration_thread_digest(&child.id, "1 blocker left: SER-149", true)
+            .unwrap());
+        let children = db.list_child_integration_threads(&parent.id).unwrap();
+        assert_eq!(children.len(), 2);
+        let reloaded = db.get_session(&child.id).unwrap().unwrap();
+        let reloaded_meta = reloaded.integration_thread.unwrap();
+        assert_eq!(reloaded_meta.digest_summary, "1 blocker left: SER-149");
+        assert_eq!(reloaded_meta.unread_count, 1);
+
+        let cleared = db.mark_integration_thread_read(&child.id).unwrap();
+        assert_eq!(cleared.integration_thread.unwrap().unread_count, 0);
+
+        // Update toggles.
+        let updated = db
+            .update_integration_thread(
+                &child.id,
+                UpdateIntegrationThreadInput {
+                    scope_label: Some("Sprint 15".to_string()),
+                    scoped_tools_only: Some(false),
+                    read_only: Some(true),
+                    watch_interval_mins: Some(None),
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.title, "Sprint 15");
+        let u_meta = updated.integration_thread.unwrap();
+        assert!(!u_meta.scoped_tools_only);
+        assert!(u_meta.read_only);
+        assert_eq!(u_meta.watch_interval_mins, None);
+
+        // Deleting connector account preserves session transcript and sets account_id NULL.
+        assert!(db.delete_connector_account(&account.id).unwrap());
+        let after_del = db.get_session(&child.id).unwrap().unwrap();
+        assert!(after_del.integration_thread.unwrap().account_id.is_none());
     }
 }

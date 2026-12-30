@@ -6,10 +6,11 @@ use uuid::Uuid;
 
 use crate::error::StorageError;
 use crate::models::{
-    ArtifactRecord, CreateProjectInput, CreateSessionInput, DbIntegrityReport, MessageSearchHit,
-    Project, ProjectKind, RawStoredMessage, RawToolTraceRow, ScrubReport, SessionAgentState,
-    SessionCompactState, SessionRuntimeKind, SessionSummary, SessionWorkspaceMode, StoredMessage,
-    UpdateProjectInput, GENERAL_PROJECT_ID,
+    ArtifactRecord, CreateProjectInput, CreateSessionInput, DbIntegrityReport,
+    IntegrationThreadKind, IntegrationThreadMeta, MessageSearchHit, Project, ProjectKind,
+    RawStoredMessage, RawToolTraceRow, ScrubReport, SessionAgentState, SessionCompactState,
+    SessionRuntimeKind, SessionSummary, SessionWorkspaceMode, StoredMessage, UpdateProjectInput,
+    GENERAL_PROJECT_ID,
 };
 use crate::redact::{
     redact_json_cow, redact_text, redact_text_cow, redact_value_in_place, SecretKind,
@@ -28,8 +29,12 @@ macro_rules! session_select_sql {
                 s.workspace_mode, s.worktree_path, s.worktree_branch, s.agent_state,
                 COALESCE((SELECT COUNT(*) FROM session_mailbox m WHERE m.to_session_id = s.id AND m.status = 'unread'), 0) AS unread_mail_count,
                 s.created_at_ms, s.updated_at_ms,
-                s.runtime_kind, s.acp_agent_id, s.acp_session_id
-         FROM sessions s"
+                s.runtime_kind, s.acp_agent_id, s.acp_session_id,
+                sit.connector_id, sit.account_id, sit.kind, sit.scope_label,
+                sit.scoped_tools_only, sit.read_only, sit.watch_interval_mins,
+                sit.unread_count, sit.digest_summary, sit.digest_updated_at_ms
+         FROM sessions s
+         LEFT JOIN session_integration_threads sit ON sit.session_id = s.id"
     };
 }
 
@@ -37,6 +42,12 @@ const LIST_SESSIONS_SQL: &str = concat!(
     session_select_sql!(),
     " WHERE s.project_id = ?1
       ORDER BY s.updated_at_ms DESC, s.created_at_ms DESC"
+);
+
+pub(super) const LIST_CHILD_INTEGRATION_SESSIONS_SQL: &str = concat!(
+    session_select_sql!(),
+    " WHERE s.parent_session_id = ?1 AND sit.session_id IS NOT NULL
+      ORDER BY COALESCE(NULLIF(sit.digest_updated_at_ms, 0), s.updated_at_ms) DESC, s.created_at_ms ASC"
 );
 
 pub(super) const GET_SESSION_BY_ID_SQL: &str = concat!(session_select_sql!(), " WHERE s.id = ?1");
@@ -292,6 +303,7 @@ impl Database {
             runtime_kind: SessionRuntimeKind::Native,
             acp_agent_id: None,
             acp_session_id: None,
+            integration_thread: None,
             created_at_ms: now,
             updated_at_ms: now,
         })
@@ -701,6 +713,47 @@ impl Database {
                 created_at_ms,
             });
         }
+        Ok(messages)
+    }
+
+    pub fn load_recent_session_messages(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>, StorageError> {
+        let capped = i64::try_from(limit.clamp(1, 50)).unwrap_or(20);
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, role, json, search_text, created_at_ms
+             FROM messages
+             WHERE session_id = ?1
+             ORDER BY seq DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![session_id, capped], |row| {
+            let json_str: String = row.get(2)?;
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                json_str,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+
+        let mut messages = Vec::new();
+        for row in rows {
+            let (seq, role, json_str, search_text, created_at_ms) = row?;
+            let json: Value = serde_json::from_str(&json_str)?;
+            messages.push(StoredMessage {
+                seq,
+                role,
+                json,
+                search_text,
+                created_at_ms,
+            });
+        }
+        messages.reverse();
         Ok(messages)
     }
 
@@ -1667,6 +1720,30 @@ pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary>
     let runtime_kind =
         SessionRuntimeKind::from_db_str(&runtime_kind_raw).unwrap_or(SessionRuntimeKind::Native);
 
+    let integration_connector_id: Option<String> = row.get(22)?;
+    let integration_thread = match integration_connector_id {
+        Some(connector_id) => {
+            let kind_raw: String = row.get(24)?;
+            let kind = IntegrationThreadKind::from_db_str(&kind_raw)
+                .unwrap_or(IntegrationThreadKind::McpThread);
+            let watch_raw: Option<i64> = row.get(28)?;
+            let unread_it_raw: i64 = row.get(29)?;
+            Some(IntegrationThreadMeta {
+                connector_id,
+                account_id: row.get(23)?,
+                kind,
+                scope_label: row.get(25)?,
+                scoped_tools_only: row.get::<_, i64>(26)? != 0,
+                read_only: row.get::<_, i64>(27)? != 0,
+                watch_interval_mins: watch_raw.and_then(|v| u32::try_from(v.max(0)).ok()),
+                unread_count: u32::try_from(unread_it_raw.max(0)).unwrap_or(u32::MAX),
+                digest_summary: row.get(30)?,
+                digest_updated_at_ms: row.get(31)?,
+            })
+        }
+        None => None,
+    };
+
     Ok(SessionSummary {
         id: row.get(0)?,
         project_id: row.get(1)?,
@@ -1688,6 +1765,7 @@ pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary>
         runtime_kind,
         acp_agent_id: row.get(20)?,
         acp_session_id: row.get(21)?,
+        integration_thread,
         created_at_ms: row.get(17)?,
         updated_at_ms: row.get(18)?,
     })
