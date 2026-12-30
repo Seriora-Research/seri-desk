@@ -243,8 +243,9 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     fireEvent.click(screen.getByTestId("settings-btn"));
     const modal = await screen.findByTestId("settings-modal");
     const extensionsNav = within(modal).getByTestId("settings-nav-extensions");
-    expect(extensionsNav).toHaveTextContent("Extensions & Tools");
+    expect(extensionsNav).toHaveTextContent("Tools");
     fireEvent.click(extensionsNav);
+    fireEvent.click(await within(modal).findByTestId("extensions-subtab-hooks"));
 
     const hooksSection = await within(modal).findByTestId("hooks-trust-section");
     await waitFor(() => {

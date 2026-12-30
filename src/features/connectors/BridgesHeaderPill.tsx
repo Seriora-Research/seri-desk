@@ -5,7 +5,7 @@ import { useAppSelector } from "../../stores/appStore";
 export function BridgesHeaderPill() {
   const descriptors = useAppSelector((s) => s.connectorDescriptors);
   const accounts = useAppSelector((s) => s.connectorAccounts);
-  const openSettings = useAppSelector((s) => s.openSettings);
+  const openIntegrations = useAppSelector((s) => s.openIntegrations);
 
   const bridgeAccounts = useMemo(() => {
     const channelIds = new Set(
@@ -44,7 +44,7 @@ export function BridgesHeaderPill() {
       type="button"
       data-testid="bridges-header-pill"
       title="Active chat bridges — click to manage Integrations"
-      onClick={() => openSettings("integrations")}
+      onClick={() => openIntegrations({ tab: "installed" })}
       className="ds-focus-ring mr-1.5 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
     >
       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />

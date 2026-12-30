@@ -83,6 +83,11 @@ const AutomationCreateModal = lazy(() =>
     default: m.AutomationCreateModal,
   })),
 );
+const IntegrationsView = lazy(() =>
+  import("./features/integrations/IntegrationsView").then((m) => ({
+    default: m.IntegrationsView,
+  })),
+);
 
 function ErrorBanner() {
   const error = useAppSelector((s) => s.error);
@@ -119,10 +124,10 @@ function DesktopShell() {
   const togglePlanMode = useAppSelector((s) => s.togglePlanMode);
   const toggleCommandPalette = useAppSelector((s) => s.toggleCommandPalette);
   const startNewConversation = useAppSelector((s) => s.startNewConversation);
+  const activeMainView = useAppSelector((s) => s.activeMainView);
   const newProjectModalOpen = useAppSelector((s) => s.newProjectModalOpen);
   const newAgentModalOpen = useAppSelector((s) => s.newAgentModalOpen);
   const activeSessionId = useAppSelector((s) => s.activeSessionId);
-  const activeWorkspaceView = useAppSelector((s) => s.activeWorkspaceView);
   const automationsCreateModalOpen = useAppSelector((s) => s.automationsCreateModalOpen);
   const splitSessionId = useAppSelector((s) => s.splitSessionId);
   const activeCodeFilePath = useAppSelector((s) => s.activeCodeFilePath);
@@ -179,7 +184,11 @@ function DesktopShell() {
       <ErrorBanner />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
-        {activeWorkspaceView === "automations" ? (
+        {activeMainView === "integrations" ? (
+          <Suspense fallback={null}>
+            <IntegrationsView />
+          </Suspense>
+        ) : activeMainView === "automations" ? (
           <Suspense fallback={null}>
             <AutomationsView />
           </Suspense>

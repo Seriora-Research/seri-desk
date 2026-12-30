@@ -601,7 +601,7 @@ impl Database {
         }
 
         // Flatten parent to root if caller passed a child integration thread, preventing 3-level nesting.
-        let resolved_parent_id: Option<String> = match input
+        let resolved_parent: Option<SessionSummary> = match input
             .parent_session_id
             .as_deref()
             .map(str::trim)
@@ -617,18 +617,74 @@ impl Database {
                     ));
                 }
                 if parent.integration_thread.is_some() {
-                    parent.parent_session_id.or(Some(parent.id))
+                    if let Some(root_id) = parent.parent_session_id.as_deref() {
+                        get_session_tx(&tx, root_id)?.or(Some(parent))
+                    } else {
+                        Some(parent)
+                    }
                 } else {
-                    Some(parent.id)
+                    Some(parent)
                 }
             }
             None => None,
         };
+        let resolved_parent_id = resolved_parent.as_ref().map(|p| p.id.clone());
+
+        let clean_opt = |v: Option<&str>| -> Option<String> {
+            v.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        let explicit_provider = clean_opt(input.model_provider.as_deref());
+        let explicit_model = clean_opt(input.model_id.as_deref());
+        let has_explicit_route = explicit_provider.is_some() && explicit_model.is_some();
+
+        let (model_provider, model_id, credential_kind, credential_id, reasoning_effort) =
+            if has_explicit_route {
+                (
+                    explicit_provider,
+                    explicit_model,
+                    clean_opt(input.credential_kind.as_deref()),
+                    clean_opt(input.credential_id.as_deref()),
+                    clean_opt(input.reasoning_effort.as_deref()),
+                )
+            } else if let Some(ref parent) = resolved_parent {
+                (
+                    parent.model_provider.clone(),
+                    parent.model_id.clone(),
+                    parent.credential_kind.clone(),
+                    parent.credential_id.clone(),
+                    clean_opt(input.reasoning_effort.as_deref())
+                        .or_else(|| parent.reasoning_effort.clone()),
+                )
+            } else {
+                (
+                    None,
+                    None,
+                    None,
+                    None,
+                    clean_opt(input.reasoning_effort.as_deref()),
+                )
+            };
 
         tx.execute(
-            "INSERT INTO sessions (id, project_id, parent_session_id, title, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![session_id, project_id, resolved_parent_id, title, now],
+            "INSERT INTO sessions
+                (id, project_id, parent_session_id, title,
+                 model_provider, model_id, credential_kind, credential_id, reasoning_effort,
+                 created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            params![
+                session_id,
+                project_id,
+                resolved_parent_id,
+                title,
+                model_provider,
+                model_id,
+                credential_kind,
+                credential_id,
+                reasoning_effort,
+                now
+            ],
         )?;
 
         let account_id = input
@@ -1014,6 +1070,11 @@ mod tests {
                 scoped_tools_only: true,
                 read_only: false,
                 watch_interval_mins: Some(15),
+                model_provider: None,
+                model_id: None,
+                credential_kind: None,
+                credential_id: None,
+                reasoning_effort: None,
             })
             .unwrap();
 
@@ -1039,6 +1100,11 @@ mod tests {
                 scoped_tools_only: true,
                 read_only: true,
                 watch_interval_mins: None,
+                model_provider: None,
+                model_id: None,
+                credential_kind: None,
+                credential_id: None,
+                reasoning_effort: None,
             })
             .unwrap();
         assert_eq!(
@@ -1082,5 +1148,78 @@ mod tests {
         assert!(db.delete_connector_account(&account.id).unwrap());
         let after_del = db.get_session(&child.id).unwrap().unwrap();
         assert!(after_del.integration_thread.unwrap().account_id.is_none());
+    }
+
+    #[test]
+    fn integration_threads_inherit_parent_route_and_allow_explicit_override() {
+        let db = Database::open_in_memory().unwrap();
+        let parent = db
+            .create_session(crate::models::CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("Parent Sub Chat".to_string()),
+            })
+            .unwrap();
+        db.update_session_route_with_credential(
+            &parent.id,
+            "openai-codex",
+            "gpt-5.4",
+            "subscription",
+            Some("sub-work"),
+            Some("high"),
+        )
+        .unwrap();
+
+        let inherited = db
+            .create_integration_thread_session(CreateIntegrationThreadInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                parent_session_id: Some(parent.id.clone()),
+                title: None,
+                connector_id: "slack".to_string(),
+                account_id: None,
+                kind: IntegrationThreadKind::Bridge,
+                scope_label: "#dev-alerts".to_string(),
+                scoped_tools_only: false,
+                read_only: false,
+                watch_interval_mins: None,
+                model_provider: None,
+                model_id: None,
+                credential_kind: None,
+                credential_id: None,
+                reasoning_effort: None,
+            })
+            .unwrap();
+        assert_eq!(inherited.model_provider.as_deref(), Some("openai-codex"));
+        assert_eq!(inherited.model_id.as_deref(), Some("gpt-5.4"));
+        assert_eq!(inherited.credential_kind.as_deref(), Some("subscription"));
+        assert_eq!(inherited.credential_id.as_deref(), Some("sub-work"));
+        assert_eq!(inherited.reasoning_effort.as_deref(), Some("high"));
+
+        let overridden = db
+            .create_integration_thread_session(CreateIntegrationThreadInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                parent_session_id: Some(parent.id.clone()),
+                title: None,
+                connector_id: "linear".to_string(),
+                account_id: None,
+                kind: IntegrationThreadKind::McpThread,
+                scope_label: "Sprint 15".to_string(),
+                scoped_tools_only: true,
+                read_only: false,
+                watch_interval_mins: None,
+                model_provider: Some("grok-web".to_string()),
+                model_id: Some("grok-4".to_string()),
+                credential_kind: Some("subscription".to_string()),
+                credential_id: Some("sub-grok-personal".to_string()),
+                reasoning_effort: Some("medium".to_string()),
+            })
+            .unwrap();
+        assert_eq!(overridden.model_provider.as_deref(), Some("grok-web"));
+        assert_eq!(overridden.model_id.as_deref(), Some("grok-4"));
+        assert_eq!(overridden.credential_kind.as_deref(), Some("subscription"));
+        assert_eq!(
+            overridden.credential_id.as_deref(),
+            Some("sub-grok-personal")
+        );
+        assert_eq!(overridden.reasoning_effort.as_deref(), Some("medium"));
     }
 }

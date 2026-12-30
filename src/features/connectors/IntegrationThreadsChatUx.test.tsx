@@ -303,4 +303,125 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
       body: "Che cómo viene el release?",
     });
   });
+
+  it("inherits parent pinned subscription on sub-chat attach, allows overriding to another subscription, and restores exact credentialId per chat", async () => {
+    const client = createPreviewClient({
+      subscriptionAccounts: [
+        {
+          id: "sub-chatgpt-personal",
+          providerId: "openai",
+          label: "Personal",
+          accountId: "chatgpt_personal_1",
+          planType: "plus",
+          isDefault: true,
+        },
+        {
+          id: "sub-chatgpt-work",
+          providerId: "openai",
+          label: "Work",
+          accountId: "chatgpt_work_2",
+          planType: "pro",
+          isDefault: false,
+        },
+      ],
+    });
+    const project = await client.createProject({
+      name: "Sub Pinning Workspace",
+      roots: ["/workspace/sub-pinning"],
+    });
+    const parent = await client.createAgentSession({
+      projectId: project.id,
+      agentName: "lead",
+      title: "Launch Ops",
+      systemPromptOverride: null,
+      parentSessionId: null,
+      modelProvider: "openai",
+      modelId: "gpt-5.3-codex",
+      credentialKind: "subscription",
+      credentialId: "sub-chatgpt-work",
+      reasoningEffort: "high",
+      workspaceMode: "inherit",
+      initialTask: null,
+      wake: false,
+    });
+
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    // Select parent conversation -> ModelSwitcher restores Work subscription account.
+    fireEvent.click(await screen.findByTestId(`session-item-${parent.id}`));
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(parent.id);
+      expect(store.getState().selectedModel?.credentialId).toBe("sub-chatgpt-work");
+    });
+
+    // 1. Attach Slack bridge with default "Inherit from parent" -> inherits sub-chatgpt-work.
+    fireEvent.click(screen.getByTestId("empty-attach-integration-btn"));
+    const modal1 = await screen.findByTestId("attach-integration-modal");
+    fireEvent.click(within(modal1).getByTestId("attach-connector-option-slack"));
+    fireEvent.change(within(modal1).getByTestId("attach-integration-scope-input"), {
+      target: { value: "#dev-alerts" },
+    });
+    expect(within(modal1).getByTestId("attach-integration-model-picker")).toHaveTextContent(
+      "Inherit from parent",
+    );
+    fireEvent.click(within(modal1).getByTestId("attach-integration-confirm-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("attach-integration-modal")).not.toBeInTheDocument();
+    });
+    const slackChild = Object.values(store.getState().sessionsById).find(
+      (s) => s.parentSessionId === parent.id && s.integrationThread?.connectorId === "slack",
+    );
+    expect(slackChild?.credentialId).toBe("sub-chatgpt-work");
+    expect(store.getState().selectedModel?.credentialId).toBe("sub-chatgpt-work");
+
+    // 2. Attach Linear sub-chat explicitly pinned to Personal subscription via the modal picker.
+    fireEvent.click(screen.getByTestId("connected-threads-pill"));
+    const popover = await screen.findByTestId("connected-threads-popover");
+    fireEvent.click(within(popover).getByTestId("connected-threads-popover-attach"));
+
+    const modal2 = await screen.findByTestId("attach-integration-modal");
+    fireEvent.click(within(modal2).getByTestId("attach-connector-option-linear"));
+    fireEvent.change(within(modal2).getByTestId("attach-integration-scope-input"), {
+      target: { value: "Sprint 16" },
+    });
+
+    fireEvent.click(within(modal2).getByTestId("attach-integration-model-picker"));
+    const pickerPopover = await within(modal2).findByTestId(
+      "attach-integration-model-picker-popover",
+    );
+    fireEvent.click(
+      within(pickerPopover).getByTestId(
+        "attach-integration-model-picker-option-sub-chatgpt-personal-gpt-5.3-codex",
+      ),
+    );
+    fireEvent.click(within(modal2).getByTestId("attach-integration-confirm-btn"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("attach-integration-modal")).not.toBeInTheDocument();
+    });
+
+    const linearChild = Object.values(store.getState().sessionsById).find(
+      (s) => s.parentSessionId === parent.id && s.integrationThread?.connectorId === "linear",
+    );
+    expect(linearChild?.credentialId).toBe("sub-chatgpt-personal");
+    await waitFor(() => {
+      expect(store.getState().selectedModel?.credentialId).toBe("sub-chatgpt-personal");
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Personal");
+    });
+
+    // 3. Switch back to parent -> ModelSwitcher restores Work subscription; back to Linear -> Personal.
+    fireEvent.click(screen.getByTestId(`session-item-${parent.id}`));
+    await waitFor(() => {
+      expect(store.getState().selectedModel?.credentialId).toBe("sub-chatgpt-work");
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Work");
+    });
+
+    fireEvent.click(screen.getByTestId(`session-item-${linearChild?.id ?? ""}`));
+    await waitFor(() => {
+      expect(store.getState().selectedModel?.credentialId).toBe("sub-chatgpt-personal");
+      expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Personal");
+    });
+  });
 });
