@@ -2554,3 +2554,57 @@ pub struct UpsertConnectorSessionLinkInput {
     pub last_inbound_msg_id: Option<String>,
     pub last_outbound_msg_id: Option<String>,
 }
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum PairedDeviceRole {
+    #[default]
+    Companion,
+    Desktop,
+    Host,
+}
+
+impl PairedDeviceRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Companion => "companion",
+            Self::Desktop => "desktop",
+            Self::Host => "host",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "companion" => Some(Self::Companion),
+            "desktop" => Some(Self::Desktop),
+            "host" => Some(Self::Host),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedDeviceRecord {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub role: PairedDeviceRole,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Option<Number>)]
+    pub last_seen_ms: Option<i64>,
+    #[specta(type = Option<Number>)]
+    pub revoked_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewPairedDeviceInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub platform: String,
+    pub role: PairedDeviceRole,
+    pub token_hash: String,
+}

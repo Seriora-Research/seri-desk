@@ -11,6 +11,7 @@ use crate::error::StorageError;
 
 mod checkpoints;
 mod connectors;
+mod devices;
 mod extensions;
 mod mailbox;
 mod migrations;

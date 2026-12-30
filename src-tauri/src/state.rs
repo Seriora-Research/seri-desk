@@ -16,6 +16,7 @@ use seri_extensions::{
 use seri_providers::{
     CatalogModel, GrokOidcEndpoints, LocalRuntimeService, OAuthSessionManager, ProviderClient,
 };
+use seri_remote::RemoteAccessManager;
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::db::Database;
 use seri_storage::models::SessionAgentState;
@@ -280,6 +281,7 @@ pub struct AppState {
     pub recovery: RecoveryManager,
     pub bg_processes: Arc<BackgroundProcessManager>,
     pub voice: Arc<VoiceManager>,
+    pub remote: Arc<RemoteAccessManager>,
 }
 
 impl AppState {
@@ -367,6 +369,8 @@ impl AppState {
         }
         let trajectories = TrajectoryRecorder::new(db.clone());
         let voice = Arc::new(VoiceManager::new(data_dir.join("voice-models")));
+        let remote_config = crate::remote::load_remote_host_config(&db);
+        let remote = Arc::new(RemoteAccessManager::new(remote_config));
         {
             let session_emitter = Arc::clone(&ui_events);
             voice.set_on_session_event(Arc::new(move |evt| {
@@ -449,6 +453,7 @@ impl AppState {
             recovery: RecoveryManager::new(),
             bg_processes: Arc::new(BackgroundProcessManager::new()),
             voice,
+            remote,
         };
         let wl_for_bg = state.wake_lock.clone();
         state
