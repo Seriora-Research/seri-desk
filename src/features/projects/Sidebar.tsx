@@ -155,7 +155,7 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
           selected
             ? integrationMeta
               ? "bg-[var(--ds-bg-hover)] font-semibold text-[var(--ds-text-primary)]"
-              : "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)] shadow-[inset_0_0_0_1px_var(--ds-border-color)]"
+              : "bg-[var(--ds-bg-hover)] font-medium text-[var(--ds-text-primary)]"
             : isBranchActive
               ? "font-medium text-[var(--ds-text-primary)] hover:bg-[var(--ds-bg-hover)]"
               : isPinnedSplit
@@ -875,7 +875,7 @@ const SidebarIconRail = memo(function SidebarIconRail({
           aria-label="New conversation"
           title="New Conversation (Ctrl+N)"
           onClick={() => void startNewConversation()}
-          className="ds-focus-ring ds-border inline-flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+          className="ds-focus-ring inline-flex h-8 w-8 items-center justify-center rounded-[6px] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
         >
           <Plus className="h-4 w-4" strokeWidth={1.75} />
         </button>
@@ -1105,7 +1105,7 @@ export const Sidebar = memo(function Sidebar() {
               type="button"
               data-testid="new-session-btn"
               onClick={() => void startNewConversation()}
-              className="ds-focus-ring ds-border group mb-1.5 flex h-8 w-full min-w-0 items-center justify-between rounded-[6px] bg-[var(--ds-bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+              className="ds-focus-ring group mb-1.5 flex h-8 w-full min-w-0 items-center justify-between rounded-[7px] bg-[var(--ds-bg-recessed)] px-2.5 text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
             >
               <span className="flex items-center gap-2 truncate">
                 <Plus

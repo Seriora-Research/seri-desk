@@ -311,7 +311,7 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
   return (
     <div
       data-testid="composer-integration-rail"
-      className="flex min-h-[31px] items-center justify-between gap-2 rounded-t-[12px] border-b border-[var(--ds-border-color)] bg-[var(--ds-bg-subtle)] px-2.5 py-1 text-[11px]"
+      className="flex min-h-[31px] items-center justify-between gap-2 rounded-t-[12px] bg-[var(--ds-bg-subtle)] px-2.5 py-1 text-[11px]"
     >
       {meta ? (
         <>
@@ -1771,8 +1771,8 @@ export const ChatComposer = memo(function ChatComposer() {
       onDrop={handleDrop}
       className={`relative rounded-[12px] transition-shadow ${
         dragging
-          ? "ds-border-medium bg-[var(--ds-bg-recessed)]"
-          : "ds-border bg-[var(--ds-bg-elevated)] focus-within:shadow-[var(--ds-shadow-border-hover)]"
+          ? "bg-[var(--ds-bg-recessed)] shadow-[var(--ds-shadow-border-medium)]"
+          : "bg-[var(--ds-bg-elevated)] focus-within:shadow-[var(--ds-shadow-border-hover)]"
       }`}
     >
       {activeSession && (

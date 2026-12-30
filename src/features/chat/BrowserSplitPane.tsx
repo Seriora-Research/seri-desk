@@ -1145,7 +1145,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
             data-testid="browser-handoff-bar"
             className="pointer-events-none absolute inset-x-3 bottom-3.5 z-30 flex justify-center"
           >
-            <div className="pointer-events-auto flex w-full max-w-[520px] flex-wrap items-center justify-between gap-2.5 rounded-[12px] border border-[var(--ds-border-strong)] bg-[var(--ds-bg-elevated)]/96 px-3.5 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-md">
+            <div className="pointer-events-auto flex w-full max-w-[520px] flex-wrap items-center justify-between gap-2.5 rounded-[12px] bg-[var(--ds-bg-elevated)]/96 px-3.5 py-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-md">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-text-primary)] px-2 py-0.5 text-[10px] font-medium tracking-tight text-[var(--ds-bg-canvas)]">
@@ -1190,7 +1190,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
               data-testid="browser-interactive-toggle"
               aria-pressed={false}
               onClick={enterControlMode}
-              className="ds-focus-ring pointer-events-auto inline-flex translate-y-1 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--ds-border-strong)]/40 bg-[var(--ds-text-primary)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--ds-bg-canvas)] opacity-0 shadow-[0_6px_20px_rgba(0,0,0,0.35)] transition-all duration-200 ease-out group-hover:translate-y-0 group-hover:opacity-100 hover:scale-[1.02] focus-visible:translate-y-0 focus-visible:opacity-100 active:scale-[0.98]"
+              className="ds-focus-ring pointer-events-auto inline-flex translate-y-1 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-text-primary)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--ds-bg-canvas)] opacity-0 shadow-[0_6px_20px_rgba(0,0,0,0.35)] transition-all duration-200 ease-out group-hover:translate-y-0 group-hover:opacity-100 hover:scale-[1.02] focus-visible:translate-y-0 focus-visible:opacity-100 active:scale-[0.98]"
             >
               <Hand className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span>Control</span>
@@ -1198,7 +1198,7 @@ export function BrowserSplitPane({ sessionId }: { sessionId: string }) {
           </div>
         ) : (
           <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-20 flex justify-center">
-            <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-[var(--ds-border-strong)] bg-[var(--ds-bg-elevated)]/95 py-1 pr-1.5 pl-3 text-[11px] font-medium text-[var(--ds-text-primary)] opacity-75 shadow-[0_6px_20px_rgba(0,0,0,0.3)] transition-opacity duration-150 hover:opacity-100">
+            <div className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)]/95 py-1 pr-1.5 pl-3 text-[11px] font-medium text-[var(--ds-text-primary)] opacity-75 shadow-[0_6px_20px_rgba(0,0,0,0.3)] transition-opacity duration-150 hover:opacity-100">
               <Hand className="h-3 w-3 text-[var(--ds-text-secondary)]" strokeWidth={1.75} />
               <span>Control</span>
               <button

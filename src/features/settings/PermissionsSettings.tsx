@@ -355,7 +355,7 @@ export function PermissionsSettings() {
       {scope === "global" && activeProject && activeProjectHasOverride && (
         <div
           data-testid="perm-project-override-notice"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--ds-border-color)] bg-[var(--ds-bg-recessed)] px-3 py-2 text-xs text-[var(--ds-text-secondary)]"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-xs text-[var(--ds-text-secondary)]"
         >
           <span>
             Project &ldquo;{activeProject.name}&rdquo; has custom overrides that take precedence

@@ -436,7 +436,7 @@ export function ReflexModal() {
                   </span>
                 </div>
 
-                <ol className="ds-border divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]">
+                <ol className="divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-recessed)]">
                   {draftSteps.map((step, idx) => {
                     const { Icon, title, detail } = describeReflexStep(step);
                     const isOpen = expandedCompileStepId === step.id;
@@ -1060,7 +1060,7 @@ export function ReflexModal() {
                       </div>
                     )}
 
-                    <ol className="ds-border divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]">
+                    <ol className="divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-recessed)]">
                       {selectedReflex.steps.map((step, idx) => {
                         const { Icon, title, detail } = describeReflexStep(step);
                         const liveStep = activeRunForSelected
@@ -1261,7 +1261,7 @@ export function ReflexModal() {
                       <span className="block text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
                         Recent runs · {runs.length}
                       </span>
-                      <ul className="ds-border divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-elevated)]">
+                      <ul className="divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-recessed)]">
                         {runs.slice(0, 6).map((run) => (
                           <li
                             key={run.id}

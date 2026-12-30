@@ -498,7 +498,7 @@ const InlineFileChip = memo(function InlineFileChip({
         e.preventDefault();
         store?.getState().openCodeFile(parsed.path, parsed.startLine, parsed.endLine);
       }}
-      className="ds-focus-ring mx-0.5 inline-flex max-w-full cursor-pointer items-center gap-1 rounded-[6px] border border-[var(--ds-border-color)]/80 bg-[var(--ds-bg-recessed)]/90 px-1.5 py-[1px] align-baseline font-mono text-[12px] leading-[1.4] text-[var(--ds-text-primary)] transition-colors duration-150 hover:border-[var(--ds-border-strong)] hover:bg-[var(--ds-bg-hover)]"
+      className="ds-focus-ring mx-0.5 inline-flex max-w-full cursor-pointer items-center gap-1 rounded-[6px] bg-[var(--ds-bg-recessed)] px-1.5 py-[1px] align-baseline font-mono text-[12px] leading-[1.4] text-[var(--ds-text-primary)] transition-colors duration-150 hover:bg-[var(--ds-bg-hover)]"
     >
       <FileCode2
         className={`h-3 w-3 shrink-0 ${fileAccentDotClass(parsed.language)}`}
@@ -532,7 +532,7 @@ const MARKDOWN_COMPONENTS: Components = {
     }
     return (
       <code
-        className={`border border-[var(--ds-border-color)] break-words rounded-[6px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ds-text-primary)] ${className ?? ""}`}
+        className={`break-words rounded-[6px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ds-text-primary)] ${className ?? ""}`}
         {...rest}
       >
         {children}

@@ -635,7 +635,7 @@ export function SettingsModal() {
                 type="button"
                 aria-label="Close settings"
                 onClick={closeSettings}
-                className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ds-border-color)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={1.65} />
               </button>
@@ -655,7 +655,7 @@ export function SettingsModal() {
                 type="button"
                 aria-label="Close settings"
                 onClick={closeSettings}
-                className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--ds-border-color)] text-[var(--ds-text-muted)] transition-colors duration-150 hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                className="ds-focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] transition-colors duration-150 hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
               >
                 <X className="h-3.5 w-3.5" strokeWidth={1.65} />
               </button>

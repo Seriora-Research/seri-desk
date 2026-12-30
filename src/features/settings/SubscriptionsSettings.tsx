@@ -459,7 +459,7 @@ export function SubscriptionsSettings() {
         {challenge && (
           <div
             data-testid="grok-device-challenge"
-            className="ds-border flex flex-col gap-2.5 rounded-[12px] bg-[var(--ds-bg-elevated)] p-3"
+            className="flex flex-col gap-2.5 rounded-[12px] bg-[var(--ds-bg-recessed)] p-3"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs text-[var(--ds-text-secondary)]">
