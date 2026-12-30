@@ -127,6 +127,7 @@ fn project_crud_protects_general_and_cascades_sessions_on_delete() {
                 name: Some("Seri Desktop".to_string()),
                 roots: Some(vec!["/repo/seri-desk".to_string()]),
                 archived: Some(true),
+                pinned: None,
             },
         )
         .unwrap();
@@ -3637,4 +3638,238 @@ fn migration_v19_active_turns_journal_crud_redaction_and_cascade() {
 
     db.delete_session(&session.id).unwrap();
     assert!(db.list_active_turns().unwrap().is_empty());
+}
+
+#[test]
+fn migration_v22_sidebar_metadata_pin_archive_unread_and_reorder() {
+    let db = Database::open_in_memory().unwrap();
+
+    let proj_a = db
+        .create_project(CreateProjectInput {
+            name: "Alpha".to_string(),
+            roots: vec!["/repo/alpha".to_string()],
+        })
+        .unwrap();
+    let proj_b = db
+        .create_project(CreateProjectInput {
+            name: "Beta".to_string(),
+            roots: vec!["/repo/beta".to_string()],
+        })
+        .unwrap();
+    assert!(!proj_a.pinned);
+    assert!(matches!(
+        db.update_project(
+            GENERAL_PROJECT_ID,
+            UpdateProjectInput {
+                pinned: Some(true),
+                ..Default::default()
+            }
+        ),
+        Err(StorageError::ProtectedResource(_))
+    ));
+
+    let pinned_a = db
+        .update_project(
+            &proj_a.id,
+            UpdateProjectInput {
+                pinned: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(pinned_a.pinned);
+    assert_eq!(pinned_a.updated_at_ms, proj_a.updated_at_ms);
+
+    let listed_projects = db.list_projects(false).unwrap();
+    assert_eq!(listed_projects[0].id, GENERAL_PROJECT_ID);
+    assert_eq!(listed_projects[1].id, proj_a.id);
+    assert_eq!(listed_projects[2].id, proj_b.id);
+
+    let parent = db
+        .create_session(CreateSessionInput {
+            project_id: proj_a.id.clone(),
+            title: Some("Parent Chat".to_string()),
+        })
+        .unwrap();
+    let sibling = db
+        .create_session(CreateSessionInput {
+            project_id: proj_a.id.clone(),
+            title: Some("Sibling Chat".to_string()),
+        })
+        .unwrap();
+    let other_proj_session = db
+        .create_session(CreateSessionInput {
+            project_id: proj_b.id.clone(),
+            title: Some("Beta Chat".to_string()),
+        })
+        .unwrap();
+
+    db.replace_session_messages(
+        &parent.id,
+        &[StoredMessage {
+            seq: 0,
+            role: "user".to_string(),
+            json: serde_json::json!({ "parts": [{ "type": "text", "text": "hello" }] }),
+            search_text: "hello".to_string(),
+            created_at_ms: 1_700_000_001_000,
+        }],
+        &std::collections::HashSet::new(),
+    )
+    .unwrap();
+    let parent_with_msg = db.get_session(&parent.id).unwrap().unwrap();
+    assert_eq!(parent_with_msg.last_message_at_ms, Some(1_700_000_001_000));
+
+    let forked = db
+        .fork_session(&parent.id, i64::from(u32::MAX), None)
+        .unwrap();
+    assert_eq!(forked.fork_from_seq, Some(0));
+
+    let child = db
+        .create_integration_thread_session(crate::models::CreateIntegrationThreadInput {
+            project_id: proj_a.id.clone(),
+            parent_session_id: Some(parent.id.clone()),
+            title: Some("Telegram · Mark".to_string()),
+            connector_id: "telegram".to_string(),
+            account_id: None,
+            kind: crate::models::IntegrationThreadKind::Bridge,
+            scope_label: "Mark".to_string(),
+            scoped_tools_only: true,
+            read_only: false,
+            watch_interval_mins: None,
+        })
+        .unwrap();
+    db.update_integration_thread_digest(&child.id, "Mark replied", true)
+        .unwrap();
+
+    assert!(matches!(
+        db.update_session_metadata(
+            &child.id,
+            crate::models::UpdateSessionMetadataInput {
+                archived: Some(true),
+                ..Default::default()
+            }
+        ),
+        Err(StorageError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        db.update_session_metadata(
+            &child.id,
+            crate::models::UpdateSessionMetadataInput {
+                pinned: Some(true),
+                ..Default::default()
+            }
+        ),
+        Err(StorageError::InvalidInput(_))
+    ));
+
+    let pinned_parent = db
+        .update_session_metadata(
+            &parent.id,
+            crate::models::UpdateSessionMetadataInput {
+                pinned: Some(true),
+                marked_unread: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(pinned_parent.pinned);
+    assert!(pinned_parent.marked_unread);
+
+    let archived_parent = db
+        .update_session_metadata(
+            &parent.id,
+            crate::models::UpdateSessionMetadataInput {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(archived_parent.archived);
+    assert!(db.get_session(&child.id).unwrap().unwrap().archived);
+    assert!(!db.get_session(&forked.id).unwrap().unwrap().archived);
+    assert!(db
+        .list_child_integration_threads(&parent.id)
+        .unwrap()
+        .is_empty());
+
+    db.update_session_metadata(
+        &parent.id,
+        crate::models::UpdateSessionMetadataInput {
+            archived: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!db.get_session(&child.id).unwrap().unwrap().archived);
+    assert_eq!(
+        db.list_child_integration_threads(&parent.id).unwrap().len(),
+        1
+    );
+
+    let single_read = db.mark_session_read(&parent.id, true).unwrap();
+    assert_eq!(single_read.sessions_cleared, 1);
+    assert_eq!(single_read.integration_threads_cleared, 1);
+    assert!(!db.get_session(&parent.id).unwrap().unwrap().marked_unread);
+    assert_eq!(
+        db.get_session(&child.id)
+            .unwrap()
+            .unwrap()
+            .integration_thread
+            .unwrap()
+            .unread_count,
+        0
+    );
+
+    db.update_session_metadata(
+        &sibling.id,
+        crate::models::UpdateSessionMetadataInput {
+            marked_unread: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db.update_session_metadata(
+        &other_proj_session.id,
+        crate::models::UpdateSessionMetadataInput {
+            marked_unread: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db.update_integration_thread_digest(&child.id, "Second reply", true)
+        .unwrap();
+
+    let proj_read = db.mark_project_read(&proj_a.id).unwrap();
+    assert_eq!(proj_read.sessions_cleared, 1);
+    assert_eq!(proj_read.integration_threads_cleared, 1);
+    assert!(!db.get_session(&sibling.id).unwrap().unwrap().marked_unread);
+    assert!(
+        db.get_session(&other_proj_session.id)
+            .unwrap()
+            .unwrap()
+            .marked_unread
+    );
+
+    let all_read = db.mark_all_sessions_read().unwrap();
+    assert_eq!(all_read.sessions_cleared, 1);
+    assert!(
+        !db.get_session(&other_proj_session.id)
+            .unwrap()
+            .unwrap()
+            .marked_unread
+    );
+
+    let reordered = db
+        .reorder_sessions(
+            &proj_a.id,
+            &[sibling.id.clone(), forked.id.clone(), parent.id.clone()],
+        )
+        .unwrap();
+    let order_map: std::collections::HashMap<String, Option<i64>> = reordered
+        .into_iter()
+        .map(|s| (s.id, s.sort_order))
+        .collect();
+    assert_eq!(order_map.get(&sibling.id), Some(&Some(0)));
+    assert_eq!(order_map.get(&forked.id), Some(&Some(1)));
+    assert_eq!(order_map.get(&parent.id), Some(&Some(2)));
 }

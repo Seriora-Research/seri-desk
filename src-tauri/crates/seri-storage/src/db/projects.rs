@@ -7,10 +7,10 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::{
     ArtifactRecord, CreateProjectInput, CreateSessionInput, DbIntegrityReport,
-    IntegrationThreadKind, IntegrationThreadMeta, MessageSearchHit, Project, ProjectKind,
-    RawStoredMessage, RawToolTraceRow, ScrubReport, SessionAgentState, SessionCompactState,
-    SessionRuntimeKind, SessionSummary, SessionWorkspaceMode, StoredMessage, UpdateProjectInput,
-    GENERAL_PROJECT_ID,
+    IntegrationThreadKind, IntegrationThreadMeta, MarkReadOutcome, MessageSearchHit, Project,
+    ProjectKind, RawStoredMessage, RawToolTraceRow, ScrubReport, SessionAgentState,
+    SessionCompactState, SessionRuntimeKind, SessionSummary, SessionWorkspaceMode, StoredMessage,
+    UpdateProjectInput, UpdateSessionMetadataInput, GENERAL_PROJECT_ID,
 };
 use crate::redact::{
     redact_json_cow, redact_text, redact_text_cow, redact_value_in_place, SecretKind,
@@ -32,7 +32,9 @@ macro_rules! session_select_sql {
                 s.runtime_kind, s.acp_agent_id, s.acp_session_id,
                 sit.connector_id, sit.account_id, sit.kind, sit.scope_label,
                 sit.scoped_tools_only, sit.read_only, sit.watch_interval_mins,
-                sit.unread_count, sit.digest_summary, sit.digest_updated_at_ms
+                sit.unread_count, sit.digest_summary, sit.digest_updated_at_ms,
+                s.pinned, s.archived, s.marked_unread, s.sort_order,
+                (SELECT MAX(m.created_at_ms) FROM messages m WHERE m.session_id = s.id) AS last_message_at_ms
          FROM sessions s
          LEFT JOIN session_integration_threads sit ON sit.session_id = s.id"
     };
@@ -41,12 +43,12 @@ macro_rules! session_select_sql {
 const LIST_SESSIONS_SQL: &str = concat!(
     session_select_sql!(),
     " WHERE s.project_id = ?1
-      ORDER BY s.updated_at_ms DESC, s.created_at_ms DESC"
+      ORDER BY s.pinned DESC, s.updated_at_ms DESC, s.created_at_ms DESC"
 );
 
 pub(super) const LIST_CHILD_INTEGRATION_SESSIONS_SQL: &str = concat!(
     session_select_sql!(),
-    " WHERE s.parent_session_id = ?1 AND sit.session_id IS NOT NULL
+    " WHERE s.parent_session_id = ?1 AND sit.session_id IS NOT NULL AND s.archived = 0
       ORDER BY COALESCE(NULLIF(sit.digest_updated_at_ms, 0), s.updated_at_ms) DESC, s.created_at_ms ASC"
 );
 
@@ -94,16 +96,18 @@ impl Database {
     pub fn list_projects(&self, include_archived: bool) -> Result<Vec<Project>, StorageError> {
         let conn = self.read_lock()?;
         let sql = if include_archived {
-            "SELECT id, name, kind, roots_json, archived, created_at_ms, updated_at_ms
+            "SELECT id, name, kind, roots_json, archived, pinned, created_at_ms, updated_at_ms
              FROM projects
              ORDER BY CASE WHEN kind = 'general' THEN 0 ELSE 1 END,
+                      pinned DESC,
                       updated_at_ms DESC,
                       created_at_ms DESC"
         } else {
-            "SELECT id, name, kind, roots_json, archived, created_at_ms, updated_at_ms
+            "SELECT id, name, kind, roots_json, archived, pinned, created_at_ms, updated_at_ms
              FROM projects
              WHERE archived = 0
              ORDER BY CASE WHEN kind = 'general' THEN 0 ELSE 1 END,
+                      pinned DESC,
                       updated_at_ms DESC,
                       created_at_ms DESC"
         };
@@ -131,8 +135,8 @@ impl Database {
 
         let conn = self.lock()?;
         conn.execute(
-            "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, created_at_ms, updated_at_ms)
-             VALUES (?1, ?2, ?3, ?4, '{}', 0, ?5, ?5)",
+            "INSERT INTO projects (id, name, kind, roots_json, settings_json, archived, pinned, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, '{}', 0, 0, ?5, ?5)",
             params![id, name, ProjectKind::Workspace.as_str(), roots_json, now],
         )?;
 
@@ -142,6 +146,7 @@ impl Database {
             kind: ProjectKind::Workspace,
             roots,
             archived: false,
+            pinned: false,
             created_at_ms: now,
             updated_at_ms: now,
         })
@@ -162,6 +167,11 @@ impl Database {
                     "the default General project cannot be archived".to_string(),
                 ));
             }
+            if input.pinned == Some(true) {
+                return Err(StorageError::ProtectedResource(
+                    "the default General project cannot be pinned".to_string(),
+                ));
+            }
             if let Some(ref roots) = input.roots {
                 if !normalize_roots(roots.clone()).is_empty() {
                     return Err(StorageError::ProtectedResource(
@@ -171,26 +181,36 @@ impl Database {
             }
         }
 
+        let mut touch_updated_at = false;
         if let Some(name) = input.name {
             project.name = validate_project_name(&name)?;
+            touch_updated_at = true;
         }
         if let Some(roots) = input.roots {
             project.roots = normalize_roots(roots);
+            touch_updated_at = true;
         }
         if let Some(archived) = input.archived {
             project.archived = archived;
+            touch_updated_at = true;
         }
-        project.updated_at_ms = now_ms();
+        if let Some(pinned) = input.pinned {
+            project.pinned = pinned;
+        }
+        if touch_updated_at {
+            project.updated_at_ms = now_ms();
+        }
 
         let roots_json = serde_json::to_string(&project.roots)?;
         conn.execute(
             "UPDATE projects
-             SET name = ?1, roots_json = ?2, archived = ?3, updated_at_ms = ?4
-             WHERE id = ?5",
+             SET name = ?1, roots_json = ?2, archived = ?3, pinned = ?4, updated_at_ms = ?5
+             WHERE id = ?6",
             params![
                 project.name,
                 roots_json,
                 i64::from(project.archived),
+                i64::from(project.pinned),
                 project.updated_at_ms,
                 project.id
             ],
@@ -304,9 +324,265 @@ impl Database {
             acp_agent_id: None,
             acp_session_id: None,
             integration_thread: None,
+            pinned: false,
+            archived: false,
+            marked_unread: false,
+            sort_order: None,
+            last_message_at_ms: None,
             created_at_ms: now,
             updated_at_ms: now,
         })
+    }
+
+    pub fn update_session_metadata(
+        &self,
+        session_id: &str,
+        input: UpdateSessionMetadataInput,
+    ) -> Result<SessionSummary, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let current = get_session_tx(&tx, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))?;
+        let is_integration_child = current.integration_thread.is_some();
+
+        if is_integration_child {
+            if input.archived.is_some() {
+                return Err(StorageError::InvalidInput(
+                    "integration sub-threads cannot be archived independently; archive the parent conversation instead"
+                        .to_string(),
+                ));
+            }
+            if input.pinned == Some(true) {
+                return Err(StorageError::InvalidInput(
+                    "integration sub-threads cannot be pinned independently".to_string(),
+                ));
+            }
+        }
+
+        let next_pinned = input.pinned.unwrap_or(current.pinned);
+        let next_archived = input.archived.unwrap_or(current.archived);
+        let next_marked_unread = input.marked_unread.unwrap_or(current.marked_unread);
+
+        tx.execute(
+            "UPDATE sessions
+             SET pinned = ?1, archived = ?2, marked_unread = ?3
+             WHERE id = ?4",
+            params![
+                i64::from(next_pinned),
+                i64::from(next_archived),
+                i64::from(next_marked_unread),
+                session_id
+            ],
+        )?;
+
+        if let Some(archived_flag) = input.archived {
+            if !is_integration_child {
+                tx.execute(
+                    "UPDATE sessions
+                     SET archived = ?1
+                     WHERE parent_session_id = ?2
+                       AND EXISTS (
+                           SELECT 1
+                           FROM session_integration_threads sit
+                           WHERE sit.session_id = sessions.id
+                       )",
+                    params![i64::from(archived_flag), session_id],
+                )?;
+            }
+        }
+
+        let updated = get_session_tx(&tx, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn mark_session_read(
+        &self,
+        session_id: &str,
+        include_children: bool,
+    ) -> Result<MarkReadOutcome, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let current = get_session_tx(&tx, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))?;
+        let now = now_ms();
+
+        let mut sessions_cleared = tx.execute(
+            "UPDATE sessions SET marked_unread = 0 WHERE id = ?1 AND marked_unread != 0",
+            params![session_id],
+        )?;
+        let mut mail_cleared = tx.execute(
+            "UPDATE session_mailbox
+             SET status = 'processed',
+                 delivered_at_ms = COALESCE(delivered_at_ms, ?2),
+                 processed_at_ms = COALESCE(processed_at_ms, ?2)
+             WHERE to_session_id = ?1 AND status = 'unread'",
+            params![session_id, now],
+        )?;
+        let mut integration_threads_cleared = tx.execute(
+            "UPDATE session_integration_threads
+             SET unread_count = 0
+             WHERE session_id = ?1 AND unread_count != 0",
+            params![session_id],
+        )?;
+
+        if include_children && current.integration_thread.is_none() {
+            sessions_cleared += tx.execute(
+                "UPDATE sessions
+                 SET marked_unread = 0
+                 WHERE parent_session_id = ?1
+                   AND marked_unread != 0
+                   AND EXISTS (
+                       SELECT 1
+                       FROM session_integration_threads sit
+                       WHERE sit.session_id = sessions.id
+                   )",
+                params![session_id],
+            )?;
+            mail_cleared += tx.execute(
+                "UPDATE session_mailbox
+                 SET status = 'processed',
+                     delivered_at_ms = COALESCE(delivered_at_ms, ?2),
+                     processed_at_ms = COALESCE(processed_at_ms, ?2)
+                 WHERE status = 'unread'
+                   AND to_session_id IN (
+                       SELECT s.id
+                       FROM sessions s
+                       INNER JOIN session_integration_threads sit ON sit.session_id = s.id
+                       WHERE s.parent_session_id = ?1
+                   )",
+                params![session_id, now],
+            )?;
+            integration_threads_cleared += tx.execute(
+                "UPDATE session_integration_threads
+                 SET unread_count = 0
+                 WHERE unread_count != 0
+                   AND session_id IN (
+                       SELECT id FROM sessions WHERE parent_session_id = ?1
+                   )",
+                params![session_id],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(MarkReadOutcome {
+            sessions_cleared: u32::try_from(sessions_cleared).unwrap_or(u32::MAX),
+            mail_cleared: u32::try_from(mail_cleared).unwrap_or(u32::MAX),
+            integration_threads_cleared: u32::try_from(integration_threads_cleared)
+                .unwrap_or(u32::MAX),
+        })
+    }
+
+    pub fn mark_project_read(&self, project_id: &str) -> Result<MarkReadOutcome, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        if get_project_tx(&tx, project_id)?.is_none() {
+            return Err(StorageError::NotFound(format!("project '{project_id}'")));
+        }
+
+        let now = now_ms();
+        let sessions_cleared = tx.execute(
+            "UPDATE sessions
+             SET marked_unread = 0
+             WHERE project_id = ?1 AND marked_unread != 0",
+            params![project_id],
+        )?;
+        let mail_cleared = tx.execute(
+            "UPDATE session_mailbox
+             SET status = 'processed',
+                 delivered_at_ms = COALESCE(delivered_at_ms, ?2),
+                 processed_at_ms = COALESCE(processed_at_ms, ?2)
+             WHERE project_id = ?1 AND status = 'unread'",
+            params![project_id, now],
+        )?;
+        let integration_threads_cleared = tx.execute(
+            "UPDATE session_integration_threads
+             SET unread_count = 0
+             WHERE unread_count != 0
+               AND session_id IN (SELECT id FROM sessions WHERE project_id = ?1)",
+            params![project_id],
+        )?;
+
+        tx.commit()?;
+        Ok(MarkReadOutcome {
+            sessions_cleared: u32::try_from(sessions_cleared).unwrap_or(u32::MAX),
+            mail_cleared: u32::try_from(mail_cleared).unwrap_or(u32::MAX),
+            integration_threads_cleared: u32::try_from(integration_threads_cleared)
+                .unwrap_or(u32::MAX),
+        })
+    }
+
+    pub fn mark_all_sessions_read(&self) -> Result<MarkReadOutcome, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+
+        let sessions_cleared = tx.execute(
+            "UPDATE sessions SET marked_unread = 0 WHERE marked_unread != 0",
+            [],
+        )?;
+        let mail_cleared = tx.execute(
+            "UPDATE session_mailbox
+             SET status = 'processed',
+                 delivered_at_ms = COALESCE(delivered_at_ms, ?1),
+                 processed_at_ms = COALESCE(processed_at_ms, ?1)
+             WHERE status = 'unread'",
+            params![now],
+        )?;
+        let integration_threads_cleared = tx.execute(
+            "UPDATE session_integration_threads SET unread_count = 0 WHERE unread_count != 0",
+            [],
+        )?;
+
+        tx.commit()?;
+        Ok(MarkReadOutcome {
+            sessions_cleared: u32::try_from(sessions_cleared).unwrap_or(u32::MAX),
+            mail_cleared: u32::try_from(mail_cleared).unwrap_or(u32::MAX),
+            integration_threads_cleared: u32::try_from(integration_threads_cleared)
+                .unwrap_or(u32::MAX),
+        })
+    }
+
+    pub fn reorder_sessions(
+        &self,
+        project_id: &str,
+        ordered_session_ids: &[String],
+    ) -> Result<Vec<SessionSummary>, StorageError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        if get_project_tx(&tx, project_id)?.is_none() {
+            return Err(StorageError::NotFound(format!("project '{project_id}'")));
+        }
+
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE sessions
+                 SET sort_order = ?1
+                 WHERE id = ?2 AND project_id = ?3",
+            )?;
+            for (idx, session_id) in ordered_session_ids.iter().enumerate() {
+                let order_val = i64::try_from(idx).unwrap_or(i64::MAX);
+                stmt.execute(params![order_val, session_id, project_id])?;
+            }
+        }
+
+        let sessions = {
+            let mut stmt = tx.prepare_cached(LIST_SESSIONS_SQL)?;
+            let rows = stmt.query_map(params![project_id], map_session_row)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+
+        tx.commit()?;
+        Ok(sessions)
     }
 
     pub fn update_session_acp_binding(
@@ -496,6 +772,12 @@ impl Database {
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("{} (fork)", source.title));
 
+        let effective_fork_seq = if up_to_seq >= i64::from(u32::MAX) {
+            copied_messages.last().map(|m| m.0).unwrap_or(0)
+        } else {
+            up_to_seq
+        };
+
         tx.execute(
             "INSERT INTO sessions (
                  id, project_id, parent_session_id, fork_from_seq, title,
@@ -507,7 +789,7 @@ impl Database {
                 child_id,
                 source.project_id,
                 source_session_id,
-                up_to_seq,
+                effective_fork_seq,
                 child_title,
                 source.model_provider,
                 source.model_id,
@@ -1495,7 +1777,7 @@ pub fn build_fts5_query(raw: &str) -> Option<String> {
 
 pub(super) fn get_project_tx(conn: &Connection, id: &str) -> Result<Option<Project>, StorageError> {
     conn.prepare_cached(
-        "SELECT id, name, kind, roots_json, archived, created_at_ms, updated_at_ms
+        "SELECT id, name, kind, roots_json, archived, pinned, created_at_ms, updated_at_ms
          FROM projects
          WHERE id = ?1",
     )?
@@ -1696,6 +1978,7 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     })?;
 
     let archived_int: i64 = row.get(4)?;
+    let pinned_int: i64 = row.get(5)?;
 
     Ok(Project {
         id: row.get(0)?,
@@ -1703,8 +1986,9 @@ fn map_project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         kind,
         roots,
         archived: archived_int != 0,
-        created_at_ms: row.get(5)?,
-        updated_at_ms: row.get(6)?,
+        pinned: pinned_int != 0,
+        created_at_ms: row.get(6)?,
+        updated_at_ms: row.get(7)?,
     })
 }
 
@@ -1766,6 +2050,11 @@ pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary>
         acp_agent_id: row.get(20)?,
         acp_session_id: row.get(21)?,
         integration_thread,
+        pinned: row.get::<_, i64>(32)? != 0,
+        archived: row.get::<_, i64>(33)? != 0,
+        marked_unread: row.get::<_, i64>(34)? != 0,
+        sort_order: row.get(35)?,
+        last_message_at_ms: row.get(36)?,
         created_at_ms: row.get(17)?,
         updated_at_ms: row.get(18)?,
     })

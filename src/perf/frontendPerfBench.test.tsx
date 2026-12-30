@@ -329,6 +329,11 @@ function makeSession(
     acpAgentId: null,
     acpSessionId: null,
     integrationThread: null,
+    pinned: false,
+    archived: false,
+    markedUnread: false,
+    sortOrder: null,
+    lastMessageAtMs: null,
     createdAtMs: now - (sessIdx + 1) * 7_200_000,
     updatedAtMs: now - (sessIdx + 2) * 3_600_000,
   };

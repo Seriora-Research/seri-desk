@@ -60,6 +60,7 @@ import type {
   LocalWhisperModelId,
   LspConfig_Deserialize,
   LspStatusOverview_Serialize,
+  MarkReadOutcome,
   McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
@@ -140,6 +141,7 @@ import type {
   UpdateProjectInput_Deserialize,
   UpdateScheduleInput_Deserialize,
   UpdateSessionAgentConfigRequest_Deserialize,
+  UpdateSessionMetadataInput_Deserialize,
   UpsertConnectorBindingInput_Deserialize,
   UpsertLocalModelOverrideInput_Deserialize,
   VoiceConfigView_Serialize,
@@ -481,6 +483,18 @@ export interface AppActions {
   startNewConversation: (projectId?: string) => Promise<void>;
   createSession: (title?: string | null, projectId?: string) => Promise<SessionSummary | null>;
   deleteSession: (id: string) => Promise<boolean>;
+  updateSessionMetadata: (
+    sessionId: string,
+    input: UpdateSessionMetadataInput_Deserialize,
+  ) => Promise<SessionSummary | null>;
+  markSessionRead: (
+    sessionId: string,
+    includeChildren?: boolean,
+  ) => Promise<MarkReadOutcome | null>;
+  markProjectRead: (projectId: string) => Promise<MarkReadOutcome | null>;
+  markAllSessionsRead: () => Promise<MarkReadOutcome | null>;
+  reorderSessions: (projectId: string, orderedSessionIds: string[]) => Promise<void>;
+  forkSessionLatest: (sessionId: string) => Promise<SessionSummary | null>;
   pickFolders: () => Promise<string[]>;
   toggleSidebar: () => void;
   openSettings: (section?: SettingsSection, subTab?: SettingsSubTab | null) => void;
@@ -1548,6 +1562,12 @@ export type WorkspaceSlice = Pick<
   | "startNewConversation"
   | "createSession"
   | "deleteSession"
+  | "updateSessionMetadata"
+  | "markSessionRead"
+  | "markProjectRead"
+  | "markAllSessionsRead"
+  | "reorderSessions"
+  | "forkSessionLatest"
   | "pickFolders"
   | "toggleSidebar"
   | "openSettings"

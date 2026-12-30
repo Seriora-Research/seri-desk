@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 21;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 22;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -806,6 +806,17 @@ CREATE INDEX IF NOT EXISTS idx_session_integration_threads_connector
     ON session_integration_threads(connector_id, account_id);
 "#;
 
+pub(super) const MIGRATION_V22_SQL: &str = r#"
+ALTER TABLE projects ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN sort_order INTEGER;
+
+CREATE INDEX IF NOT EXISTS idx_sessions_project_archived
+    ON sessions(project_id, archived, pinned DESC, updated_at_ms DESC);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -993,6 +1004,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V21_SQL)?;
         tx.pragma_update(None, "user_version", 21i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 22 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V22_SQL)?;
+        tx.pragma_update(None, "user_version", 22i64)?;
         tx.commit()?;
         migrated = true;
     }

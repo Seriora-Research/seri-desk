@@ -64,6 +64,7 @@ import {
   type LspConfig_Deserialize,
   type LspStatusOverview_Serialize,
   type MailboxMessageStatus,
+  type MarkReadOutcome,
   type McpRegistryServerEntry,
   type McpServerStatusView,
   type McpToolDescriptor,
@@ -139,6 +140,7 @@ import {
   type UpdateProjectInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
   type UpdateSessionAgentConfigRequest_Deserialize,
+  type UpdateSessionMetadataInput_Deserialize,
   type UpsertConnectorBindingInput_Deserialize,
   type UpsertLocalModelOverrideInput_Deserialize,
   type VoiceConfigView_Serialize,
@@ -223,6 +225,17 @@ export interface DesktopClient {
     newTitle?: string | null,
   ): Promise<SessionSummary_Serialize>;
   updateSessionTitle(sessionId: string, title: string): Promise<SessionSummary_Serialize>;
+  updateSessionMetadata(
+    sessionId: string,
+    input: UpdateSessionMetadataInput_Deserialize,
+  ): Promise<SessionSummary_Serialize>;
+  markSessionRead(sessionId: string, includeChildren?: boolean): Promise<MarkReadOutcome>;
+  markProjectRead(projectId: string): Promise<MarkReadOutcome>;
+  markAllSessionsRead(): Promise<MarkReadOutcome>;
+  reorderSessions(
+    projectId: string,
+    orderedSessionIds: string[],
+  ): Promise<SessionSummary_Serialize[]>;
   generateSessionTitle(
     input: GenerateSessionTitleInput_Deserialize,
   ): Promise<SessionSummary_Serialize>;
@@ -634,6 +647,13 @@ export function createTauriClient(): DesktopClient {
     forkSession: (sessionId, upToSeq, newTitle = null) =>
       commands.forkSession(sessionId, upToSeq, newTitle ?? null),
     updateSessionTitle: (sessionId, title) => commands.updateSessionTitle(sessionId, title),
+    updateSessionMetadata: (sessionId, input) => commands.updateSessionMetadata(sessionId, input),
+    markSessionRead: (sessionId, includeChildren = true) =>
+      commands.markSessionRead(sessionId, includeChildren),
+    markProjectRead: (projectId) => commands.markProjectRead(projectId),
+    markAllSessionsRead: () => commands.markAllSessionsRead(),
+    reorderSessions: (projectId, orderedSessionIds) =>
+      commands.reorderSessions(projectId, orderedSessionIds),
     generateSessionTitle: (input) => commands.generateSessionTitle(input),
     attachSessionImage: (sessionId, bytesBase64) =>
       commands.attachSessionImage(sessionId, bytesBase64),
