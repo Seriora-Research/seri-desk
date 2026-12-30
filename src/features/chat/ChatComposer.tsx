@@ -45,7 +45,6 @@ import {
   type ComposerDraftRequest,
   useAppSelector,
 } from "../../stores/appStore";
-import { NEW_CONVERSATION_PARENT_SENTINEL } from "../../stores/slices/connectorsSlice";
 import { draftScopeKey } from "../../stores/slices/workspaceSlice";
 import { ConnectorIcon, formatIntegrationDisplayName } from "../connectors/ConnectorIcon";
 import { ComposerVoiceBar, ComposerVoiceErrorBar } from "./ComposerVoiceBar";
@@ -208,19 +207,15 @@ const ComposerAttachmentsStrip = memo(function ComposerAttachmentsStrip({
 interface ComposerLeftToolbarProps {
   turnActive: boolean;
   planMode: boolean;
-  showQuietAttachIntegration: boolean;
   onAttachFiles: (files: FileList | File[]) => Promise<void>;
   onExitPlanMode: () => void;
-  onAttachIntegration: () => void;
 }
 
 const ComposerLeftToolbar = memo(function ComposerLeftToolbar({
   turnActive,
   planMode,
-  showQuietAttachIntegration,
   onAttachFiles,
   onExitPlanMode,
-  onAttachIntegration,
 }: ComposerLeftToolbarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -253,20 +248,6 @@ const ComposerLeftToolbar = memo(function ComposerLeftToolbar({
 
       <ModelSwitcher disabled={turnActive} />
 
-      {showQuietAttachIntegration && (
-        <button
-          type="button"
-          disabled={turnActive}
-          data-testid="composer-quiet-attach-btn"
-          title="Attach an integration sub-thread"
-          onClick={onAttachIntegration}
-          className="ds-focus-ring inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:pointer-events-none disabled:opacity-45"
-        >
-          <Plus className="h-3 w-3" strokeWidth={1.8} />
-          <span>Attach integration</span>
-        </button>
-      )}
-
       {planMode && (
         <button
           type="button"
@@ -294,6 +275,7 @@ interface ComposerIntegrationRailProps {
   onSelectSession: (sessionId: string, projectId: string) => Promise<void>;
   onAttachIntegration: (parentSessionId: string) => void;
   onToggleScopedTools: () => void;
+  onInheritParentRoute: () => void;
 }
 
 const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
@@ -304,6 +286,7 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
   onSelectSession,
   onAttachIntegration,
   onToggleScopedTools,
+  onInheritParentRoute,
 }: ComposerIntegrationRailProps) {
   const meta = activeSession.integrationThread ?? null;
 
@@ -369,19 +352,32 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
               </span>
             )}
           </div>
-          {integrationParent && (
-            <button
-              type="button"
-              data-testid="composer-back-to-parent-btn"
-              onClick={() =>
-                void onSelectSession(integrationParent.id, integrationParent.projectId)
-              }
-              className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-            >
-              <ArrowLeft className="h-3 w-3" strokeWidth={1.75} />
-              <span className="max-w-[140px] truncate">{integrationParent.title}</span>
-            </button>
-          )}
+          <div className="flex shrink-0 items-center gap-1">
+            {meta.routeInherited === false && integrationParent && (
+              <button
+                type="button"
+                data-testid="composer-route-inherit-btn"
+                title={`This sub-chat uses a pinned account/model. Click to inherit from ${integrationParent.title}.`}
+                onClick={onInheritParentRoute}
+                className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <span>Pinned · Inherit</span>
+              </button>
+            )}
+            {integrationParent && (
+              <button
+                type="button"
+                data-testid="composer-back-to-parent-btn"
+                onClick={() =>
+                  void onSelectSession(integrationParent.id, integrationParent.projectId)
+                }
+                className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              >
+                <ArrowLeft className="h-3 w-3" strokeWidth={1.75} />
+                <span className="max-w-[140px] truncate">{integrationParent.title}</span>
+              </button>
+            )}
+          </div>
         </>
       ) : (
         <>
@@ -1551,6 +1547,7 @@ export const ChatComposer = memo(function ChatComposer() {
   const selectSession = useAppSelector((s) => s.selectSession);
   const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
   const updateIntegrationThread = useAppSelector((s) => s.updateIntegrationThread);
+  const inheritParentSessionRoute = useAppSelector((s) => s.inheritParentSessionRoute);
   const connectorDescriptors = useAppSelector((s) => s.connectorDescriptors);
 
   const activeSession = useMemo(
@@ -1794,10 +1791,6 @@ export const ChatComposer = memo(function ChatComposer() {
     [handleImageFiles],
   );
 
-  const handleAttachIntegration = useCallback(() => {
-    openAttachIntegrationModal(activeSessionId ?? NEW_CONVERSATION_PARENT_SENTINEL);
-  }, [activeSessionId, openAttachIntegrationModal]);
-
   const handleToggleScopedTools = useCallback(() => {
     if (!activeSession || !activeIntegrationMeta) return;
     void updateIntegrationThread({
@@ -1806,31 +1799,21 @@ export const ChatComposer = memo(function ChatComposer() {
     });
   }, [activeIntegrationMeta, activeSession, updateIntegrationThread]);
 
-  const showQuietAttachIntegration =
-    !activeSession ||
-    (!activeIntegrationMeta &&
-      attachedChildren.length === 0 &&
-      !activeSession.title.startsWith("Swarm · "));
+  const handleInheritParentRoute = useCallback(() => {
+    if (!activeSession || !activeIntegrationMeta) return;
+    void inheritParentSessionRoute(activeSession.id);
+  }, [activeIntegrationMeta, activeSession, inheritParentSessionRoute]);
 
   const leftToolbar = useMemo(
     () => (
       <ComposerLeftToolbar
         turnActive={turnActive}
         planMode={planMode}
-        showQuietAttachIntegration={showQuietAttachIntegration}
         onAttachFiles={handleImageFiles}
         onExitPlanMode={handleExitPlanMode}
-        onAttachIntegration={handleAttachIntegration}
       />
     ),
-    [
-      handleAttachIntegration,
-      handleExitPlanMode,
-      handleImageFiles,
-      planMode,
-      showQuietAttachIntegration,
-      turnActive,
-    ],
+    [handleExitPlanMode, handleImageFiles, planMode, turnActive],
   );
 
   const permissionSwitcher = useMemo(
@@ -1861,6 +1844,7 @@ export const ChatComposer = memo(function ChatComposer() {
           onSelectSession={selectSession}
           onAttachIntegration={openAttachIntegrationModal}
           onToggleScopedTools={handleToggleScopedTools}
+          onInheritParentRoute={handleInheritParentRoute}
         />
       )}
 

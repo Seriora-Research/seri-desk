@@ -712,14 +712,30 @@ export function createStoreSliceContext(
     const activeSession = state.activeSessionId
       ? (state.sessionsById[state.activeSessionId] ?? null)
       : null;
-    const resolved = resolveSelectedModelForSession(visible, state.selectedModel, activeSession);
+    const activeProject = state.projects.find((p) => p.id === state.activeProjectId) ?? null;
+    const routeHint =
+      activeSession?.modelProvider && activeSession.modelId
+        ? activeSession
+        : activeProject?.defaultRoute
+          ? {
+              modelProvider: activeProject.defaultRoute.providerId,
+              modelId: activeProject.defaultRoute.modelId,
+              credentialKind: activeProject.defaultRoute.credentialKind,
+              credentialId: activeProject.defaultRoute.credentialId ?? null,
+            }
+          : activeSession;
+    const resolved = resolveSelectedModelForSession(visible, state.selectedModel, routeHint);
     const nextModel = selectedModelsEqual(state.selectedModel, resolved)
       ? state.selectedModel
       : resolved;
+    const effortHint = (activeSession?.reasoningEffort ??
+      activeProject?.defaultRoute?.reasoningEffort ??
+      null) as ReasoningEffort | null;
     const executionState = resolveModelExecutionState(
       nextModel,
       state.modelPrefsByKey,
       state.selectedEffort,
+      effortHint,
     );
     if (
       nextModel === state.selectedModel &&

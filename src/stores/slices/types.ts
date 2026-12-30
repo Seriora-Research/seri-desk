@@ -676,6 +676,7 @@ export interface AppActions {
   exportMarkdown: (sessionId: string) => Promise<string | null>;
   setSelectedModel: (model: SelectedModel | null) => void;
   selectModelWithPrefs: (model: SelectedModel, patch: ModelExecutionPrefs) => void;
+  inheritParentSessionRoute: (sessionId: string) => Promise<SessionSummary_Serialize | null>;
   setSelectedEffort: (effort: ReasoningEffort) => void;
   setSelectedContextWindow: (tokens: number | null) => void;
   setSelectedSpeedMode: (mode: SpeedMode) => void;
@@ -1742,6 +1743,7 @@ export type ModelsSlice = Pick<
   | "deleteLocalModelOverride"
   | "setSelectedModel"
   | "selectModelWithPrefs"
+  | "inheritParentSessionRoute"
   | "setSelectedEffort"
   | "setSelectedContextWindow"
   | "setSelectedSpeedMode"

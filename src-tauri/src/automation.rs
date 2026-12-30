@@ -527,6 +527,57 @@ fn find_route_in_sessions(state: &AppState, project_id: &str) -> SessionRouteLoo
     SessionRouteLookup::None
 }
 
+pub(crate) fn resolve_project_default_route(
+    state: &AppState,
+    project_id: &str,
+) -> SessionRouteLookup {
+    let Ok(Some(project)) = state.db.get_project(project_id) else {
+        return SessionRouteLookup::None;
+    };
+    let Some(def) = project.default_route else {
+        return SessionRouteLookup::None;
+    };
+    let provider_id = def.provider_id.trim();
+    let model_id = def.model_id.trim();
+    let Some(credential_kind) = parse_credential_kind(&def.credential_kind) else {
+        return SessionRouteLookup::None;
+    };
+    if provider_id.is_empty() || model_id.is_empty() {
+        return SessionRouteLookup::None;
+    }
+    let credential_id = def
+        .credential_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    if credential_available_for_route(
+        state,
+        provider_id,
+        credential_kind,
+        credential_id.as_deref(),
+    ) {
+        return SessionRouteLookup::Found(ScheduledModelRoute {
+            provider_id: provider_id.to_string(),
+            model_id: model_id.to_string(),
+            credential_kind,
+            credential_id,
+            reasoning_effort: def
+                .reasoning_effort
+                .as_deref()
+                .and_then(parse_reasoning_effort),
+        });
+    }
+    if credential_kind == CredentialKind::Subscription {
+        return SessionRouteLookup::UnavailableSubscription {
+            provider_id: provider_id.to_string(),
+            model_id: model_id.to_string(),
+            credential_id,
+        };
+    }
+    SessionRouteLookup::None
+}
+
 pub(crate) fn resolve_scheduled_model_route_for_schedule(
     state: &AppState,
     schedule: &ScheduleRecord,
@@ -583,6 +634,21 @@ pub(crate) fn resolve_scheduled_model_route(
     state: &AppState,
     project_id: &str,
 ) -> Result<ScheduledModelRoute, String> {
+    match resolve_project_default_route(state, project_id) {
+        SessionRouteLookup::Found(route) => return Ok(route),
+        SessionRouteLookup::UnavailableSubscription {
+            provider_id,
+            model_id,
+            ..
+        } => {
+            return Err(format!(
+                "Scheduled run blocked: project default uses {} subscription ({provider_id}/{model_id}), which is expired or disconnected. Reconnect your subscription in Settings; scheduled automations never silently fall back to a metered API key.",
+                subscription_service_display_name(&provider_id),
+            ));
+        }
+        SessionRouteLookup::None => {}
+    }
+
     match find_route_in_sessions(state, project_id) {
         SessionRouteLookup::Found(route) => return Ok(route),
         SessionRouteLookup::UnavailableSubscription {

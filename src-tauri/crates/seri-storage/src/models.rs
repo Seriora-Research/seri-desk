@@ -33,6 +33,18 @@ impl ProjectKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct ProjectDefaultRoute {
+    pub provider_id: String,
+    pub model_id: String,
+    pub credential_kind: String,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct Project {
     pub id: String,
     pub name: String,
@@ -41,6 +53,8 @@ pub struct Project {
     pub archived: bool,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub default_route: Option<ProjectDefaultRoute>,
     #[specta(type = Number)]
     pub created_at_ms: i64,
     #[specta(type = Number)]
@@ -54,6 +68,14 @@ pub struct CreateProjectInput {
     pub roots: Vec<String>,
 }
 
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateProjectInput {
@@ -62,6 +84,9 @@ pub struct UpdateProjectInput {
     pub archived: Option<bool>,
     #[serde(default)]
     pub pinned: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[specta(type = Option<ProjectDefaultRoute>)]
+    pub default_route: Option<Option<ProjectDefaultRoute>>,
 }
 
 #[derive(
@@ -178,6 +203,10 @@ impl IntegrationThreadKind {
     }
 }
 
+fn default_route_inherited() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct IntegrationThreadMeta {
@@ -192,6 +221,15 @@ pub struct IntegrationThreadMeta {
     pub digest_summary: String,
     #[specta(type = Number)]
     pub digest_updated_at_ms: i64,
+    #[serde(default = "default_route_inherited")]
+    pub route_inherited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSessionRouteResult {
+    pub session: SessionSummary,
+    pub cascaded_children: Vec<SessionSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

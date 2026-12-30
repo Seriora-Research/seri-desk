@@ -26,8 +26,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::automation::{
-    resolve_scheduled_model_route, resolve_session_pinned_route, ScheduledModelRoute,
-    SessionRouteLookup,
+    resolve_project_default_route, resolve_scheduled_model_route, resolve_session_pinned_route,
+    ScheduledModelRoute, SessionRouteLookup,
 };
 use crate::chat::routing::{credential_kind_to_str, reasoning_effort_to_str};
 use crate::credentials::subscription_service_display_name;
@@ -114,6 +114,21 @@ pub(crate) fn resolve_bridged_turn_route(
                 }
             }
         }
+    }
+
+    match resolve_project_default_route(state, project_id) {
+        SessionRouteLookup::Found(route) => return Ok(route),
+        SessionRouteLookup::UnavailableSubscription {
+            provider_id,
+            model_id,
+            ..
+        } => {
+            return Err(format!(
+                "Chat bridge reply blocked: this project's default route is pinned to {} subscription ({provider_id}/{model_id}), which is expired or disconnected. Reconnect it in Settings; chat bridges never silently fall back to a metered API key or another account.",
+                subscription_service_display_name(&provider_id),
+            ));
+        }
+        SessionRouteLookup::None => {}
     }
 
     resolve_scheduled_model_route(state, project_id)

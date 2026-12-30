@@ -580,6 +580,53 @@ pub async fn update_session_title(
     .await
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSessionRouteInput {
+    pub session_id: String,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub credential_kind: Option<seri_providers::CredentialKind>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<seri_providers::ReasoningEffort>,
+    #[serde(default)]
+    pub inherit_from_parent: bool,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_session_route(
+    state: State<'_, AppState>,
+    input: UpdateSessionRouteInput,
+) -> Result<seri_storage::models::UpdateSessionRouteResult, String> {
+    run_blocking(&state, move |state| {
+        let credential_kind = input
+            .credential_kind
+            .map(crate::chat::credential_kind_to_str);
+        let reasoning_effort = input
+            .reasoning_effort
+            .map(crate::chat::routing::reasoning_effort_to_str);
+        state
+            .db
+            .set_session_route_and_cascade(
+                &input.session_id,
+                input.provider_id.as_deref(),
+                input.model_id.as_deref(),
+                credential_kind,
+                input.credential_id.as_deref(),
+                reasoning_effort,
+                input.inherit_from_parent,
+            )
+            .map_err(|err| err.to_string())
+    })
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn update_session_metadata(

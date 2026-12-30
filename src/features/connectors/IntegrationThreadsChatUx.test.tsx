@@ -31,14 +31,14 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
       expect(store.getState().activeSessionId).toBe(parent.id);
     });
 
-    // With 0 children: quiet attach points exist, NO composer top rail.
+    // With 0 children: single header attach pill exists, NO composer top rail or duplicate attach buttons.
     expect(screen.queryByTestId("composer-integration-rail")).not.toBeInTheDocument();
     expect(screen.getByTestId("connected-threads-attach-pill")).toBeInTheDocument();
-    expect(screen.getByTestId("composer-quiet-attach-btn")).toBeInTheDocument();
-    expect(screen.getByTestId("empty-attach-integration-btn")).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-quiet-attach-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("empty-attach-integration-btn")).not.toBeInTheDocument();
 
-    // Clicking empty-state attach button opens AttachIntegrationModal.
-    fireEvent.click(screen.getByTestId("empty-attach-integration-btn"));
+    // Clicking header attach pill opens AttachIntegrationModal.
+    fireEvent.click(screen.getByTestId("connected-threads-attach-pill"));
     const modal = await screen.findByTestId("attach-integration-modal");
     fireEvent.click(within(modal).getByTestId("attach-connector-option-linear"));
     fireEvent.change(within(modal).getByTestId("attach-integration-scope-input"), {
@@ -190,9 +190,9 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     const store = createAppStore(client);
     render(<App store={store} />);
 
-    // Fresh workspace has no active session, yet quiet attach triggers are available.
-    const emptyAttach = await screen.findByTestId("empty-attach-integration-btn");
-    fireEvent.click(emptyAttach);
+    // Fresh workspace has no active session, yet header attach pill is available.
+    const headerAttach = await screen.findByTestId("connected-threads-attach-pill");
+    fireEvent.click(headerAttach);
 
     const modal = await screen.findByTestId("attach-integration-modal");
     fireEvent.click(within(modal).getByTestId("attach-connector-option-github"));
@@ -234,7 +234,7 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     });
 
     // With 0 custom MCP servers, modal shows a quiet Add MCP row inside Custom MCP Servers section.
-    fireEvent.click(screen.getByTestId("empty-attach-integration-btn"));
+    fireEvent.click(screen.getByTestId("connected-threads-attach-pill"));
     const modalEmpty = await screen.findByTestId("attach-integration-modal");
     expect(within(modalEmpty).getByTestId("attach-custom-mcp-empty")).toBeInTheDocument();
     expect(within(modalEmpty).getByTestId("attach-open-extensions-btn")).toBeInTheDocument();
@@ -254,7 +254,7 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
       });
     });
 
-    fireEvent.click(screen.getByTestId("empty-attach-integration-btn"));
+    fireEvent.click(screen.getByTestId("connected-threads-attach-pill"));
     const modal = await screen.findByTestId("attach-integration-modal");
     const mcpOption = await within(modal).findByTestId("attach-mcp-option-postgres-prod");
     fireEvent.click(mcpOption);
@@ -356,7 +356,7 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     });
 
     // 1. Attach Slack bridge with default "Inherit from parent" -> inherits sub-chatgpt-work.
-    fireEvent.click(screen.getByTestId("empty-attach-integration-btn"));
+    fireEvent.click(screen.getByTestId("connected-threads-attach-pill"));
     const modal1 = await screen.findByTestId("attach-integration-modal");
     fireEvent.click(within(modal1).getByTestId("attach-connector-option-slack"));
     fireEvent.change(within(modal1).getByTestId("attach-integration-scope-input"), {
@@ -422,6 +422,109 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     await waitFor(() => {
       expect(store.getState().selectedModel?.credentialId).toBe("sub-chatgpt-personal");
       expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("Personal");
+      expect(screen.getByTestId("composer-route-inherit-btn")).toBeInTheDocument();
     });
+
+    // 4. Switching parent route cascades to inherited Slack child while leaving pinned Linear child alone.
+    fireEvent.click(screen.getByTestId(`session-item-${parent.id}`));
+    await waitFor(() => {
+      expect(store.getState().activeSessionId).toBe(parent.id);
+    });
+    const personalSelected = store.getState().selectedModel;
+    expect(personalSelected).not.toBeNull();
+    await act(async () => {
+      store.getState().setSelectedModel({
+        ...(personalSelected as NonNullable<typeof personalSelected>),
+        credentialId: "sub-chatgpt-personal",
+        accountLabel: "Personal",
+      });
+    });
+    await waitFor(() => {
+      expect(store.getState().sessionsById[parent.id]?.credentialId).toBe("sub-chatgpt-personal");
+      expect(store.getState().sessionsById[slackChild?.id ?? ""]?.credentialId).toBe(
+        "sub-chatgpt-personal",
+      );
+      expect(store.getState().sessionsById[linearChild?.id ?? ""]?.credentialId).toBe(
+        "sub-chatgpt-personal",
+      );
+    });
+
+    // 5. Switch parent back to Work -> Slack cascades to Work, Linear stays pinned on Personal until Reset clicked.
+    await act(async () => {
+      store.getState().setSelectedModel({
+        ...(personalSelected as NonNullable<typeof personalSelected>),
+        credentialId: "sub-chatgpt-work",
+        accountLabel: "Work",
+      });
+    });
+    await waitFor(() => {
+      expect(store.getState().sessionsById[slackChild?.id ?? ""]?.credentialId).toBe(
+        "sub-chatgpt-work",
+      );
+      expect(store.getState().sessionsById[linearChild?.id ?? ""]?.credentialId).toBe(
+        "sub-chatgpt-personal",
+      );
+    });
+
+    // 6. Click "Pinned · Inherit" on Linear child -> snaps back to parent's Work account.
+    fireEvent.click(screen.getByTestId(`session-item-${linearChild?.id ?? ""}`));
+    const inheritBtn = await screen.findByTestId("composer-route-inherit-btn");
+    fireEvent.click(inheritBtn);
+    await waitFor(() => {
+      expect(store.getState().sessionsById[linearChild?.id ?? ""]?.credentialId).toBe(
+        "sub-chatgpt-work",
+      );
+      expect(
+        store.getState().sessionsById[linearChild?.id ?? ""]?.integrationThread?.routeInherited,
+      ).toBe(true);
+      expect(screen.queryByTestId("composer-route-inherit-btn")).not.toBeInTheDocument();
+    });
+  });
+
+  it("assigns a Project Default Route and auto-inherits it into new sessions", async () => {
+    const client = createPreviewClient({
+      subscriptionAccounts: [
+        {
+          id: "sub-chatgpt-personal",
+          providerId: "openai",
+          label: "Personal",
+          accountId: "chatgpt_personal_1",
+          planType: "plus",
+          isDefault: true,
+        },
+        {
+          id: "sub-chatgpt-work",
+          providerId: "openai",
+          label: "Work",
+          accountId: "chatgpt_work_2",
+          planType: "pro",
+          isDefault: false,
+        },
+      ],
+    });
+    const project = await client.createProject({
+      name: "Client Acme",
+      roots: ["/workspace/acme"],
+    });
+    await client.updateProject(project.id, {
+      defaultRoute: {
+        providerId: "openai",
+        modelId: "gpt-5.3-codex",
+        credentialKind: "subscription",
+        credentialId: "sub-chatgpt-work",
+        reasoningEffort: "high",
+      },
+    });
+
+    const created = await client.createSession({
+      projectId: project.id,
+      title: "OAuth Fix",
+    });
+    expect(created.credentialId).toBe("sub-chatgpt-work");
+    expect(created.modelId).toBe("gpt-5.3-codex");
+
+    // Clearing project default route removes it cleanly.
+    const cleared = await client.updateProject(project.id, { defaultRoute: null });
+    expect(cleared.defaultRoute).toBeNull();
   });
 });

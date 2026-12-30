@@ -128,6 +128,7 @@ fn project_crud_protects_general_and_cascades_sessions_on_delete() {
                 roots: Some(vec!["/repo/seri-desk".to_string()]),
                 archived: Some(true),
                 pinned: None,
+                default_route: None,
             },
         )
         .unwrap();
@@ -3881,4 +3882,231 @@ fn migration_v22_sidebar_metadata_pin_archive_unread_and_reorder() {
     assert_eq!(order_map.get(&sibling.id), Some(&Some(0)));
     assert_eq!(order_map.get(&forked.id), Some(&Some(1)));
     assert_eq!(order_map.get(&parent.id), Some(&Some(2)));
+}
+
+#[test]
+fn project_default_route_and_parent_child_cascade_behave_atomically() {
+    let db = Database::open_in_memory().unwrap();
+
+    let proj = db
+        .create_project(CreateProjectInput {
+            name: "Client Acme".to_string(),
+            roots: vec!["/repo/acme".to_string()],
+        })
+        .unwrap();
+    assert!(proj.default_route.is_none());
+
+    let work_route = crate::models::ProjectDefaultRoute {
+        provider_id: "openai".to_string(),
+        model_id: "gpt-5.4".to_string(),
+        credential_kind: "subscription".to_string(),
+        credential_id: Some("acct-work".to_string()),
+        reasoning_effort: Some("high".to_string()),
+    };
+
+    let updated_proj = db
+        .update_project(
+            &proj.id,
+            UpdateProjectInput {
+                default_route: Some(Some(work_route.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_proj.default_route.as_ref(), Some(&work_route));
+
+    // General workspace also accepts default_route.
+    let updated_general = db
+        .update_project(
+            GENERAL_PROJECT_ID,
+            UpdateProjectInput {
+                default_route: Some(Some(work_route.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_general.default_route.as_ref(), Some(&work_route));
+
+    // New parent session inherits the project default route automatically.
+    let parent = db
+        .create_session(CreateSessionInput {
+            project_id: proj.id.clone(),
+            title: Some("Launch Ops".to_string()),
+        })
+        .unwrap();
+    assert_eq!(parent.model_provider.as_deref(), Some("openai"));
+    assert_eq!(parent.model_id.as_deref(), Some("gpt-5.4"));
+    assert_eq!(parent.credential_kind.as_deref(), Some("subscription"));
+    assert_eq!(parent.credential_id.as_deref(), Some("acct-work"));
+    assert_eq!(parent.reasoning_effort.as_deref(), Some("high"));
+
+    // New agent session without explicit route also inherits project default.
+    let agent = db
+        .create_agent_session(crate::models::CreateAgentSessionInput {
+            project_id: proj.id.clone(),
+            agent_name: Some("lead".to_string()),
+            title: Some("Lead".to_string()),
+            system_prompt_override: None,
+            parent_session_id: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            workspace_mode: SessionWorkspaceMode::Inherit,
+            worktree_path: None,
+            worktree_branch: None,
+        })
+        .unwrap();
+    assert_eq!(agent.credential_id.as_deref(), Some("acct-work"));
+
+    // Child 1 inherits parent route (route_inherited = true).
+    let child_inherited = db
+        .create_integration_thread_session(crate::models::CreateIntegrationThreadInput {
+            project_id: proj.id.clone(),
+            parent_session_id: Some(parent.id.clone()),
+            title: Some("#dev-alerts".to_string()),
+            connector_id: "slack".to_string(),
+            account_id: None,
+            kind: crate::models::IntegrationThreadKind::Bridge,
+            scope_label: "#dev-alerts".to_string(),
+            scoped_tools_only: false,
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+        })
+        .unwrap();
+    assert_eq!(child_inherited.credential_id.as_deref(), Some("acct-work"));
+    assert!(
+        child_inherited
+            .integration_thread
+            .as_ref()
+            .unwrap()
+            .route_inherited
+    );
+
+    // Child 2 has explicit override (route_inherited = false).
+    let child_pinned = db
+        .create_integration_thread_session(crate::models::CreateIntegrationThreadInput {
+            project_id: proj.id.clone(),
+            parent_session_id: Some(parent.id.clone()),
+            title: Some("Sprint 16".to_string()),
+            connector_id: "linear".to_string(),
+            account_id: None,
+            kind: crate::models::IntegrationThreadKind::McpThread,
+            scope_label: "Sprint 16".to_string(),
+            scoped_tools_only: true,
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: Some("xai".to_string()),
+            model_id: Some("grok-4".to_string()),
+            credential_kind: Some("subscription".to_string()),
+            credential_id: Some("acct-grok".to_string()),
+            reasoning_effort: None,
+        })
+        .unwrap();
+    assert_eq!(child_pinned.credential_id.as_deref(), Some("acct-grok"));
+    assert!(
+        !child_pinned
+            .integration_thread
+            .as_ref()
+            .unwrap()
+            .route_inherited
+    );
+
+    // Changing parent route cascades ONLY to route_inherited = true children.
+    let cascade = db
+        .set_session_route_and_cascade(
+            &parent.id,
+            Some("openai"),
+            Some("gpt-5.4"),
+            Some("subscription"),
+            Some("acct-personal"),
+            Some("medium"),
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        cascade.session.credential_id.as_deref(),
+        Some("acct-personal")
+    );
+    assert_eq!(cascade.cascaded_children.len(), 1);
+    assert_eq!(cascade.cascaded_children[0].id, child_inherited.id);
+    assert_eq!(
+        cascade.cascaded_children[0].credential_id.as_deref(),
+        Some("acct-personal")
+    );
+    assert!(
+        cascade.cascaded_children[0]
+            .integration_thread
+            .as_ref()
+            .unwrap()
+            .route_inherited
+    );
+
+    // Pinned child must remain untouched on acct-grok.
+    let pinned_after = db.get_session(&child_pinned.id).unwrap().unwrap();
+    assert_eq!(pinned_after.credential_id.as_deref(), Some("acct-grok"));
+    assert!(
+        !pinned_after
+            .integration_thread
+            .as_ref()
+            .unwrap()
+            .route_inherited
+    );
+
+    // Explicitly switching child 1 detaches it from parent inheritance.
+    let detached = db
+        .set_session_route_and_cascade(
+            &child_inherited.id,
+            Some("xai"),
+            Some("grok-4-fast"),
+            Some("subscription"),
+            Some("acct-grok"),
+            None,
+            false,
+        )
+        .unwrap();
+    assert!(detached.cascaded_children.is_empty());
+    assert!(
+        !detached
+            .session
+            .integration_thread
+            .as_ref()
+            .unwrap()
+            .route_inherited
+    );
+
+    // Resetting child 1 back to inherit copies parent's current route and re-enables cascade.
+    let reattached = db
+        .set_session_route_and_cascade(&child_inherited.id, None, None, None, None, None, true)
+        .unwrap();
+    assert_eq!(
+        reattached.session.credential_id.as_deref(),
+        Some("acct-personal")
+    );
+    assert!(
+        reattached
+            .session
+            .integration_thread
+            .as_ref()
+            .unwrap()
+            .route_inherited
+    );
+
+    // Clearing project default route removes it cleanly.
+    let cleared = db
+        .update_project(
+            &proj.id,
+            UpdateProjectInput {
+                default_route: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(cleared.default_route.is_none());
 }

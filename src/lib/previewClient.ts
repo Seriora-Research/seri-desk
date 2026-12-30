@@ -669,6 +669,7 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
           unreadCount: session.integrationThread.unreadCount,
           digestSummary: session.integrationThread.digestSummary,
           digestUpdatedAtMs: session.integrationThread.digestUpdatedAtMs,
+          routeInherited: session.integrationThread.routeInherited ?? true,
         }
       : null,
     pinned: session.pinned ?? false,
@@ -721,6 +722,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     roots: [],
     archived: false,
     pinned: false,
+    defaultRoute: null,
     createdAtMs: baseNow,
     updatedAtMs: baseNow,
   };
@@ -729,6 +731,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     projects.set(project.id, {
       ...project,
       pinned: Boolean(project.pinned),
+      defaultRoute: project.defaultRoute ?? null,
       roots: [...project.roots],
     });
   }
@@ -2544,6 +2547,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         roots: dedupeRoots(input.roots),
         archived: false,
         pinned: false,
+        defaultRoute: null,
         createdAtMs: now,
         updatedAtMs: now,
       };
@@ -2573,8 +2577,23 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (nextName.length === 0) {
         throw new Error("Project name cannot be empty.");
       }
+      const hasDefaultRoutePatch = Object.hasOwn(input, "defaultRoute");
+      const nextDefaultRoute = hasDefaultRoutePatch
+        ? input.defaultRoute
+          ? {
+              providerId: input.defaultRoute.providerId.trim(),
+              modelId: input.defaultRoute.modelId.trim(),
+              credentialKind: input.defaultRoute.credentialKind.trim(),
+              credentialId: input.defaultRoute.credentialId?.trim() || null,
+              reasoningEffort: input.defaultRoute.reasoningEffort?.trim() || null,
+            }
+          : null
+        : (existing.defaultRoute ?? null);
       const touchUpdated =
-        input.name !== undefined || input.roots !== undefined || input.archived !== undefined;
+        input.name !== undefined ||
+        input.roots !== undefined ||
+        input.archived !== undefined ||
+        hasDefaultRoutePatch;
 
       const updated: Project = {
         ...existing,
@@ -2591,6 +2610,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           input.pinned !== undefined && input.pinned !== null
             ? input.pinned
             : Boolean(existing.pinned),
+        defaultRoute: nextDefaultRoute,
         updatedAtMs: touchUpdated ? nextTimestamp() : existing.updatedAtMs,
       };
       projects.set(id, updated);
@@ -2639,23 +2659,25 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         });
     },
     async createSession(input) {
-      if (!projects.has(input.projectId)) {
+      const project = projects.get(input.projectId);
+      if (!project) {
         throw new Error(`Project '${input.projectId}' not found.`);
       }
       const trimmedTitle = input.title?.trim() ?? "";
       const title = trimmedTitle.length > 0 ? trimmedTitle : DEFAULT_SESSION_TITLE;
       const now = nextTimestamp();
+      const def = project.defaultRoute ?? null;
       const session: SessionSummary_Serialize = {
         id: nextId("sess"),
         projectId: input.projectId,
         parentSessionId: null,
         forkFromSeq: null,
         title,
-        modelProvider: null,
-        modelId: null,
-        credentialKind: null,
-        credentialId: null,
-        reasoningEffort: null,
+        modelProvider: def?.providerId ?? null,
+        modelId: def?.modelId ?? null,
+        credentialKind: def?.credentialKind ?? null,
+        credentialId: def?.credentialId ?? null,
+        reasoningEffort: def?.reasoningEffort ?? null,
         agentName: null,
         systemPromptOverride: null,
         workspaceMode: "inherit",
@@ -2679,7 +2701,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       return { ...session };
     },
     async createAgentSession(input) {
-      if (!projects.has(input.projectId)) {
+      const project = projects.get(input.projectId);
+      if (!project) {
         throw new Error(`Project '${input.projectId}' not found.`);
       }
       const handle = input.agentName?.trim().replace(/^@/, "").toLowerCase() || null;
@@ -2687,18 +2710,33 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const now = nextTimestamp();
       const id = nextId("sess");
       const isWorktree = (input.workspaceMode ?? "inherit") === "worktree";
-      const isAcp = input.modelProvider === "antigravity-acp";
+      const hasExplicit = Boolean(input.modelProvider?.trim() && input.modelId?.trim());
+      const def = !hasExplicit ? (project.defaultRoute ?? null) : null;
+      const resolvedProvider = hasExplicit
+        ? (input.modelProvider ?? null)
+        : (def?.providerId ?? input.modelProvider ?? null);
+      const resolvedModel = hasExplicit
+        ? (input.modelId ?? null)
+        : (def?.modelId ?? input.modelId ?? null);
+      const resolvedKind = hasExplicit
+        ? (input.credentialKind ?? null)
+        : (def?.credentialKind ?? input.credentialKind ?? null);
+      const resolvedCredId = hasExplicit
+        ? (input.credentialId ?? null)
+        : (def?.credentialId ?? input.credentialId ?? null);
+      const resolvedEffort = input.reasoningEffort ?? def?.reasoningEffort ?? null;
+      const isAcp = resolvedProvider === "antigravity-acp";
       const session: SessionSummary_Serialize = {
         id,
         projectId: input.projectId,
         parentSessionId: input.parentSessionId ?? null,
         forkFromSeq: null,
         title,
-        modelProvider: input.modelProvider ?? null,
-        modelId: input.modelId ?? null,
-        credentialKind: input.credentialKind ?? null,
-        credentialId: input.credentialId ?? null,
-        reasoningEffort: input.reasoningEffort ?? null,
+        modelProvider: resolvedProvider,
+        modelId: resolvedModel,
+        credentialKind: resolvedKind,
+        credentialId: resolvedCredId,
+        reasoningEffort: resolvedEffort,
         agentName: handle,
         systemPromptOverride: input.systemPromptOverride?.trim() || null,
         workspaceMode: input.workspaceMode ?? "inherit",
@@ -3328,6 +3366,93 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       };
       sessions.set(sessionId, updated);
       return { ...updated };
+    },
+    async updateSessionRoute(input) {
+      const existing = sessions.get(input.sessionId);
+      if (!existing) {
+        throw new Error(`Session '${input.sessionId}' not found.`);
+      }
+      const now = nextTimestamp();
+      if (input.inheritFromParent) {
+        if (!existing.integrationThread) {
+          throw new Error("only integration sub-threads can inherit a route from a parent");
+        }
+        const parent = existing.parentSessionId ? sessions.get(existing.parentSessionId) : null;
+        const projDef = projects.get(existing.projectId)?.defaultRoute ?? null;
+        const hasParentRoute = Boolean(
+          parent?.modelProvider && parent.modelId && parent.credentialKind,
+        );
+        const updated: SessionSummary_Serialize = {
+          ...existing,
+          modelProvider: hasParentRoute
+            ? (parent?.modelProvider ?? null)
+            : (projDef?.providerId ?? null),
+          modelId: hasParentRoute ? (parent?.modelId ?? null) : (projDef?.modelId ?? null),
+          credentialKind: hasParentRoute
+            ? (parent?.credentialKind ?? null)
+            : (projDef?.credentialKind ?? null),
+          credentialId: hasParentRoute
+            ? (parent?.credentialId ?? null)
+            : (projDef?.credentialId ?? null),
+          reasoningEffort: hasParentRoute
+            ? (parent?.reasoningEffort ?? null)
+            : (projDef?.reasoningEffort ?? null),
+          updatedAtMs: now,
+          integrationThread: {
+            ...existing.integrationThread,
+            routeInherited: true,
+          },
+        };
+        sessions.set(updated.id, updated);
+        return { session: { ...updated }, cascadedChildren: [] };
+      }
+
+      const providerId = input.providerId?.trim() ?? "";
+      const modelId = input.modelId?.trim() ?? "";
+      const credentialKind = input.credentialKind ?? "";
+      if (!providerId || !modelId || !credentialKind) {
+        throw new Error("session route requires providerId, modelId, and credentialKind");
+      }
+      const credentialId = input.credentialId?.trim() || null;
+      const reasoningEffort = input.reasoningEffort ?? null;
+      const updated: SessionSummary_Serialize = {
+        ...existing,
+        modelProvider: providerId,
+        modelId,
+        credentialKind,
+        credentialId,
+        reasoningEffort,
+        updatedAtMs: now,
+        integrationThread: existing.integrationThread
+          ? { ...existing.integrationThread, routeInherited: false }
+          : null,
+      };
+      sessions.set(updated.id, updated);
+
+      const cascadedChildren: SessionSummary_Serialize[] = [];
+      if (!existing.integrationThread) {
+        for (const [id, child] of sessions.entries()) {
+          if (
+            child.parentSessionId === existing.id &&
+            child.integrationThread &&
+            child.integrationThread.routeInherited !== false
+          ) {
+            const nextChild: SessionSummary_Serialize = {
+              ...child,
+              modelProvider: providerId,
+              modelId,
+              credentialKind,
+              credentialId,
+              reasoningEffort,
+              updatedAtMs: now,
+            };
+            sessions.set(id, nextChild);
+            cascadedChildren.push({ ...nextChild });
+          }
+        }
+      }
+
+      return { session: { ...updated }, cascadedChildren };
     },
     async updateSessionMetadata(sessionId, input) {
       const existing = sessions.get(sessionId);
@@ -7546,7 +7671,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const rootParentId =
         parent.integrationThread != null ? (parent.parentSessionId ?? parent.id) : parent.id;
       const rootParent = sessions.get(rootParentId) ?? parent;
+      const projDef = projects.get(parent.projectId)?.defaultRoute ?? null;
       const hasExplicitRoute = Boolean(input.modelProvider?.trim() && input.modelId?.trim());
+      const hasParentRoute = Boolean(
+        rootParent.modelProvider && rootParent.modelId && rootParent.credentialKind,
+      );
       const resolvedRoute = hasExplicitRoute
         ? {
             modelProvider: input.modelProvider?.trim() ?? null,
@@ -7555,13 +7684,29 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             credentialId: input.credentialId?.trim() || null,
             reasoningEffort: input.reasoningEffort ?? null,
           }
-        : {
-            modelProvider: rootParent.modelProvider,
-            modelId: rootParent.modelId,
-            credentialKind: rootParent.credentialKind,
-            credentialId: rootParent.credentialId,
-            reasoningEffort: input.reasoningEffort ?? rootParent.reasoningEffort,
-          };
+        : hasParentRoute
+          ? {
+              modelProvider: rootParent.modelProvider,
+              modelId: rootParent.modelId,
+              credentialKind: rootParent.credentialKind,
+              credentialId: rootParent.credentialId,
+              reasoningEffort: input.reasoningEffort ?? rootParent.reasoningEffort,
+            }
+          : projDef
+            ? {
+                modelProvider: projDef.providerId,
+                modelId: projDef.modelId,
+                credentialKind: projDef.credentialKind,
+                credentialId: projDef.credentialId ?? null,
+                reasoningEffort: input.reasoningEffort ?? projDef.reasoningEffort ?? null,
+              }
+            : {
+                modelProvider: null,
+                modelId: null,
+                credentialKind: null,
+                credentialId: null,
+                reasoningEffort: input.reasoningEffort ?? null,
+              };
       if (input.connectorId.startsWith("mcp:")) {
         const serverName = input.connectorId.slice(4).trim();
         const projectServers = mcpServersByProject.get(parent.projectId) ?? [];
@@ -7604,6 +7749,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             unreadCount: 0,
             digestSummary: "",
             digestUpdatedAtMs: 0,
+            routeInherited: !hasExplicitRoute,
           },
           pinned: false,
           archived: false,
@@ -7660,6 +7806,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           unreadCount: 0,
           digestSummary: "",
           digestUpdatedAtMs: 0,
+          routeInherited: !hasExplicitRoute,
         },
         pinned: false,
         archived: false,
