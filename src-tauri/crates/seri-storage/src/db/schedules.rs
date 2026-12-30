@@ -25,7 +25,8 @@ impl Database {
                     "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
                             allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
                             next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
-                            pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id
+                            pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id,
+                            target_session_id
                      FROM schedules
                      WHERE project_id = ?1
                      ORDER BY created_at_ms DESC, rowid DESC",
@@ -40,7 +41,8 @@ impl Database {
                     "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
                             allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
                             next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
-                            pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id
+                            pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id,
+                            target_session_id
                      FROM schedules
                      ORDER BY created_at_ms DESC, rowid DESC",
                 )?;
@@ -182,6 +184,7 @@ impl Database {
             prompt: redacted_prompt,
             target_kind,
             reflex_id: normalized_reflex_id,
+            target_session_id: None,
             cadence_kind: input.cadence_kind,
             cadence_value: cadence_value.to_string(),
             timezone,
@@ -405,7 +408,8 @@ impl Database {
                 "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
                         allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
                         next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
-                        pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id
+                        pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id,
+                        target_session_id
                  FROM schedules
                  WHERE enabled = 1
                    AND pause_reason IS NULL
@@ -522,6 +526,60 @@ impl Database {
         let conn = self.lock()?;
         let changed = conn.execute("DELETE FROM schedules WHERE id = ?1", params![id])?;
         Ok(changed > 0)
+    }
+
+    pub fn set_schedule_target_session(
+        &self,
+        schedule_id: &str,
+        target_session_id: Option<&str>,
+    ) -> Result<ScheduleRecord, StorageError> {
+        let normalized = target_session_id.map(str::trim).filter(|s| !s.is_empty());
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE schedules
+             SET target_session_id = ?1, updated_at_ms = ?2
+             WHERE id = ?3",
+            params![normalized, now_ms(), schedule_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("schedule '{schedule_id}'")));
+        }
+        get_schedule_tx(&conn, schedule_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("schedule '{schedule_id}'")))
+    }
+
+    pub fn get_schedule_by_target_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<ScheduleRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
+                    allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
+                    next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
+                    pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id,
+                    target_session_id
+             FROM schedules
+             WHERE target_session_id = ?1
+             ORDER BY created_at_ms DESC
+             LIMIT 1",
+            params![session_id],
+            map_schedule_row,
+        )
+        .optional()
+        .map_err(StorageError::from)
+    }
+
+    pub fn delete_schedules_for_target_session(
+        &self,
+        session_id: &str,
+    ) -> Result<usize, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "DELETE FROM schedules WHERE target_session_id = ?1",
+            params![session_id],
+        )?;
+        Ok(changed)
     }
 
     pub fn list_schedule_runs(
@@ -715,7 +773,8 @@ fn get_schedule_tx(conn: &Connection, id: &str) -> Result<Option<ScheduleRecord>
         "SELECT id, project_id, name, prompt, cadence_kind, cadence_value, timezone,
                 allow_web_tools, retention_days, max_duration_seconds, enabled, phase,
                 next_run_at_ms, last_run_at_ms, consecutive_failures, backoff_until_ms,
-                pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id
+                pause_reason, created_at_ms, updated_at_ms, target_kind, reflex_id,
+                target_session_id
          FROM schedules
          WHERE id = ?1",
         params![id],
@@ -783,6 +842,7 @@ fn map_schedule_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRecord> {
         prompt: row.get(3)?,
         target_kind,
         reflex_id: row.get(20)?,
+        target_session_id: row.get(21)?,
         cadence_kind,
         cadence_value: row.get(5)?,
         timezone: row.get(6)?,

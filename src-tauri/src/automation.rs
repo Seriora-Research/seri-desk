@@ -768,19 +768,43 @@ pub async fn execute_claimed_schedule_run(
             .map_err(|err| err.to_string());
     }
 
-    let session = match state.db.create_session(CreateSessionInput {
-        project_id: schedule.project_id.clone(),
-        title: Some(format!("[Scheduled] {}", schedule.name)),
-    }) {
-        Ok(sess) => sess,
-        Err(err) => {
-            let outcome = RunOutcome::Failed {
-                error: format!("Failed to create scheduled session: {err}"),
-            };
-            return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
-                .map_err(|e| e.to_string());
-        }
-    };
+    let (session, is_target_integration_watch) =
+        if let Some(ref target_sid) = schedule.target_session_id {
+            match state.db.get_session(target_sid) {
+                Ok(Some(existing)) => {
+                    let is_integration = existing.integration_thread.is_some();
+                    (existing, is_integration)
+                }
+                Ok(None) => {
+                    let outcome = RunOutcome::Failed {
+                        error: format!("Target watch session '{target_sid}' no longer exists."),
+                    };
+                    return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                        .map_err(|e| e.to_string());
+                }
+                Err(err) => {
+                    let outcome = RunOutcome::Failed {
+                        error: format!("Failed to load target watch session: {err}"),
+                    };
+                    return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                        .map_err(|e| e.to_string());
+                }
+            }
+        } else {
+            match state.db.create_session(CreateSessionInput {
+                project_id: schedule.project_id.clone(),
+                title: Some(format!("[Scheduled] {}", schedule.name)),
+            }) {
+                Ok(sess) => (sess, false),
+                Err(err) => {
+                    let outcome = RunOutcome::Failed {
+                        error: format!("Failed to create scheduled session: {err}"),
+                    };
+                    return record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
+                        .map_err(|e| e.to_string());
+                }
+            }
+        };
 
     if let Err(err) = mark_run_firing(
         &state.db,
@@ -797,6 +821,15 @@ pub async fn execute_claimed_schedule_run(
     }
 
     let outcome = run_scheduled_turn_inner(state, &schedule, &session.id).await;
+    if is_target_integration_watch {
+        if let RunOutcome::Ok { ref summary } = outcome {
+            if !summary.trim().is_empty() {
+                let _ = state
+                    .db
+                    .update_integration_thread_digest(&session.id, summary, true);
+            }
+        }
+    }
     record_run_outcome(&state.db, &schedule.id, &run.id, outcome, now_ms())
         .map_err(|err| err.to_string())
 }
@@ -871,9 +904,21 @@ async fn run_scheduled_turn_inner(
     schedule: &ScheduleRecord,
     session_id: &str,
 ) -> RunOutcome {
-    let route = match resolve_scheduled_model_route(state, &schedule.project_id) {
-        Ok(route) => route,
-        Err(error) => return RunOutcome::Failed { error },
+    let target_session = state.db.get_session(session_id).ok().flatten();
+    let target_integration_meta = target_session
+        .as_ref()
+        .and_then(|s| s.integration_thread.clone());
+    let route = if target_integration_meta.is_some() {
+        match crate::connectors::resolve_bridged_turn_route(state, session_id, &schedule.project_id)
+        {
+            Ok(route) => route,
+            Err(error) => return RunOutcome::Failed { error },
+        }
+    } else {
+        match resolve_scheduled_model_route(state, &schedule.project_id) {
+            Ok(route) => route,
+            Err(error) => return RunOutcome::Failed { error },
+        }
     };
 
     let Some(turn_guard) = state
@@ -1053,19 +1098,55 @@ async fn run_scheduled_turn_inner(
     ));
     let allow_readonly_connectors = effective_policy.connector_read != CategoryAction::Deny;
     let readonly_connector_tools = if allow_readonly_connectors {
-        seri_connectors::discover_project_connector_tools(
-            &seri_connectors::ConnectorDiscoveryEnv {
-                registry: &state.connectors_registry,
-                db: &state.db,
-                secrets: &state.secrets,
-                oauth: &state.oauth,
-                mcp: &state.mcp,
-                http: state.provider_client.http_client(),
-                allow_http_loopback: cfg!(debug_assertions),
-            },
-            &schedule.project_id,
-        )
-        .await
+        let scope_filter = target_integration_meta.as_ref().and_then(|meta| {
+            if seri_connectors::custom_mcp_server_name(&meta.connector_id).is_some() {
+                None
+            } else {
+                Some(seri_connectors::ConnectorToolScopeFilter {
+                    account_id: if meta.scoped_tools_only {
+                        meta.account_id.clone()
+                    } else {
+                        None
+                    },
+                    connector_id: if meta.scoped_tools_only {
+                        Some(meta.connector_id.clone())
+                    } else {
+                        None
+                    },
+                    read_only_only: true,
+                })
+            }
+        });
+        if let Some(ref filter) = scope_filter {
+            seri_connectors::discover_session_connector_tools(
+                &seri_connectors::ConnectorDiscoveryEnv {
+                    registry: &state.connectors_registry,
+                    db: &state.db,
+                    secrets: &state.secrets,
+                    oauth: &state.oauth,
+                    mcp: &state.mcp,
+                    http: state.provider_client.http_client(),
+                    allow_http_loopback: cfg!(debug_assertions),
+                },
+                &schedule.project_id,
+                Some(filter),
+            )
+            .await
+        } else {
+            seri_connectors::discover_project_connector_tools(
+                &seri_connectors::ConnectorDiscoveryEnv {
+                    registry: &state.connectors_registry,
+                    db: &state.db,
+                    secrets: &state.secrets,
+                    oauth: &state.oauth,
+                    mcp: &state.mcp,
+                    http: state.provider_client.http_client(),
+                    allow_http_loopback: cfg!(debug_assertions),
+                },
+                &schedule.project_id,
+            )
+            .await
+        }
     } else {
         seri_connectors::ProjectConnectorTools::default()
     };

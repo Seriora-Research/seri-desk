@@ -1087,6 +1087,8 @@ pub struct ScheduleRecord {
     pub target_kind: ScheduleTargetKind,
     #[serde(default)]
     pub reflex_id: Option<String>,
+    #[serde(default)]
+    pub target_session_id: Option<String>,
     pub cadence_kind: ScheduleCadenceKind,
     pub cadence_value: String,
     pub timezone: String,

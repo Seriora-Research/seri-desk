@@ -1244,6 +1244,13 @@ pub struct AttachIntegrationThreadInput {
     pub external_thread_id: Option<String>,
 }
 
+fn deserialize_double_option_u32<'de, D>(deserializer: D) -> Result<Option<Option<u32>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateIntegrationThreadCmdInput {
@@ -1251,7 +1258,84 @@ pub struct UpdateIntegrationThreadCmdInput {
     pub scope_label: Option<String>,
     pub scoped_tools_only: Option<bool>,
     pub read_only: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option_u32")]
+    #[specta(type = Option<u32>)]
     pub watch_interval_mins: Option<Option<u32>>,
+}
+
+pub(crate) fn sync_integration_watch_schedule(state: &AppState, session: &SessionSummary) {
+    let Some(ref meta) = session.integration_thread else {
+        return;
+    };
+    if meta.kind != IntegrationThreadKind::McpThread {
+        let _ = state.db.delete_schedules_for_target_session(&session.id);
+        return;
+    }
+
+    match meta.watch_interval_mins {
+        Some(mins) => {
+            let clamped = mins.clamp(5, 1440);
+            let cadence_value = (u64::from(clamped) * 60).to_string();
+            let name = format!("Watch · {}", session.title);
+            let connector_display = seri_connectors::custom_mcp_server_name(&meta.connector_id)
+                .unwrap_or(&meta.connector_id);
+            let prompt = format!(
+                "Check '{}' ({connector_display}) for new updates, issues, alerts, or changes since the last check. Summarize only actionable changes concisely.",
+                session.title
+            );
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+
+            if let Ok(Some(existing)) = state.db.get_schedule_by_target_session(&session.id) {
+                let _ = seri_core::update_validated_schedule(
+                    &state.db,
+                    &existing.id,
+                    seri_storage::models::UpdateScheduleInput {
+                        name: Some(name),
+                        prompt: Some(prompt),
+                        target_kind: Some(seri_storage::models::ScheduleTargetKind::Prompt),
+                        reflex_id: None,
+                        cadence_kind: Some(seri_storage::models::ScheduleCadenceKind::Interval),
+                        cadence_value: Some(cadence_value),
+                        timezone: None,
+                        allow_web_tools: Some(false),
+                        retention_days: None,
+                        max_duration_seconds: Some(180),
+                        enabled: Some(true),
+                        next_run_at_ms: None,
+                    },
+                    now_ms,
+                );
+            } else if let Ok(created) = seri_core::create_validated_schedule(
+                &state.db,
+                seri_storage::models::CreateScheduleInput {
+                    project_id: session.project_id.clone(),
+                    name,
+                    prompt,
+                    target_kind: seri_storage::models::ScheduleTargetKind::Prompt,
+                    reflex_id: None,
+                    cadence_kind: seri_storage::models::ScheduleCadenceKind::Interval,
+                    cadence_value,
+                    timezone: None,
+                    allow_web_tools: false,
+                    retention_days: Some(14),
+                    max_duration_seconds: Some(180),
+                    enabled: Some(true),
+                    next_run_at_ms: None,
+                },
+                now_ms,
+            ) {
+                let _ = state
+                    .db
+                    .set_schedule_target_session(&created.id, Some(&session.id));
+            }
+        }
+        None => {
+            let _ = state.db.delete_schedules_for_target_session(&session.id);
+        }
+    }
 }
 
 pub async fn attach_integration_thread_impl(
@@ -1302,7 +1386,7 @@ pub async fn attach_integration_thread_impl(
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| matched.name.clone());
 
-        return state
+        let created = state
             .db
             .create_integration_thread_session(CreateIntegrationThreadInput {
                 project_id: parent.project_id.clone(),
@@ -1329,7 +1413,9 @@ pub async fn attach_integration_thread_impl(
                     .reasoning_effort
                     .map(|e| reasoning_effort_to_str(e).to_string()),
             })
-            .map_err(|err| err.to_string());
+            .map_err(|err| err.to_string())?;
+        sync_integration_watch_schedule(state, &created);
+        return Ok(created);
     }
 
     let connector = state
@@ -1505,6 +1591,7 @@ pub async fn attach_integration_thread_impl(
         }
     }
 
+    sync_integration_watch_schedule(state, &created);
     state.reconcile_connectors().await;
     Ok(created)
 }
@@ -1513,7 +1600,7 @@ pub fn update_integration_thread_impl(
     state: &AppState,
     input: UpdateIntegrationThreadCmdInput,
 ) -> Result<SessionSummary, String> {
-    state
+    let updated = state
         .db
         .update_integration_thread(
             &input.session_id,
@@ -1524,7 +1611,9 @@ pub fn update_integration_thread_impl(
                 watch_interval_mins: input.watch_interval_mins,
             },
         )
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    sync_integration_watch_schedule(state, &updated);
+    Ok(updated)
 }
 
 pub fn mark_integration_thread_read_impl(
