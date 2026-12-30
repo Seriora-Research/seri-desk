@@ -264,14 +264,14 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
       },
       mcpRegistryEntries: [
         {
-          registryName: "io.github.upstash/context7",
-          suggestedName: "context7-docs",
-          title: "Context7 Docs",
+          registryName: "io.github.acme/acme-docs",
+          suggestedName: "acme-docs",
+          title: "Acme Docs",
           description: "Up-to-date docs for AI agents",
           version: "4.9.8",
-          websiteUrl: "https://context7.com",
+          websiteUrl: "https://acme-docs.dev",
           transportKind: "http",
-          url: "https://mcp.context7.com/mcp",
+          url: "https://mcp.acme-docs.dev/mcp",
           command: null,
           args: [],
           fields: [
@@ -409,16 +409,16 @@ describe("Phase 5 Settings: Pending Review (Memory & Skills) and Plugins & MCP",
     // Search Community MCP Registry shelf inside Catalog and install a server into Installed MCP list.
     fireEvent.click(within(view).getByTestId("integrations-tab-catalog"));
     const catalogSearch = await within(view).findByTestId("connector-catalog-search");
-    fireEvent.change(catalogSearch, { target: { value: "context7" } });
+    fireEvent.change(catalogSearch, { target: { value: "acme" } });
 
-    const installBtn = await within(view).findByTestId("mcp-registry-install-context7-docs");
+    const installBtn = await within(view).findByTestId("mcp-registry-install-acme-docs");
     fireEvent.click(installBtn);
     const authField = await within(view).findByTestId("mcp-registry-field-Authorization");
     fireEvent.change(authField, { target: { value: "Bearer reg-token" } });
-    fireEvent.click(within(view).getByTestId("mcp-registry-confirm-context7-docs"));
+    fireEvent.click(within(view).getByTestId("mcp-registry-confirm-acme-docs"));
 
     await waitFor(() => {
-      expect(within(view).getByTestId("mcp-server-context7-docs")).toBeInTheDocument();
+      expect(within(view).getByTestId("mcp-server-acme-docs")).toBeInTheDocument();
     });
   });
 

@@ -551,6 +551,7 @@ fn connector_aliases(connector_id: &str) -> &'static [&'static str] {
         "whatsapp" => &["whatsapp", "wsp", "wpp"],
         "telegram" => &["telegram", "tg"],
         "github" => &["github", "pull request", "pull requests", "prs", " pr "],
+        "gitlab" => &["gitlab", "merge request", "merge requests", "mrs"],
         "google-workspace" => &[
             "gmail",
             "google calendar",
@@ -559,6 +560,22 @@ fn connector_aliases(connector_id: &str) -> &'static [&'static str] {
             "google workspace",
         ],
         "atlassian" => &["jira", "confluence", "atlassian"],
+        "stripe" => &["stripe", "mrr", "pagos", "payments", "invoices", "facturas"],
+        "hubspot" => &["hubspot", "crm", "deals", "leads"],
+        "intercom" => &["intercom", "soporte", "support tickets"],
+        "calendly" => &["calendly", "bookings", "citas"],
+        "monday" => &["monday", "monday.com"],
+        "todoist" => &["todoist"],
+        "granola" => &[
+            "granola",
+            "meeting notes",
+            "notas de reunión",
+            "notas de reunion",
+        ],
+        "datadog" => &["datadog", "monitors"],
+        "honeycomb" => &["honeycomb", "slo"],
+        "firecrawl" => &["firecrawl", "scrape", "scraping"],
+        "context7" => &["context7"],
         _ => &[],
     }
 }

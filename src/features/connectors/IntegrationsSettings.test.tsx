@@ -24,21 +24,41 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
     expect(within(view).getByTestId("integrations-shelf-bridges")).toBeInTheDocument();
     expect(within(view).getByTestId("integrations-shelf-dev")).toBeInTheDocument();
     expect(within(view).getByTestId("integrations-shelf-productivity")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-shelf-business")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-shelf-design")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-shelf-research")).toBeInTheDocument();
 
-    // Descriptor-driven catalog renders all built-in native & Remote MCP connectors automatically.
+    // Overview paginates each category shelf (max 4 initially) instead of dumping all 40 at once.
     expect(await within(view).findByTestId("connector-card-telegram")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-discord")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-google-workspace")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-linear")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-notion")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-atlassian")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-github")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-sentry")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-vercel")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-cloudflare")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-stripe")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-figma")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-canva")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-context7")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-firecrawl")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-exa")).toBeInTheDocument();
+
+    // Items beyond the initial 4-card overview cap stay behind "+N more" until expanded.
+    expect(within(view).queryByTestId("connector-card-supabase")).not.toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-neon")).not.toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-calendly")).not.toBeInTheDocument();
+
+    // Clicking "+8 more" expands the Developer & Cloud shelf in place; "Show less" collapses it back.
+    fireEvent.click(within(view).getByTestId("shelf-more-btn-dev"));
     expect(within(view).getByTestId("connector-card-supabase")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-posthog")).toBeInTheDocument();
-    expect(within(view).getByTestId("connector-card-figma")).toBeInTheDocument();
-    expect(within(view).getByTestId("connector-card-atlassian")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-neon")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-datadog")).toBeInTheDocument();
+    fireEvent.click(within(view).getByTestId("shelf-less-btn-dev"));
+    expect(within(view).queryByTestId("connector-card-neon")).not.toBeInTheDocument();
 
     // Connect Linear via 1-Click OAuth with Read-Only toggle enabled inline inside IntegrationsView.
     fireEvent.click(within(view).getByTestId("connector-connect-btn-linear"));
@@ -322,5 +342,46 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
     fireEvent.click(screen.getByTestId(`session-item-${session.id}`));
     const restoredComposer = (await screen.findByTestId("chat-input")) as HTMLTextAreaElement;
     expect(restoredComposer.value).toBe("Draft waiting while checking integrations");
+  });
+
+  it("paginates single-category views with +more and filters all 40 integrations via top search input", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    render(<App store={store} />);
+
+    fireEvent.click(await screen.findByTestId("sidebar-integrations-btn"));
+    const view = await screen.findByTestId("integrations-view");
+
+    // Open Productivity & Knowledge (12 items) via shelf Open button -> shows 8 initially + "+ 4 more".
+    fireEvent.click(await within(view).findByTestId("shelf-open-productivity"));
+    expect(within(view).getByTestId("integrations-shelf-productivity")).toBeInTheDocument();
+    expect(within(view).queryByTestId("integrations-shelf-dev")).not.toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-asana")).toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-box")).not.toBeInTheDocument();
+    expect(within(view).getByTestId("shelf-more-btn-productivity")).toHaveTextContent("+ 4 more");
+
+    // Clicking "+ 4 more" reveals remaining items inside the opened category.
+    fireEvent.click(within(view).getByTestId("shelf-more-btn-productivity"));
+    expect(within(view).getByTestId("connector-card-granola")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-dropbox")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-box")).toBeInTheDocument();
+
+    // Clear category filter and search across all 40 integrations by keyword/alias via top input.
+    fireEvent.click(within(view).getByTestId("integrations-clear-filter-btn"));
+    const searchInput = within(view).getByTestId("connector-catalog-search");
+    fireEvent.change(searchInput, { target: { value: "postgres" } });
+
+    expect(within(view).getByTestId("integrations-search-summary")).toHaveTextContent(
+      /2 built-in integrations matching "postgres"/i,
+    );
+    expect(within(view).getByTestId("connector-card-supabase")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-neon")).toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-github")).not.toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-stripe")).not.toBeInTheDocument();
+
+    // Search by business keyword ("payments") finds Stripe immediately.
+    fireEvent.change(searchInput, { target: { value: "payments" } });
+    expect(within(view).getByTestId("connector-card-stripe")).toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-neon")).not.toBeInTheDocument();
   });
 });

@@ -3,16 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppSelector } from "../../stores/appStore";
 import { ConnectorConfigureView } from "../connectors/ConnectorConfigureView";
 import { SetupFlowRunner } from "../connectors/SetupFlowRunner";
-import { type CatalogShelfFilter, IntegrationsCatalogTab } from "./IntegrationsCatalogTab";
+import { BUILTIN_SHELVES, CATALOG_FILTER_OPTIONS, type CatalogShelfFilter } from "./catalogShelves";
+import { IntegrationsCatalogTab } from "./IntegrationsCatalogTab";
 import { IntegrationsInstalledTab } from "./IntegrationsInstalledTab";
-
-const FILTER_OPTIONS: readonly { id: CatalogShelfFilter; label: string }[] = [
-  { id: "all", label: "All categories" },
-  { id: "bridges", label: "Chat Bridges" },
-  { id: "dev", label: "Developer & Cloud" },
-  { id: "productivity", label: "Productivity & Knowledge" },
-  { id: "mcp-registry", label: "Community MCP Registry" },
-];
 
 export function IntegrationsView() {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -92,6 +85,18 @@ export function IntegrationsView() {
     const map = new Map<string, (typeof descriptors)[number]>();
     for (const d of descriptors) map.set(d.id, d);
     return map;
+  }, [descriptors]);
+
+  const countByShelfId = useMemo(() => {
+    const counts: Partial<Record<CatalogShelfFilter, number>> = {
+      all: descriptors.length,
+    };
+    for (const shelf of BUILTIN_SHELVES) {
+      counts[shelf.id as CatalogShelfFilter] = descriptors.filter((d) =>
+        shelf.categories.includes(d.category),
+      ).length;
+    }
+    return counts;
   }, [descriptors]);
 
   const handleRefreshAll = useCallback(() => {
@@ -262,8 +267,9 @@ export function IntegrationsView() {
                     data-testid="integrations-filter-menu"
                     className="ds-menu ds-animate-popover absolute right-0 top-full z-30 mt-2 w-56 rounded-[12px] bg-[var(--ds-bg-elevated)] p-1.5"
                   >
-                    {FILTER_OPTIONS.map((opt) => {
+                    {CATALOG_FILTER_OPTIONS.map((opt) => {
                       const active = shelfFilter === opt.id;
+                      const count = countByShelfId[opt.id];
                       return (
                         <button
                           key={opt.id}
@@ -281,13 +287,20 @@ export function IntegrationsView() {
                               : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
                           }`}
                         >
-                          <span>{opt.label}</span>
-                          {active && (
-                            <Check
-                              className="h-3.5 w-3.5 text-[var(--ds-accent)]"
-                              strokeWidth={2}
-                            />
-                          )}
+                          <span className="truncate">{opt.label}</span>
+                          <span className="inline-flex shrink-0 items-center gap-1.5">
+                            {count !== undefined && count > 0 && (
+                              <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+                                {count}
+                              </span>
+                            )}
+                            {active && (
+                              <Check
+                                className="h-3.5 w-3.5 text-[var(--ds-accent)]"
+                                strokeWidth={2}
+                              />
+                            )}
+                          </span>
                         </button>
                       );
                     })}
@@ -299,7 +312,7 @@ export function IntegrationsView() {
             {shelfFilter !== "all" && (
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-3 py-1 text-[11.5px] font-medium text-[var(--ds-text-secondary)]">
-                  <span>{FILTER_OPTIONS.find((o) => o.id === shelfFilter)?.label}</span>
+                  <span>{CATALOG_FILTER_OPTIONS.find((o) => o.id === shelfFilter)?.label}</span>
                   <button
                     type="button"
                     data-testid="integrations-clear-filter-btn"
