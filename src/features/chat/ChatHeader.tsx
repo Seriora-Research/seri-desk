@@ -609,7 +609,7 @@ export const ChatHeader = memo(function ChatHeader() {
           title="Back"
           disabled={!canGoBack}
           onClick={() => void goBackSession()}
-          className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--ds-text-secondary)]"
+          className="ds-focus-ring hidden h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--ds-text-secondary)] sm:inline-flex"
         >
           <ArrowLeft className="h-[15px] w-[15px]" strokeWidth={1.6} />
         </button>
@@ -621,7 +621,7 @@ export const ChatHeader = memo(function ChatHeader() {
           title="Forward"
           disabled={!canGoForward}
           onClick={() => void goForwardSession()}
-          className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--ds-text-secondary)]"
+          className="ds-focus-ring hidden h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--ds-text-secondary)] sm:inline-flex"
         >
           <ArrowRight className="h-[15px] w-[15px]" strokeWidth={1.6} />
         </button>
@@ -639,7 +639,7 @@ export const ChatHeader = memo(function ChatHeader() {
       </div>
 
       {/* Center breadcrumb + draggable window handle */}
-      <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-4">
+      <div className="flex h-full min-w-0 flex-1 items-center gap-1.5 overflow-hidden pl-2 sm:pl-4">
         {isIntegrationsView ? (
           <>
             <button
@@ -833,29 +833,29 @@ export const ChatHeader = memo(function ChatHeader() {
       {/* Right cluster: session controls + native window buttons */}
       <div className="flex shrink-0 items-center gap-0.5">
         {activeMainView === "chat" &&
-          (rootIntegrationParent ? (
-            !rootIntegrationParent.title.startsWith("Swarm · ") && (
-              <ConnectedThreadsPopover
-                parentSession={rootIntegrationParent}
-                activeSessionId={activeSessionId}
-                attachedChildren={attachedIntegrationChildren}
-                onSelectSession={selectSession}
-                onAttachIntegration={openAttachIntegrationModal}
-                onSaveBlueprint={openSaveBlueprintModal}
-              />
-            )
-          ) : (
-            <button
-              type="button"
-              data-testid="connected-threads-attach-pill"
-              title="Start a conversation with an integration sub-thread"
-              onClick={() => openAttachIntegrationModal(NEW_CONVERSATION_PARENT_SENTINEL)}
-              className="ds-focus-ring mr-1.5 inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-            >
-              <Plus className="h-3 w-3" strokeWidth={1.8} />
-              <span>Integrations</span>
-            </button>
-          ))}
+          (rootIntegrationParent
+            ? !rootIntegrationParent.title.startsWith("Swarm · ") && (
+                <ConnectedThreadsPopover
+                  parentSession={rootIntegrationParent}
+                  activeSessionId={activeSessionId}
+                  attachedChildren={attachedIntegrationChildren}
+                  onSelectSession={selectSession}
+                  onAttachIntegration={openAttachIntegrationModal}
+                  onSaveBlueprint={openSaveBlueprintModal}
+                />
+              )
+            : runtimeMode !== "remote" && (
+                <button
+                  type="button"
+                  data-testid="connected-threads-attach-pill"
+                  title="Start a conversation with an integration sub-thread"
+                  onClick={() => openAttachIntegrationModal(NEW_CONVERSATION_PARENT_SENTINEL)}
+                  className="ds-focus-ring mr-1.5 hidden cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] sm:inline-flex"
+                >
+                  <Plus className="h-3 w-3" strokeWidth={1.8} />
+                  <span>Integrations</span>
+                </button>
+              ))}
         <BridgesHeaderPill />
         {wakeLockActive &&
           (isStreaming ||
@@ -1543,41 +1543,45 @@ export const ChatHeader = memo(function ChatHeader() {
           </button>
         )}
 
-        <div className="mx-1 h-3.5 w-px bg-[var(--ds-border-color)]" aria-hidden="true" />
+        {runtimeMode !== "remote" && (
+          <>
+            <div className="mx-1 h-3.5 w-px bg-[var(--ds-border-color)]" aria-hidden="true" />
 
-        <button
-          type="button"
-          data-testid="window-minimize-btn"
-          aria-label="Minimize window"
-          onClick={() => void handleMinimize()}
-          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-        >
-          <Minus className="h-3.5 w-3.5" strokeWidth={1.6} />
-        </button>
+            <button
+              type="button"
+              data-testid="window-minimize-btn"
+              aria-label="Minimize window"
+              onClick={() => void handleMinimize()}
+              className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <Minus className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
 
-        <button
-          type="button"
-          data-testid="window-maximize-btn"
-          aria-label={isMaximized ? "Restore window" : "Maximize window"}
-          onClick={() => void handleToggleMaximize()}
-          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-        >
-          {isMaximized ? (
-            <Copy className="h-3 w-3" strokeWidth={1.6} />
-          ) : (
-            <Square className="h-3 w-3" strokeWidth={1.6} />
-          )}
-        </button>
+            <button
+              type="button"
+              data-testid="window-maximize-btn"
+              aria-label={isMaximized ? "Restore window" : "Maximize window"}
+              onClick={() => void handleToggleMaximize()}
+              className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              {isMaximized ? (
+                <Copy className="h-3 w-3" strokeWidth={1.6} />
+              ) : (
+                <Square className="h-3 w-3" strokeWidth={1.6} />
+              )}
+            </button>
 
-        <button
-          type="button"
-          data-testid="window-close-btn"
-          aria-label="Close window"
-          onClick={() => void handleClose()}
-          className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-danger-solid)] hover:text-[var(--ds-on-danger)]"
-        >
-          <X className="h-3.5 w-3.5" strokeWidth={1.6} />
-        </button>
+            <button
+              type="button"
+              data-testid="window-close-btn"
+              aria-label="Close window"
+              onClick={() => void handleClose()}
+              className="ds-focus-ring inline-flex h-7 w-8 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-danger-solid)] hover:text-[var(--ds-on-danger)]"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
+          </>
+        )}
       </div>
 
       <Modal

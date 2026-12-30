@@ -17,6 +17,7 @@ pub mod chat;
 pub mod commands;
 pub mod connectors;
 pub mod credentials;
+pub mod daemon;
 pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;

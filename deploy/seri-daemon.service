@@ -1,0 +1,23 @@
+[Unit]
+Description=Seri Headless Daemon (24/7 Local-First AI Agent Host)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%i
+# Store your encrypted vault passphrase with `systemd-creds encrypt` (zero plaintext env vars):
+#   printf 'your-strong-passphrase' | sudo systemd-creds encrypt --name=seri-vault-passphrase - /etc/credstore.encrypted/seri-vault-passphrase
+LoadCredentialEncrypted=seri-vault-passphrase:/etc/credstore.encrypted/seri-vault-passphrase
+Environment=SERI_DATA_DIR=/var/lib/seri-daemon
+Environment=SERI_REMOTE_STATIC_DIR=/opt/seri/dist
+ExecStart=/usr/local/bin/seri-daemon serve --bind loopback --port 47892 --secret-store encrypted-file
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/seri-daemon
+
+[Install]
+WantedBy=multi-user.target

@@ -21,6 +21,7 @@ license = "MIT"
 authors = ["Seriora Research"]
 
 [workspace.dependencies]
+argon2 = "0.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base64 = "0.22"
 blake3 = "1"
@@ -61,7 +62,7 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["r
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tokio-util = "0.7"
 url = "2"
@@ -86,6 +87,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "seri-desk"
 path = "src/main.rs"
 
+[[bin]]
+name = "seri-daemon"
+path = "src/bin/seri-daemon.rs"
+
 [build-dependencies]
 tauri-build.workspace = true
 
@@ -94,6 +99,7 @@ base64.workspace = true
 blake3.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+qrcode.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

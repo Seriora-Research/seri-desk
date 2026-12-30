@@ -159,9 +159,19 @@ impl RemoteHostBridge for AppRemoteHostBridge {
             }
         }
 
-        // Dev fallback: resolve from built `dist/` (and `public/` for PWA manifest/sw during dev).
+        // Custom static PWA dir (e.g. `seri-daemon --static-dir /opt/seri/dist`) + dev fallback.
+        let mut search_bases: Vec<PathBuf> = Vec::new();
+        if let Ok(custom_dir) = std::env::var("SERI_REMOTE_STATIC_DIR") {
+            let trimmed = custom_dir.trim();
+            if !trimmed.is_empty() {
+                search_bases.push(PathBuf::from(trimmed));
+            }
+        }
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        for base in [manifest_dir.join("../dist"), manifest_dir.join("../public")] {
+        search_bases.push(manifest_dir.join("../dist"));
+        search_bases.push(manifest_dir.join("../public"));
+
+        for base in search_bases {
             let candidate = base.join(normalized);
             if candidate.is_file() {
                 if let Ok(canon_base) = base.canonicalize() {
