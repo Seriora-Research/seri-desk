@@ -4,13 +4,15 @@ import { BrowserSettings } from "./BrowserSettings";
 import { HooksTrustSettings } from "./HooksTrustSettings";
 import { LspSettings } from "./LspSettings";
 import { SearchAndRoutingSettings } from "./SearchAndRoutingSettings";
+import { TerminalSettings } from "./TerminalSettings";
 import { VoiceSettings } from "./VoiceSettings";
 
-type ToolsTabId = "lsp" | "browser" | "search-routing" | "voice" | "hooks";
+type ToolsTabId = "lsp" | "browser" | "terminal" | "search-routing" | "voice" | "hooks";
 
 const SUB_TABS: readonly { id: ToolsTabId; label: string }[] = [
   { id: "lsp", label: "Code Intelligence" },
   { id: "browser", label: "Browser" },
+  { id: "terminal", label: "Terminal" },
   { id: "search-routing", label: "Search & Routing" },
   { id: "voice", label: "Voice" },
   { id: "hooks", label: "Hooks Trust" },
@@ -20,6 +22,7 @@ function isToolsTab(value: string | null): value is ToolsTabId {
   return (
     value === "lsp" ||
     value === "browser" ||
+    value === "terminal" ||
     value === "search-routing" ||
     value === "voice" ||
     value === "hooks"
@@ -76,6 +79,7 @@ export function ExtensionsSettings() {
 
       {activeTab === "lsp" && <LspSettings />}
       {activeTab === "browser" && <BrowserSettings />}
+      {activeTab === "terminal" && <TerminalSettings />}
       {activeTab === "search-routing" && <SearchAndRoutingSettings />}
       {activeTab === "voice" && <VoiceSettings />}
       {activeTab === "hooks" && <HooksTrustSettings standalone />}

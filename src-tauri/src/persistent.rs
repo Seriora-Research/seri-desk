@@ -1703,7 +1703,9 @@ async fn run_http_persistent_cycle(
         (*state.interrupts).clone(),
         state.web_http_client.clone(),
     )
-    .with_background_processes(Arc::clone(&state.bg_processes))
+    .with_terminal_manager(Arc::clone(&state.terminals))
+    .with_terminal_config(crate::terminal::load_terminal_config(&state.db))
+    .with_protected_system_roots(vec![state.data_dir.clone()])
     .with_steering_wake(steering_wake)
     .with_session_id(run.session_id.clone())
     .with_text_artifact_offloader(

@@ -2915,7 +2915,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -3360,7 +3360,7 @@ dependencies = [
  "tokio-websockets",
  "tracing",
  "url",
- "webpki-roots",
+ "webpki-roots 1.0.12",
  "ws_stream_wasm",
 ]
 
@@ -4122,7 +4122,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -5778,7 +5778,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams 0.4.2",
  "web-sys",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -6369,7 +6369,7 @@ dependencies = [
 
 [[package]]
 name = "seri-connectors"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -6397,7 +6397,7 @@ dependencies = [
 
 [[package]]
 name = "seri-core"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "cron",
@@ -6420,12 +6420,13 @@ dependencies = [
 
 [[package]]
 name = "seri-desk"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
  "chrono",
  "futures-util",
+ "libc",
  "qrcode",
  "reqwest 0.12.28",
  "rusqlite",
@@ -6438,6 +6439,7 @@ dependencies = [
  "seri-remote",
  "seri-storage",
  "seri-sync",
+ "seri-terminal",
  "seri-tools",
  "seri-voice",
  "specta",
@@ -6461,7 +6463,7 @@ dependencies = [
 
 [[package]]
 name = "seri-extensions"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -6488,7 +6490,7 @@ dependencies = [
 
 [[package]]
 name = "seri-providers"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "futures-core",
@@ -6511,7 +6513,7 @@ dependencies = [
 
 [[package]]
 name = "seri-remote"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -6535,7 +6537,7 @@ dependencies = [
 
 [[package]]
 name = "seri-storage"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -6558,7 +6560,7 @@ dependencies = [
 
 [[package]]
 name = "seri-sync"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -6588,8 +6590,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "seri-terminal"
+version = "0.7.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "seri-core",
+ "seri-storage",
+ "specta",
+ "specta-typescript",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+ "vt100",
+ "vte",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "seri-tools"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -6606,6 +6633,7 @@ dependencies = [
  "seri-core",
  "seri-providers",
  "seri-storage",
+ "seri-terminal",
  "similar",
  "specta",
  "specta-typescript",
@@ -6622,7 +6650,7 @@ dependencies = [
 
 [[package]]
 name = "seri-voice"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "candle-core",
@@ -7881,8 +7909,12 @@ checksum = "7a9daff607c6d2bf6c16fd681ccb7eecc83e4e2cdc1ca067ffaadfca5de7f084"
 dependencies = [
  "futures-util",
  "log",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
+ "tokio-rustls",
  "tungstenite 0.26.2",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -8132,6 +8164,8 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
  "utf-8",
@@ -8208,6 +8242,12 @@ name = "unicode-segmentation"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "unicode-xid"
@@ -8353,6 +8393,27 @@ checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
 dependencies = [
  "cc",
  "libc",
+]
+
+[[package]]
+name = "vt100"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb05cdd19ae8707bf6a0a269972c07e6358103a7079faec749dec318a5b3dc23"
+dependencies = [
+ "itoa",
+ "unicode-width",
+ "vte",
+]
+
+[[package]]
+name = "vte"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
+dependencies = [
+ "arrayvec",
+ "memchr",
 ]
 
 [[package]]
@@ -8553,6 +8614,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

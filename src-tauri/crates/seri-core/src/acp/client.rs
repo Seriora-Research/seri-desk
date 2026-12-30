@@ -9,14 +9,13 @@ use tokio::process::Child;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::process::{
-    spawn_acp_process, spawn_stderr_drain, AcpProcessTreeGuard, StderrRingBuffer,
-};
+use crate::acp::process::{spawn_acp_process, spawn_stderr_drain, StderrRingBuffer};
 use crate::acp::types::{
     AcpClientInfo, AcpConfigOption, AcpError, AcpInitializeResult, AcpPermissionOutcome,
     AcpPermissionRequest, AcpPromptBlock, AcpPromptResult, AcpSessionNewParams,
     AcpSessionNewResult, AcpSessionUpdate, AcpSpawnSpec, ACP_PROTOCOL_VERSION,
 };
+use crate::process::ProcessTreeGuard;
 
 pub const DEFAULT_ACP_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const CANCEL_GRACE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -71,7 +70,7 @@ pub enum AcpInboundEvent {
 
 struct AcpProcessHandle {
     child: Mutex<Option<Child>>,
-    tree_guard: Mutex<Option<AcpProcessTreeGuard>>,
+    tree_guard: Mutex<Option<ProcessTreeGuard>>,
 }
 
 impl AcpProcessHandle {

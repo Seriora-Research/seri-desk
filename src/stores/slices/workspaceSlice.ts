@@ -940,6 +940,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         splitSessionId: sessionId,
         browserSplitOpen: false,
         activeCodeFilePath: null,
+        terminalSplitOpen: false,
       });
       void get().loadSessionMail(sessionId);
       if (!get().transcriptsBySession[sessionId]) {
@@ -1005,6 +1006,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
           codeFileReloadNonce: state.codeFileReloadNonce + 1,
           browserSplitOpen: false,
           splitSessionId: null,
+          terminalSplitOpen: false,
         };
       });
     },
@@ -1018,6 +1020,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
           activeCodeFilePath: path,
           browserSplitOpen: false,
           splitSessionId: null,
+          terminalSplitOpen: false,
         };
       });
     },

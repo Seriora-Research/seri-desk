@@ -311,14 +311,14 @@ pub fn summarize_tool_args(name: &str, arguments_json: &str) -> Value {
                 "glob": glob,
             })
         }
-        "shell" => {
+        "shell" | "terminal_exec" => {
             let raw_cmd = obj
                 .and_then(|m| m.get("command"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let (cmd, truncated) = truncate_chars(raw_cmd, MAX_COMMAND_CHARS);
             let cwd = obj
-                .and_then(|m| m.get("cwd"))
+                .and_then(|m| m.get("cwd").or_else(|| m.get("working_dir")))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
             let mut summary = json!({
@@ -329,6 +329,37 @@ pub fn summarize_tool_args(name: &str, arguments_json: &str) -> Value {
                 summary["elided"] = json!({ "field": "command", "originalBytes": raw_cmd.len() });
             }
             summary
+        }
+        "terminal_send_input" => {
+            let terminal_id = obj
+                .and_then(|m| m.get("terminal_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let sensitive = obj
+                .and_then(|m| m.get("sensitive"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let key = obj
+                .and_then(|m| m.get("key"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let raw_text = obj
+                .and_then(|m| m.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if sensitive || raw_text.len() > 128 {
+                json!({
+                    "terminalId": terminal_id,
+                    "key": key,
+                    "elided": { "field": "text", "originalBytes": raw_text.len(), "sensitive": sensitive }
+                })
+            } else {
+                json!({
+                    "terminalId": terminal_id,
+                    "key": key,
+                    "text": raw_text,
+                })
+            }
         }
         "web_fetch" | "web_search" => {
             let target = obj

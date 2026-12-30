@@ -275,8 +275,25 @@ pub(crate) fn apply_session_worktree_impl(
         .first()
         .map(PathBuf::from)
         .ok_or_else(|| "Project has no workspace root configured.".to_string())?;
-    apply_worktree_to_base(&primary_root, &PathBuf::from(wt_path), branch)
-        .map_err(|err| err.to_string())
+    let wt_buf = PathBuf::from(wt_path);
+    close_terminals_under_root_blocking(state, &wt_buf);
+    apply_worktree_to_base(&primary_root, &wt_buf, branch).map_err(|err| err.to_string())
+}
+
+fn close_terminals_under_root_blocking(state: &AppState, root: &std::path::Path) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let terminals = Arc::clone(&state.terminals);
+        let root_clone = root.to_path_buf();
+        if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            tokio::task::block_in_place(|| {
+                handle.block_on(terminals.close_all_under_root(&root_clone));
+            });
+        } else {
+            handle.spawn(async move {
+                terminals.close_all_under_root(&root_clone).await;
+            });
+        }
+    }
 }
 
 pub(crate) fn discard_session_worktree_impl(
@@ -292,6 +309,7 @@ pub(crate) fn discard_session_worktree_impl(
         return Ok(session);
     };
     let wt_path_buf = PathBuf::from(wt_path);
+    close_terminals_under_root_blocking(state, &wt_path_buf);
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         let lsp = Arc::clone(&state.lsp);
         let root_to_close = wt_path_buf.clone();

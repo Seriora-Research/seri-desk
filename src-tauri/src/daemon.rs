@@ -135,6 +135,7 @@ impl HeadlessDaemonHandle {
         self.state.acp.shutdown().await;
         self.state.lsp.shutdown_all().await;
         self.state.browser.shutdown_all().await;
+        self.state.terminals.shutdown_all().await;
     }
 }
 
