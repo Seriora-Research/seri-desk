@@ -284,6 +284,7 @@ pub struct AppState {
     pub voice: Arc<VoiceManager>,
     pub remote: Arc<RemoteAccessManager>,
     pub sync: Arc<SyncEngine>,
+    pub sync_runtime: Arc<crate::sync::SyncRuntime>,
 }
 
 impl AppState {
@@ -382,6 +383,7 @@ impl AppState {
             data_dir.join("skills"),
             Arc::clone(&secrets),
         ));
+        let sync_runtime = Arc::new(crate::sync::SyncRuntime::new());
         {
             let session_emitter = Arc::clone(&ui_events);
             voice.set_on_session_event(Arc::new(move |evt| {
@@ -466,6 +468,7 @@ impl AppState {
             voice,
             remote,
             sync,
+            sync_runtime,
         };
         let wl_for_bg = state.wake_lock.clone();
         state
@@ -605,6 +608,9 @@ impl AppState {
         agent_state: SessionAgentState,
     ) {
         let _ = self.db.update_session_agent_state(session_id, agent_state);
+        if agent_state != SessionAgentState::Working {
+            self.sync_runtime.notify_local_change();
+        }
         let emitter = self
             .ui_events
             .read()

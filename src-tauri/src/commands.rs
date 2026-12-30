@@ -3690,6 +3690,73 @@ pub async fn claim_connector_ownership(
     Ok(claimed)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn probe_sync_folder(folder_path: String) -> Result<seri_sync::SyncFolderProbe, String> {
+    tokio::task::spawn_blocking(move || crate::sync::probe_sync_folder_impl(&folder_path))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_sync_folder(
+    state: State<'_, AppState>,
+    input: crate::sync::ConfigureSyncFolderInput,
+) -> Result<crate::sync::ConfigureSyncResult, String> {
+    crate::sync::configure_sync_folder_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_sync_s3(
+    state: State<'_, AppState>,
+    input: crate::sync::ConfigureSyncS3Input,
+) -> Result<crate::sync::ConfigureSyncResult, String> {
+    crate::sync::configure_sync_s3_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_sync_webdav(
+    state: State<'_, AppState>,
+    input: crate::sync::ConfigureSyncWebDavInput,
+) -> Result<crate::sync::ConfigureSyncResult, String> {
+    crate::sync::configure_sync_webdav_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_sync_google_drive(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: crate::sync::ConfigureSyncGoogleDriveInput,
+) -> Result<crate::sync::ConfigureSyncResult, String> {
+    let app_handle = app.clone();
+    crate::sync::configure_sync_google_drive_impl(&state, input, move |url| {
+        try_open_browser_url(&app_handle, url);
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_sync_google_drive_auth(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.sync_runtime.cancel_oauth())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn disable_sync(state: State<'_, AppState>) -> Result<seri_sync::SyncStatusView, String> {
+    run_blocking(&state, |state| crate::sync::disable_sync_impl(&state)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_sync_now(state: State<'_, AppState>) -> Result<seri_sync::SyncRunReport, String> {
+    crate::sync::run_sync_now_impl(&state).await
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

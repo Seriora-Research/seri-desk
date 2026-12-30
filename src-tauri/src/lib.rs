@@ -290,6 +290,14 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::bind_project_local_roots,
             commands::claim_schedule_ownership,
             commands::claim_connector_ownership,
+            commands::probe_sync_folder,
+            commands::configure_sync_folder,
+            commands::configure_sync_s3,
+            commands::configure_sync_webdav,
+            commands::configure_sync_google_drive,
+            commands::cancel_sync_google_drive_auth,
+            commands::disable_sync,
+            commands::run_sync_now,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -314,6 +322,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<seri_sync::SyncTransportKind>()
         .typ::<seri_sync::InitSyncVaultResult>()
         .typ::<seri_sync::SyncRunReport>()
+        .typ::<seri_sync::SyncFolderProbe>()
+        .typ::<crate::sync::ConfigureSyncFolderInput>()
+        .typ::<crate::sync::ConfigureSyncS3Input>()
+        .typ::<crate::sync::ConfigureSyncWebDavInput>()
+        .typ::<crate::sync::ConfigureSyncGoogleDriveInput>()
+        .typ::<crate::sync::ConfigureSyncResult>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -455,11 +469,14 @@ pub fn run() {
             let desktop_prefs =
                 desktop::get_desktop_preferences_impl(&app_state).unwrap_or_default();
             let scheduler_cancel = app_state.scheduler_cancel.clone();
+            let sync_cancel = app_state.scheduler_cancel.clone();
+            let sync_state = app_state.clone();
             let trajectories_bg = app_state.trajectories.clone();
             let recovery_state = app_state.clone();
             let recovery_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 trajectories_bg.ensure_background_writer();
+                crate::sync::spawn_sync_loop(sync_state, sync_cancel);
                 if let Err(err) = recovery_state.remote.ensure_started_if_enabled().await {
                     eprintln!("[seri-remote] startup listener error: {err}");
                 }

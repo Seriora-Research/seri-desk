@@ -502,6 +502,7 @@ pub(crate) fn save_memory_content_impl(
         .memories
         .write_scope_direct(&parsed_scope, content)
         .map_err(|err| err.to_string())?;
+    state.sync_runtime.notify_local_change();
     Ok(())
 }
 
@@ -896,6 +897,7 @@ pub(crate) fn save_policy_content_impl(
         .policies
         .save_version(&state.db, tier, content, note)
         .map_err(|err| err.to_string())?;
+    state.sync_runtime.notify_local_change();
     get_policy_overview_impl(state, tier)
 }
 
