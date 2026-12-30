@@ -1629,3 +1629,256 @@ pub fn mark_integration_thread_read_impl(
 pub fn summarize_connector_identity(identity_json: &str) -> Value {
     serde_json::from_str(identity_json).unwrap_or_else(|_| json!({}))
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTreeBlueprintInput {
+    pub session_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InstantiateTreeBlueprintInput {
+    pub blueprint_id: String,
+    pub project_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+pub fn list_tree_blueprints_impl(
+    state: &AppState,
+) -> Result<Vec<seri_storage::models::TreeBlueprint>, String> {
+    state
+        .db
+        .list_tree_blueprints()
+        .map_err(|err| err.to_string())
+}
+
+pub fn save_tree_blueprint_from_session_impl(
+    state: &AppState,
+    input: SaveTreeBlueprintInput,
+) -> Result<seri_storage::models::TreeBlueprint, String> {
+    let source = state
+        .db
+        .get_session(&input.session_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Session '{}' not found.", input.session_id))?;
+    let root = if source.integration_thread.is_some() {
+        if let Some(ref pid) = source.parent_session_id {
+            state
+                .db
+                .get_session(pid)
+                .map_err(|err| err.to_string())?
+                .unwrap_or(source)
+        } else {
+            source
+        }
+    } else {
+        source
+    };
+
+    let attached_children = state
+        .db
+        .list_child_integration_threads(&root.id)
+        .map_err(|err| err.to_string())?;
+    let child_specs: Vec<seri_storage::models::BlueprintChildSpec> = attached_children
+        .into_iter()
+        .filter_map(|child| {
+            let meta = child.integration_thread?;
+            let (model_provider, model_id, credential_kind, credential_id, reasoning_effort) =
+                if meta.route_inherited {
+                    (None, None, None, None, None)
+                } else {
+                    (
+                        child.model_provider,
+                        child.model_id,
+                        child.credential_kind,
+                        child.credential_id,
+                        child.reasoning_effort,
+                    )
+                };
+            Some(seri_storage::models::BlueprintChildSpec {
+                connector_id: meta.connector_id,
+                account_id: meta.account_id,
+                scope_label: if meta.scope_label.trim().is_empty() {
+                    child.title
+                } else {
+                    meta.scope_label
+                },
+                scoped_tools_only: meta.scoped_tools_only,
+                read_only: meta.read_only,
+                watch_interval_mins: meta.watch_interval_mins,
+                route_inherited: meta.route_inherited,
+                model_provider,
+                model_id,
+                credential_kind,
+                credential_id,
+                reasoning_effort,
+            })
+        })
+        .collect();
+
+    state
+        .db
+        .create_tree_blueprint(seri_storage::models::CreateTreeBlueprintInput {
+            name: input.name,
+            description: input.description.unwrap_or_default(),
+            agent_name: root.agent_name,
+            system_prompt_override: root.system_prompt_override,
+            workspace_mode: root.workspace_mode,
+            model_provider: root.model_provider,
+            model_id: root.model_id,
+            credential_kind: root.credential_kind,
+            credential_id: root.credential_id,
+            reasoning_effort: root.reasoning_effort,
+            children: child_specs,
+        })
+        .map_err(|err| err.to_string())
+}
+
+fn deduplicate_agent_handle(
+    state: &AppState,
+    project_id: &str,
+    base_handle: &str,
+) -> Option<String> {
+    let trimmed = base_handle
+        .trim()
+        .trim_start_matches('@')
+        .to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let existing: std::collections::HashSet<String> = state
+        .db
+        .list_sessions(project_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| s.agent_name.map(|n| n.to_ascii_lowercase()))
+        .collect();
+    if !existing.contains(&trimmed) {
+        return Some(trimmed);
+    }
+    for n in 2..=99 {
+        let suffix = format!("-{n}");
+        let max_base = 32usize.saturating_sub(suffix.len());
+        let prefix: String = trimmed.chars().take(max_base).collect();
+        let candidate = format!("{prefix}{suffix}");
+        if !existing.contains(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub async fn instantiate_tree_blueprint_impl(
+    state: &AppState,
+    input: InstantiateTreeBlueprintInput,
+) -> Result<seri_storage::models::InstantiateTreeBlueprintResult, String> {
+    let blueprint = state
+        .db
+        .get_tree_blueprint(&input.blueprint_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Tree blueprint '{}' not found.", input.blueprint_id))?;
+    let project = state
+        .db
+        .get_project(&input.project_id)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Project '{}' not found.", input.project_id))?;
+
+    let effective_workspace_mode = if blueprint.workspace_mode
+        == seri_storage::models::SessionWorkspaceMode::Worktree
+        && !project.roots.is_empty()
+    {
+        seri_storage::models::SessionWorkspaceMode::Worktree
+    } else {
+        seri_storage::models::SessionWorkspaceMode::Inherit
+    };
+
+    let resolved_handle = blueprint
+        .agent_name
+        .as_deref()
+        .and_then(|h| deduplicate_agent_handle(state, &project.id, h));
+    let resolved_title = input
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| blueprint.name.clone());
+
+    let parent = crate::chat::create_agent_session_impl(
+        state,
+        crate::chat::CreateAgentSessionRequest {
+            project_id: project.id.clone(),
+            agent_name: resolved_handle,
+            title: Some(resolved_title),
+            system_prompt_override: blueprint.system_prompt_override.clone(),
+            parent_session_id: None,
+            model_provider: blueprint.model_provider.clone(),
+            model_id: blueprint.model_id.clone(),
+            credential_kind: blueprint.credential_kind.clone(),
+            credential_id: blueprint.credential_id.clone(),
+            reasoning_effort: blueprint.reasoning_effort.clone(),
+            workspace_mode: effective_workspace_mode,
+            initial_task: None,
+            wake: false,
+        },
+    )?;
+
+    let mut children = Vec::with_capacity(blueprint.children.len());
+    for child in blueprint.children {
+        let (model_provider, model_id, credential_kind, credential_id, reasoning_effort) =
+            if child.route_inherited {
+                (None, None, None, None, None)
+            } else {
+                (
+                    child.model_provider,
+                    child.model_id,
+                    child
+                        .credential_kind
+                        .as_deref()
+                        .and_then(crate::chat::parse_credential_kind),
+                    child.credential_id,
+                    child
+                        .reasoning_effort
+                        .as_deref()
+                        .and_then(crate::chat::parse_reasoning_effort),
+                )
+            };
+        if let Ok(created_child) = attach_integration_thread_impl(
+            state,
+            AttachIntegrationThreadInput {
+                parent_session_id: parent.id.clone(),
+                connector_id: child.connector_id,
+                account_id: child.account_id,
+                scope_label: Some(child.scope_label),
+                scoped_tools_only: Some(child.scoped_tools_only),
+                read_only: child.read_only,
+                watch_interval_mins: child.watch_interval_mins,
+                model_provider,
+                model_id,
+                credential_kind,
+                credential_id,
+                reasoning_effort,
+                external_chat_id: None,
+                external_thread_id: None,
+            },
+        )
+        .await
+        {
+            children.push(created_child);
+        }
+    }
+
+    Ok(seri_storage::models::InstantiateTreeBlueprintResult { parent, children })
+}
+
+pub fn delete_tree_blueprint_impl(state: &AppState, blueprint_id: &str) -> Result<bool, String> {
+    state
+        .db
+        .delete_tree_blueprint(blueprint_id)
+        .map_err(|err| err.to_string())
+}

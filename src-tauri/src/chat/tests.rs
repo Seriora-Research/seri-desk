@@ -4405,3 +4405,148 @@ async fn mcp_child_watch_syncs_real_schedule_and_parent_delegates_by_scope_label
         .unwrap()
         .is_none());
 }
+
+#[tokio::test]
+async fn tree_blueprint_saves_and_instantiates_parent_handle_subscriptions_and_children() {
+    let (_tmp, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Incident Workspace".to_string(),
+            roots: vec![],
+        })
+        .unwrap();
+
+    // Create a Parent @oncall pinned to sub-work, plus 1 inherited Slack child and 1 pinned/watched Sentry child.
+    let parent = crate::chat::create_agent_session_impl(
+        &state,
+        crate::chat::CreateAgentSessionRequest {
+            project_id: project.id.clone(),
+            agent_name: Some("oncall".to_string()),
+            title: Some("Incident Room".to_string()),
+            system_prompt_override: Some("Triage production incidents cleanly.".to_string()),
+            parent_session_id: None,
+            model_provider: Some(CODEX_PROVIDER_ID.to_string()),
+            model_id: Some("gpt-5.4".to_string()),
+            credential_kind: Some("subscription".to_string()),
+            credential_id: Some("sub-work".to_string()),
+            reasoning_effort: Some("high".to_string()),
+            workspace_mode: seri_storage::models::SessionWorkspaceMode::Inherit,
+            initial_task: None,
+            wake: false,
+        },
+    )
+    .unwrap();
+
+    let _slack_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "slack".to_string(),
+            account_id: None,
+            scope_label: Some("#prod-alerts".to_string()),
+            scoped_tools_only: Some(false),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let _sentry_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "sentry".to_string(),
+            account_id: None,
+            scope_label: Some("Prod Crashes".to_string()),
+            scoped_tools_only: Some(true),
+            read_only: true,
+            watch_interval_mins: Some(30),
+            model_provider: Some(GROK_PROVIDER_ID.to_string()),
+            model_id: Some("grok-4".to_string()),
+            credential_kind: Some(CredentialKind::Subscription),
+            credential_id: Some("sub-grok".to_string()),
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Save the tree as a reusable Blueprint.
+    let bp = crate::connectors::save_tree_blueprint_from_session_impl(
+        &state,
+        crate::connectors::SaveTreeBlueprintInput {
+            session_id: parent.id.clone(),
+            name: "Incident Room Blueprint".to_string(),
+            description: Some("On-call triage tree".to_string()),
+        },
+    )
+    .unwrap();
+    assert_eq!(bp.name, "Incident Room Blueprint");
+    assert_eq!(bp.agent_name.as_deref(), Some("oncall"));
+    assert_eq!(bp.credential_id.as_deref(), Some("sub-work"));
+    assert_eq!(bp.children.len(), 2);
+
+    // Instantiate into the same project -> @oncall auto-deduplicates to @oncall-2,
+    // both children recreate with exact inherited vs pinned subscriptions and real watch schedule!
+    let spawned = crate::connectors::instantiate_tree_blueprint_impl(
+        &state,
+        crate::connectors::InstantiateTreeBlueprintInput {
+            blueprint_id: bp.id.clone(),
+            project_id: project.id.clone(),
+            title: Some("Incident #42".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(spawned.parent.title, "Incident #42");
+    assert_eq!(spawned.parent.agent_name.as_deref(), Some("oncall-2"));
+    assert_eq!(spawned.parent.credential_id.as_deref(), Some("sub-work"));
+    assert_eq!(spawned.children.len(), 2);
+
+    let spawned_slack = spawned
+        .children
+        .iter()
+        .find(|c| c.integration_thread.as_ref().unwrap().connector_id == "slack")
+        .unwrap();
+    assert!(
+        spawned_slack
+            .integration_thread
+            .as_ref()
+            .unwrap()
+            .route_inherited
+    );
+    assert_eq!(spawned_slack.credential_id.as_deref(), Some("sub-work"));
+
+    let spawned_sentry = spawned
+        .children
+        .iter()
+        .find(|c| c.integration_thread.as_ref().unwrap().connector_id == "sentry")
+        .unwrap();
+    let sentry_meta = spawned_sentry.integration_thread.as_ref().unwrap();
+    assert!(!sentry_meta.route_inherited);
+    assert_eq!(spawned_sentry.credential_id.as_deref(), Some("sub-grok"));
+    assert_eq!(sentry_meta.watch_interval_mins, Some(30));
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&spawned_sentry.id)
+        .unwrap()
+        .is_some());
+
+    // Deleting blueprint cleans up cleanly.
+    assert!(crate::connectors::delete_tree_blueprint_impl(&state, &bp.id).unwrap());
+    assert!(crate::connectors::list_tree_blueprints_impl(&state)
+        .unwrap()
+        .is_empty());
+}

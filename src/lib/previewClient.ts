@@ -11,6 +11,7 @@ import type {
   AudioInputDeviceView,
   BackgroundProcessLogsView_Serialize,
   BackgroundProcessSummary_Serialize,
+  BlueprintChildSpec_Serialize,
   BrowserNavDirection,
   BrowserRuntimeStatus_Serialize,
   BrowserViewportState,
@@ -35,6 +36,7 @@ import type {
   GenerateSessionTitleInput_Deserialize,
   GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
+  InstantiateTreeBlueprintResult_Serialize,
   InterruptResponse_Deserialize,
   KeyValidationResult_Serialize,
   LocalEndpointRecord,
@@ -99,6 +101,7 @@ import type {
   TodoItem,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
+  TreeBlueprint_Serialize,
   TurnEvent_Deserialize,
   UpdateCheckResult_Serialize,
   UpdateInstallResult_Serialize,
@@ -2349,6 +2352,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   const connectorAccounts = new Map<string, ConnectorAccountView_Serialize>();
   const connectorBindings = new Map<string, ConnectorBindingRecord>();
   const pendingPairings = new Map<string, PendingPairingCandidate_Serialize>();
+  const treeBlueprints = new Map<string, TreeBlueprint_Serialize>();
   let connectorSeq = 1;
 
   const emitConnectorStatus = (event: ConnectorStatusChangedEvent_Serialize) => {
@@ -7613,6 +7617,193 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       };
       sessions.set(updated.id, updated);
       return { ...updated };
+    },
+    async listTreeBlueprints(): Promise<TreeBlueprint_Serialize[]> {
+      return Array.from(treeBlueprints.values())
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+        .map((bp) => ({ ...bp, children: bp.children.map((ch) => ({ ...ch })) }));
+    },
+    async saveTreeBlueprintFromSession(input): Promise<TreeBlueprint_Serialize> {
+      const target = sessions.get(input.sessionId);
+      if (!target) {
+        throw new Error(`Session '${input.sessionId}' not found.`);
+      }
+      const rootId =
+        target.integrationThread != null ? (target.parentSessionId ?? target.id) : target.id;
+      const root = sessions.get(rootId) ?? target;
+      const name = input.name.trim();
+      if (!name) {
+        throw new Error("Blueprint name cannot be empty.");
+      }
+      const children: BlueprintChildSpec_Serialize[] = Array.from(sessions.values())
+        .filter((s) => s.integrationThread != null && s.parentSessionId === root.id)
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)
+        .map((child) => {
+          const meta = child.integrationThread as NonNullable<typeof child.integrationThread>;
+          return {
+            connectorId: meta.connectorId,
+            accountId: meta.accountId ?? null,
+            scopeLabel: meta.scopeLabel || child.title,
+            scopedToolsOnly: meta.scopedToolsOnly,
+            readOnly: meta.readOnly,
+            watchIntervalMins: meta.watchIntervalMins ?? null,
+            routeInherited: meta.routeInherited,
+            modelProvider: meta.routeInherited ? null : child.modelProvider,
+            modelId: meta.routeInherited ? null : child.modelId,
+            credentialKind: meta.routeInherited ? null : child.credentialKind,
+            credentialId: meta.routeInherited ? null : child.credentialId,
+            reasoningEffort: meta.routeInherited ? null : child.reasoningEffort,
+          };
+        });
+      const now = nextTimestamp();
+      const blueprint: TreeBlueprint_Serialize = {
+        id: nextId("bp"),
+        name,
+        description: input.description?.trim() ?? "",
+        agentName: root.agentName ?? null,
+        systemPromptOverride: root.systemPromptOverride ?? null,
+        workspaceMode: root.workspaceMode,
+        modelProvider: root.modelProvider ?? null,
+        modelId: root.modelId ?? null,
+        credentialKind: root.credentialKind ?? null,
+        credentialId: root.credentialId ?? null,
+        reasoningEffort: root.reasoningEffort ?? null,
+        children,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      treeBlueprints.set(blueprint.id, blueprint);
+      return { ...blueprint, children: blueprint.children.map((ch) => ({ ...ch })) };
+    },
+    async instantiateTreeBlueprint(input): Promise<InstantiateTreeBlueprintResult_Serialize> {
+      const blueprint = treeBlueprints.get(input.blueprintId);
+      if (!blueprint) {
+        throw new Error(`Tree blueprint '${input.blueprintId}' not found.`);
+      }
+      const project = projects.get(input.projectId);
+      if (!project) {
+        throw new Error(`Project '${input.projectId}' not found.`);
+      }
+      let agentName: string | null = null;
+      if (blueprint.agentName) {
+        const used = new Set(
+          Array.from(sessions.values())
+            .filter((s) => s.projectId === project.id && s.agentName)
+            .map((s) => (s.agentName as string).toLowerCase()),
+        );
+        const base = blueprint.agentName.toLowerCase();
+        if (!used.has(base)) {
+          agentName = base;
+        } else {
+          let suffix = 2;
+          while (used.has(`${base}-${suffix}`)) {
+            suffix += 1;
+          }
+          agentName = `${base}-${suffix}`;
+        }
+      }
+      const effectiveWorkspaceMode =
+        blueprint.workspaceMode === "worktree" && project.roots.length === 0
+          ? "inherit"
+          : blueprint.workspaceMode;
+      const projDef = project.defaultRoute ?? null;
+      const hasBpRoute = Boolean(blueprint.modelProvider && blueprint.modelId);
+      const now = nextTimestamp();
+      const parent: SessionSummary_Serialize = {
+        id: nextId("sess"),
+        projectId: project.id,
+        parentSessionId: null,
+        forkFromSeq: null,
+        title: input.title?.trim() || blueprint.name,
+        modelProvider: hasBpRoute ? blueprint.modelProvider : (projDef?.providerId ?? null),
+        modelId: hasBpRoute ? blueprint.modelId : (projDef?.modelId ?? null),
+        credentialKind: hasBpRoute ? blueprint.credentialKind : (projDef?.credentialKind ?? null),
+        credentialId: hasBpRoute ? blueprint.credentialId : (projDef?.credentialId ?? null),
+        reasoningEffort:
+          blueprint.reasoningEffort ?? (hasBpRoute ? null : (projDef?.reasoningEffort ?? null)),
+        agentName,
+        systemPromptOverride: blueprint.systemPromptOverride ?? null,
+        workspaceMode: effectiveWorkspaceMode,
+        worktreePath:
+          effectiveWorkspaceMode === "worktree" && project.roots[0]
+            ? `${project.roots[0]}/.seri-worktrees/${agentName ?? "agent"}`
+            : null,
+        worktreeBranch:
+          effectiveWorkspaceMode === "worktree" ? `seri/${agentName ?? "agent"}` : null,
+        agentState: "idle",
+        unreadMailCount: 0,
+        runtimeKind: "native",
+        acpAgentId: null,
+        acpSessionId: null,
+        integrationThread: null,
+        pinned: false,
+        archived: false,
+        markedUnread: false,
+        sortOrder: null,
+        lastMessageAtMs: null,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      sessions.set(parent.id, parent);
+
+      const children: SessionSummary_Serialize[] = [];
+      for (const spec of blueprint.children) {
+        const desc = spec.connectorId.startsWith("mcp:")
+          ? null
+          : (connectorDescriptors.find((d) => d.id === spec.connectorId) ?? null);
+        const kind = desc?.capabilities.chatChannel ? "bridge" : "mcp-thread";
+        const usePinned = !spec.routeInherited && Boolean(spec.modelProvider && spec.modelId);
+        const childNow = nextTimestamp();
+        const child: SessionSummary_Serialize = {
+          id: nextId("sess"),
+          projectId: project.id,
+          parentSessionId: parent.id,
+          forkFromSeq: null,
+          title: spec.scopeLabel || desc?.displayName || spec.connectorId,
+          modelProvider: usePinned ? spec.modelProvider : parent.modelProvider,
+          modelId: usePinned ? spec.modelId : parent.modelId,
+          credentialKind: usePinned ? spec.credentialKind : parent.credentialKind,
+          credentialId: usePinned ? spec.credentialId : parent.credentialId,
+          reasoningEffort: usePinned ? spec.reasoningEffort : parent.reasoningEffort,
+          agentName: null,
+          systemPromptOverride: null,
+          workspaceMode: "inherit",
+          worktreePath: null,
+          worktreeBranch: null,
+          agentState: "idle",
+          unreadMailCount: 0,
+          runtimeKind: "native",
+          acpAgentId: null,
+          acpSessionId: null,
+          integrationThread: {
+            connectorId: spec.connectorId,
+            accountId: spec.accountId ?? null,
+            kind,
+            scopeLabel: spec.scopeLabel,
+            scopedToolsOnly: spec.scopedToolsOnly,
+            readOnly: spec.readOnly,
+            watchIntervalMins: spec.watchIntervalMins ?? null,
+            unreadCount: 0,
+            digestSummary: "",
+            digestUpdatedAtMs: 0,
+            routeInherited: !usePinned,
+            linkedExternalChatId: null,
+          },
+          pinned: false,
+          archived: false,
+          markedUnread: false,
+          sortOrder: null,
+          lastMessageAtMs: null,
+          createdAtMs: childNow,
+          updatedAtMs: childNow,
+        };
+        sessions.set(child.id, child);
+        children.push({ ...child });
+      }
+      return { parent: { ...parent }, children };
+    },
+    async deleteTreeBlueprint(blueprintId): Promise<boolean> {
+      return treeBlueprints.delete(blueprintId);
     },
     subscribeConnectorStatusEvents(listener) {
       connectorStatusListeners.add(listener);

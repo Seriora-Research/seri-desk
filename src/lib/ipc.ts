@@ -55,6 +55,8 @@ import {
   type GrokOAuthConfig,
   type HooksTrustStatusView_Serialize,
   type ImportConnectorLocalInput_Deserialize,
+  type InstantiateTreeBlueprintInput_Deserialize,
+  type InstantiateTreeBlueprintResult_Serialize,
   type InterruptResponse_Deserialize,
   type KeyValidationResult_Serialize,
   type LocalEndpointDiscovery_Serialize,
@@ -104,6 +106,7 @@ import {
   type RunSwarmInput_Deserialize,
   type SaveReflexInput_Deserialize,
   type SaveSubagentRoleRoutesInput,
+  type SaveTreeBlueprintInput_Deserialize,
   type SaveUserMcpServerInput_Deserialize,
   type SaveVoiceConfigInput_Deserialize,
   type SaveWebSearchConfigInput_Deserialize,
@@ -130,6 +133,7 @@ import {
   type SwarmRunView_Serialize,
   type TrajectoryConfig,
   type TrajectoryStats_Serialize,
+  type TreeBlueprint_Serialize,
   type TurnEvent_Deserialize,
   type UndoToMessageOutcome_Serialize,
   type UpdateCheckResult_Serialize,
@@ -561,6 +565,14 @@ export interface DesktopClient {
     input: UpdateIntegrationThreadCmdInput_Deserialize,
   ): Promise<SessionSummary_Serialize>;
   markIntegrationThreadRead(sessionId: string): Promise<SessionSummary_Serialize>;
+  listTreeBlueprints(): Promise<TreeBlueprint_Serialize[]>;
+  saveTreeBlueprintFromSession(
+    input: SaveTreeBlueprintInput_Deserialize,
+  ): Promise<TreeBlueprint_Serialize>;
+  instantiateTreeBlueprint(
+    input: InstantiateTreeBlueprintInput_Deserialize,
+  ): Promise<InstantiateTreeBlueprintResult_Serialize>;
+  deleteTreeBlueprint(blueprintId: string): Promise<boolean>;
   subscribeConnectorStatusEvents(
     listener: (event: ConnectorStatusChangedEvent_Deserialize) => void,
   ): () => void;
@@ -939,6 +951,10 @@ export function createTauriClient(): DesktopClient {
     attachIntegrationThread: (input) => commands.attachIntegrationThread(input),
     updateIntegrationThread: (input) => commands.updateIntegrationThread(input),
     markIntegrationThreadRead: (sessionId) => commands.markIntegrationThreadRead(sessionId),
+    listTreeBlueprints: () => commands.listTreeBlueprints(),
+    saveTreeBlueprintFromSession: (input) => commands.saveTreeBlueprintFromSession(input),
+    instantiateTreeBlueprint: (input) => commands.instantiateTreeBlueprint(input),
+    deleteTreeBlueprint: (blueprintId) => commands.deleteTreeBlueprint(blueprintId),
     subscribeConnectorStatusEvents: (listener) =>
       subscribeTauriEvent<ConnectorStatusChangedEvent_Deserialize>(
         "seri:connector-status-changed",

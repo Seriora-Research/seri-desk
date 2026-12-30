@@ -3395,6 +3395,50 @@ pub async fn mark_integration_thread_read(
     .await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn list_tree_blueprints(
+    state: State<'_, AppState>,
+) -> Result<Vec<seri_storage::models::TreeBlueprint>, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::list_tree_blueprints_impl(&state)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_tree_blueprint_from_session(
+    state: State<'_, AppState>,
+    input: crate::connectors::SaveTreeBlueprintInput,
+) -> Result<seri_storage::models::TreeBlueprint, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::save_tree_blueprint_from_session_impl(&state, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn instantiate_tree_blueprint(
+    state: State<'_, AppState>,
+    input: crate::connectors::InstantiateTreeBlueprintInput,
+) -> Result<seri_storage::models::InstantiateTreeBlueprintResult, String> {
+    crate::connectors::instantiate_tree_blueprint_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_tree_blueprint(
+    state: State<'_, AppState>,
+    blueprint_id: String,
+) -> Result<bool, String> {
+    run_blocking(&state, move |state| {
+        crate::connectors::delete_tree_blueprint_impl(&state, &blueprint_id)
+    })
+    .await
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

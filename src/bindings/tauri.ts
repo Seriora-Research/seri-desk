@@ -232,6 +232,10 @@ export const commands = {
 	attachIntegrationThread: (input: AttachIntegrationThreadInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("attach_integration_thread", { input }, options),
 	updateIntegrationThread: (input: UpdateIntegrationThreadCmdInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("update_integration_thread", { input }, options),
 	markIntegrationThreadRead: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("mark_integration_thread_read", { sessionId }, options),
+	listTreeBlueprints: (options?: InvokeOptions) => __TAURI_INVOKE<TreeBlueprint_Serialize[]>("list_tree_blueprints", undefined, options),
+	saveTreeBlueprintFromSession: (input: SaveTreeBlueprintInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TreeBlueprint_Serialize>("save_tree_blueprint_from_session", { input }, options),
+	instantiateTreeBlueprint: (input: InstantiateTreeBlueprintInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<InstantiateTreeBlueprintResult_Serialize>("instantiate_tree_blueprint", { input }, options),
+	deleteTreeBlueprint: (blueprintId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_tree_blueprint", { blueprintId }, options),
 };
 
 /* Types */
@@ -670,6 +674,38 @@ export type BackgroundProcessSummary_Serialize = {
 	finishedAtMs: number | null,
 	outputBytes: number,
 	tailPreview: string,
+};
+
+export type BlueprintChildSpec = BlueprintChildSpec_Serialize | BlueprintChildSpec_Deserialize;
+
+export type BlueprintChildSpec_Deserialize = {
+	connectorId: string,
+	accountId?: string | null,
+	scopeLabel: string,
+	scopedToolsOnly?: boolean,
+	readOnly?: boolean,
+	watchIntervalMins?: number | null,
+	routeInherited?: boolean,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: string | null,
+	credentialId?: string | null,
+	reasoningEffort?: string | null,
+};
+
+export type BlueprintChildSpec_Serialize = {
+	connectorId: string,
+	accountId: string | null,
+	scopeLabel: string,
+	scopedToolsOnly: boolean,
+	readOnly: boolean,
+	watchIntervalMins: number | null,
+	routeInherited: boolean,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: string | null,
+	credentialId: string | null,
+	reasoningEffort: string | null,
 };
 
 export type BrowserConfig = BrowserConfig_Serialize | BrowserConfig_Deserialize;
@@ -1500,6 +1536,32 @@ export type ImportConnectorLocalInput_Serialize = {
 	authModeId: string,
 	label: string | null,
 	projectId: string | null,
+};
+
+export type InstantiateTreeBlueprintInput = InstantiateTreeBlueprintInput_Serialize | InstantiateTreeBlueprintInput_Deserialize;
+
+export type InstantiateTreeBlueprintInput_Deserialize = {
+	blueprintId: string,
+	projectId: string,
+	title?: string | null,
+};
+
+export type InstantiateTreeBlueprintInput_Serialize = {
+	blueprintId: string,
+	projectId: string,
+	title: string | null,
+};
+
+export type InstantiateTreeBlueprintResult = InstantiateTreeBlueprintResult_Serialize | InstantiateTreeBlueprintResult_Deserialize;
+
+export type InstantiateTreeBlueprintResult_Deserialize = {
+	parent: SessionSummary_Deserialize,
+	children: SessionSummary_Deserialize[],
+};
+
+export type InstantiateTreeBlueprintResult_Serialize = {
+	parent: SessionSummary_Serialize,
+	children: SessionSummary_Serialize[],
 };
 
 export type IntegrationThreadKind = "bridge" | "mcp-thread";
@@ -2990,6 +3052,20 @@ export type SaveSubagentRoleRoutesInput = {
 	routes: SubagentRoleRouteEntry[],
 };
 
+export type SaveTreeBlueprintInput = SaveTreeBlueprintInput_Serialize | SaveTreeBlueprintInput_Deserialize;
+
+export type SaveTreeBlueprintInput_Deserialize = {
+	sessionId: string,
+	name: string,
+	description?: string | null,
+};
+
+export type SaveTreeBlueprintInput_Serialize = {
+	sessionId: string,
+	name: string,
+	description: string | null,
+};
+
 export type SaveUserMcpServerInput = SaveUserMcpServerInput_Serialize | SaveUserMcpServerInput_Deserialize;
 
 export type SaveUserMcpServerInput_Deserialize = {
@@ -3764,6 +3840,42 @@ export type TrajectoryTierCount = {
 	tier: string,
 	sessions: number,
 	events: number,
+};
+
+export type TreeBlueprint = TreeBlueprint_Serialize | TreeBlueprint_Deserialize;
+
+export type TreeBlueprint_Deserialize = {
+	id: string,
+	name: string,
+	description?: string,
+	agentName?: string | null,
+	systemPromptOverride?: string | null,
+	workspaceMode?: SessionWorkspaceMode,
+	modelProvider?: string | null,
+	modelId?: string | null,
+	credentialKind?: string | null,
+	credentialId?: string | null,
+	reasoningEffort?: string | null,
+	children?: BlueprintChildSpec_Deserialize[],
+	createdAtMs: number,
+	updatedAtMs: number,
+};
+
+export type TreeBlueprint_Serialize = {
+	id: string,
+	name: string,
+	description: string,
+	agentName: string | null,
+	systemPromptOverride: string | null,
+	workspaceMode: SessionWorkspaceMode,
+	modelProvider: string | null,
+	modelId: string | null,
+	credentialKind: string | null,
+	credentialId: string | null,
+	reasoningEffort: string | null,
+	children: BlueprintChildSpec_Serialize[],
+	createdAtMs: number,
+	updatedAtMs: number,
 };
 
 export type TurnEvent = TurnEvent_Serialize | TurnEvent_Deserialize;

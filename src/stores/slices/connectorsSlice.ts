@@ -188,6 +188,62 @@ export const createConnectorsSlice: SliceCreator<ConnectorsSlice> = ({
     }
   },
 
+  async loadTreeBlueprints() {
+    set({ treeBlueprintsLoading: true });
+    try {
+      const treeBlueprints = await client.listTreeBlueprints();
+      set({ treeBlueprints, treeBlueprintsLoading: false });
+      return treeBlueprints;
+    } catch {
+      set({ treeBlueprintsLoading: false });
+      return get().treeBlueprints;
+    }
+  },
+
+  async saveTreeBlueprintFromSession(input) {
+    set({ error: null });
+    try {
+      const created = await client.saveTreeBlueprintFromSession(input);
+      set((state) => ({
+        treeBlueprints: [created, ...state.treeBlueprints.filter((b) => b.id !== created.id)],
+      }));
+      return created;
+    } catch (err) {
+      set({ error: formatError(err) });
+      return null;
+    }
+  },
+
+  async instantiateTreeBlueprint(input) {
+    set({ error: null });
+    try {
+      const result = await client.instantiateTreeBlueprint(input);
+      upsertSessionInList(result.parent);
+      for (const child of result.children) {
+        upsertSessionInList(child);
+      }
+      await get().selectSession(result.parent.id, result.parent.projectId);
+      return result;
+    } catch (err) {
+      set({ error: formatError(err) });
+      return null;
+    }
+  },
+
+  async deleteTreeBlueprint(blueprintId) {
+    try {
+      const deleted = await client.deleteTreeBlueprint(blueprintId);
+      if (deleted) {
+        set((state) => ({
+          treeBlueprints: state.treeBlueprints.filter((b) => b.id !== blueprintId),
+        }));
+      }
+      return deleted;
+    } catch {
+      return false;
+    }
+  },
+
   handleConnectorStatusChanged(event) {
     set((state) => ({
       connectorAccounts: state.connectorAccounts.map((acc) =>

@@ -234,6 +234,86 @@ pub struct UpdateSessionRouteResult {
     pub cascaded_children: Vec<SessionSummary>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BlueprintChildSpec {
+    pub connector_id: String,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    pub scope_label: String,
+    #[serde(default = "default_route_inherited")]
+    pub scoped_tools_only: bool,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub watch_interval_mins: Option<u32>,
+    #[serde(default = "default_route_inherited")]
+    pub route_inherited: bool,
+    #[serde(default)]
+    pub model_provider: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub credential_kind: Option<String>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeBlueprint {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub agent_name: Option<String>,
+    #[serde(default)]
+    pub system_prompt_override: Option<String>,
+    #[serde(default)]
+    pub workspace_mode: SessionWorkspaceMode,
+    #[serde(default)]
+    pub model_provider: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub credential_kind: Option<String>,
+    #[serde(default)]
+    pub credential_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub children: Vec<BlueprintChildSpec>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateTreeBlueprintInput {
+    pub name: String,
+    pub description: String,
+    pub agent_name: Option<String>,
+    pub system_prompt_override: Option<String>,
+    pub workspace_mode: SessionWorkspaceMode,
+    pub model_provider: Option<String>,
+    pub model_id: Option<String>,
+    pub credential_kind: Option<String>,
+    pub credential_id: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub children: Vec<BlueprintChildSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InstantiateTreeBlueprintResult {
+    pub parent: SessionSummary,
+    pub children: Vec<SessionSummary>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateIntegrationThreadInput {
     pub project_id: String,
