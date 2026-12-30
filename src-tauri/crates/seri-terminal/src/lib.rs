@@ -5,6 +5,7 @@ pub mod emulator;
 pub mod error;
 pub mod manager;
 pub mod pty;
+pub mod sandbox;
 pub mod shell_detect;
 pub mod shell_integration;
 pub mod types;

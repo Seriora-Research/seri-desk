@@ -6,6 +6,7 @@ use std::sync::Arc;
 use seri_core::ChildEnvMode;
 
 use crate::error::TerminalError;
+use crate::sandbox::OsSandboxPolicy;
 use crate::types::{TerminalSignal, TerminalSize};
 
 #[cfg(unix)]
@@ -22,6 +23,7 @@ pub struct PtySpawnSpec {
     pub env_mode: ChildEnvMode,
     pub extra_env: BTreeMap<String, String>,
     pub restrict_ui: bool,
+    pub sandbox: Option<OsSandboxPolicy>,
 }
 
 /// Snapshot of OS-level process & line-discipline state for a live PTY.

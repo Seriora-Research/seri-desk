@@ -598,6 +598,7 @@ impl TerminalEmulator {
             finished_at_ms: None,
         });
         self.shell_phase = ShellIntegrationPhase::Executing;
+        self.last_output_at = Instant::now();
     }
 
     /// Ends a `secret_blind` human handoff quarantine and inserts a synthetic marker

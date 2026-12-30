@@ -241,6 +241,7 @@ struct ManagedTerminal {
     shell_id: String,
     shell_label: String,
     shell_family: ShellFamily,
+    supports_osc133: bool,
     initial_cwd: PathBuf,
     command: Option<String>,
     worker_label: Option<String>,
@@ -319,6 +320,8 @@ impl ManagedTerminal {
             stopped: guard.stopped,
             alt_screen: guard.emulator.alt_screen(),
             shell_phase: guard.emulator.shell_phase(),
+            supports_osc133: self.supports_osc133,
+            has_output: guard.emulator.total_output_bytes() > 0,
             os_info: &os_info,
             last_visible_line: &last_line,
             quiet_duration: quiet,
@@ -522,15 +525,57 @@ impl TerminalManager {
             ChildEnvMode::SanitizedAgentPty
         };
 
+        let sandbox_policy = if !req.user_owned && req.os_containment_enabled {
+            let mut roots = req.workspace_roots.clone();
+            if roots.is_empty() {
+                roots.push(req.working_dir.clone());
+            }
+            Some(crate::sandbox::OsSandboxPolicy {
+                enabled: true,
+                workspace_roots: roots,
+                protected_system_roots: req.protected_system_roots.clone(),
+                runtime_dir: self.runtime_dir.clone(),
+                deny_cloud_imds: true,
+            })
+        } else {
+            None
+        };
+
+        let (launch_program, launch_args, cleanup_paths) = {
+            #[cfg(target_os = "macos")]
+            {
+                let mut prog = prepared.program;
+                let mut args = prepared.args;
+                let mut cleanup = prepared.cleanup_paths;
+                if let Some(ref sb_policy) = sandbox_policy {
+                    if let Some((wrapped_prog, wrapped_args, sb_file)) =
+                        crate::sandbox::macos::prepare_macos_sandbox_wrap(
+                            sb_policy, &prog, &args, &id,
+                        )
+                    {
+                        prog = wrapped_prog;
+                        args = wrapped_args;
+                        cleanup.push(sb_file);
+                    }
+                }
+                (prog, args, cleanup)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                (prepared.program, prepared.args, prepared.cleanup_paths)
+            }
+        };
+
         let size = req.size.clamped();
         let spawned = spawn_native_pty(&PtySpawnSpec {
-            program: prepared.program,
-            args: prepared.args,
+            program: launch_program,
+            args: launch_args,
             working_dir: req.working_dir.clone(),
             size,
             env_mode,
             extra_env,
-            restrict_ui: !req.user_owned,
+            restrict_ui: !req.user_owned && req.os_containment_enabled,
+            sandbox: sandbox_policy,
         })?;
 
         let label = req
@@ -593,6 +638,7 @@ impl TerminalManager {
             shell_id: profile.id,
             shell_label: profile.label,
             shell_family: profile.family,
+            supports_osc133: profile.supports_osc133,
             initial_cwd: req.working_dir,
             command: req.command,
             worker_label: req.worker_label,
@@ -617,7 +663,7 @@ impl TerminalManager {
                 last_resize_at: None,
                 exec_cancel: CancellationToken::new(),
                 wake_guard,
-                cleanup_paths: prepared.cleanup_paths,
+                cleanup_paths,
             }),
         });
 
@@ -955,6 +1001,9 @@ impl TerminalManager {
                 lease_epoch: next_epoch,
             };
             guard.exec_cancel = CancellationToken::new();
+            guard.activity = TerminalActivityState::Running {
+                foreground_process: None,
+            };
             guard.emulator.note_dispatched_command(command.to_string());
             (next_epoch, guard.exec_cancel.clone())
         };
