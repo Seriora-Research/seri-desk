@@ -31,6 +31,7 @@ import type {
   CodexOAuthConfig,
   CompactionOutcomeView,
   CompiledReflexDraft_Serialize,
+  ComputerPairingInvite,
   ConfigureSyncFolderInput_Deserialize,
   ConfigureSyncGoogleDriveInput_Deserialize,
   ConfigureSyncResult_Serialize,
@@ -148,6 +149,7 @@ import type {
   TrajectoryConfig,
   TrajectoryStats_Serialize,
   TreeBlueprint_Serialize,
+  TrustedPeerRecord_Serialize,
   TurnEvent_Deserialize,
   UndoToMessageOutcome_Serialize,
   UpdateCheckResult_Serialize,
@@ -449,6 +451,8 @@ export interface AppState {
   remoteHostLoading: boolean;
   syncStatus: SyncStatusView_Serialize | null;
   syncLoading: boolean;
+  trustedP2pPeers: TrustedPeerRecord_Serialize[];
+  computerPairingInvite: ComputerPairingInvite | null;
   updateCheckResult: UpdateCheckResult_Serialize | null;
   updateProgress: UpdateProgressEvent | null;
   updateInstalling: boolean;
@@ -1126,6 +1130,11 @@ export interface AppActions {
   disableSync: () => Promise<SyncStatusView_Serialize>;
   runSyncNow: () => Promise<SyncRunReport>;
   getSyncRecoveryCode: () => Promise<string>;
+  startComputerPairing: () => Promise<ComputerPairingInvite>;
+  cancelComputerPairing: () => Promise<void>;
+  pairWithComputer: (inviteCode: string) => Promise<ConfigureSyncResult_Serialize>;
+  loadTrustedP2pPeers: () => Promise<TrustedPeerRecord_Serialize[]>;
+  removeTrustedP2pPeer: (nodeId: string) => Promise<boolean>;
   bindProjectLocalRoots: (projectId: string, roots: string[]) => Promise<Project>;
   refreshSyncedWorkspaceData: () => Promise<void>;
   handleSyncStatusChanged: (status: SyncStatusView_Serialize) => void;
@@ -1548,6 +1557,8 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     remoteHostLoading: false,
     syncStatus: null,
     syncLoading: false,
+    trustedP2pPeers: [],
+    computerPairingInvite: null,
     updateCheckResult: null,
     updateProgress: null,
     updateInstalling: false,
@@ -1776,6 +1787,11 @@ export type WorkspaceSlice = Pick<
   | "disableSync"
   | "runSyncNow"
   | "getSyncRecoveryCode"
+  | "startComputerPairing"
+  | "cancelComputerPairing"
+  | "pairWithComputer"
+  | "loadTrustedP2pPeers"
+  | "removeTrustedP2pPeer"
   | "bindProjectLocalRoots"
   | "refreshSyncedWorkspaceData"
   | "handleSyncStatusChanged"

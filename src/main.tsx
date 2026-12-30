@@ -4,6 +4,11 @@ import "@fontsource-variable/inter";
 import { App } from "./App";
 import { isTauriRuntime } from "./lib/ipc";
 import { checkRemoteHostHealth, type HostHealthInfo } from "./lib/remoteClient";
+import {
+  getAttachedRemoteHost,
+  type SavedRemoteHost,
+  subscribeAttachedRemoteHost,
+} from "./lib/remoteHosts";
 import "./styles/global.css";
 
 const RemoteCompanionGate = lazy(() =>
@@ -12,13 +17,22 @@ const RemoteCompanionGate = lazy(() =>
   })),
 );
 
+const AttachedHostView = lazy(() =>
+  import("./features/remote/AttachedHostView").then((m) => ({
+    default: m.AttachedHostView,
+  })),
+);
+
 function RootEntry() {
   const [probeDone, setProbeDone] = useState(() => isTauriRuntime());
   const [remoteHealth, setRemoteHealth] = useState<HostHealthInfo | null>(null);
+  const [attachedHost, setAttachedHost] = useState<SavedRemoteHost | null>(() =>
+    isTauriRuntime() ? getAttachedRemoteHost() : null,
+  );
 
   useEffect(() => {
     if (isTauriRuntime()) {
-      return;
+      return subscribeAttachedRemoteHost(setAttachedHost);
     }
     let cancelled = false;
     void checkRemoteHostHealth().then((health) => {
@@ -39,6 +53,14 @@ function RootEntry() {
     return (
       <Suspense fallback={<div className="h-[100dvh] w-screen bg-[var(--ds-bg-canvas)]" />}>
         <RemoteCompanionGate health={remoteHealth} />
+      </Suspense>
+    );
+  }
+
+  if (attachedHost) {
+    return (
+      <Suspense fallback={<div className="h-[100dvh] w-screen bg-[var(--ds-bg-canvas)]" />}>
+        <AttachedHostView host={attachedHost} />
       </Suspense>
     );
   }

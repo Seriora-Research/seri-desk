@@ -32,6 +32,7 @@ import {
   type CodexOAuthConfig,
   type CompactionOutcomeView,
   type CompiledReflexDraft_Serialize,
+  type ComputerPairingInvite,
   type ConfigureSyncFolderInput_Deserialize,
   type ConfigureSyncGoogleDriveInput_Deserialize,
   type ConfigureSyncResult_Serialize,
@@ -149,6 +150,7 @@ import {
   type TrajectoryConfig,
   type TrajectoryStats_Serialize,
   type TreeBlueprint_Serialize,
+  type TrustedPeerRecord_Serialize,
   type TurnEvent_Deserialize,
   type UndoToMessageOutcome_Serialize,
   type UpdateCheckResult_Serialize,
@@ -646,6 +648,11 @@ export interface DesktopClient {
   cancelSyncGoogleDriveAuth(): Promise<boolean>;
   disableSync(): Promise<SyncStatusView_Serialize>;
   runSyncNow(): Promise<SyncRunReport>;
+  startComputerPairing(): Promise<ComputerPairingInvite>;
+  cancelComputerPairing(): Promise<void>;
+  pairWithComputer(inviteCode: string): Promise<ConfigureSyncResult_Serialize>;
+  listTrustedP2pPeers(): Promise<TrustedPeerRecord_Serialize[]>;
+  removeTrustedP2pPeer(nodeId: string): Promise<boolean>;
   subscribeSyncStatusEvents(listener: (status: SyncStatusView_Serialize) => void): () => void;
 }
 
@@ -1071,6 +1078,13 @@ export function createTauriClient(): DesktopClient {
     cancelSyncGoogleDriveAuth: () => commands.cancelSyncGoogleDriveAuth(),
     disableSync: () => commands.disableSync(),
     runSyncNow: () => commands.runSyncNow(),
+    startComputerPairing: () => commands.startComputerPairing(),
+    cancelComputerPairing: async () => {
+      await commands.cancelComputerPairing();
+    },
+    pairWithComputer: (inviteCode) => commands.pairWithComputer(inviteCode),
+    listTrustedP2pPeers: () => commands.listTrustedP2pPeers(),
+    removeTrustedP2pPeer: (nodeId) => commands.removeTrustedP2pPeer(nodeId),
     subscribeSyncStatusEvents: (listener) =>
       subscribeTauriEvent<SyncStatusView_Serialize>("seri:sync-status-changed", listener),
   };

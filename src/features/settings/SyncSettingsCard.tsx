@@ -7,6 +7,8 @@ import {
   Copy,
   FolderOpen,
   KeyRound,
+  Laptop,
+  Link2,
   Loader2,
   RefreshCw,
 } from "lucide-react";
@@ -14,6 +16,13 @@ import { useEffect, useState } from "react";
 import { Button, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { RelativeTime } from "../../lib/relativeTime";
+import {
+  attachRemoteHost,
+  listSavedRemoteHosts,
+  removeSavedRemoteHost,
+  type SavedRemoteHost,
+  startHostLinkFromPairUrl,
+} from "../../lib/remoteHosts";
 import { useAppSelector } from "../../stores/appStore";
 
 interface PendingJoinTarget {
@@ -46,6 +55,13 @@ export function SyncSettingsCard() {
   const disableSync = useAppSelector((s) => s.disableSync);
   const runSyncNow = useAppSelector((s) => s.runSyncNow);
   const getSyncRecoveryCode = useAppSelector((s) => s.getSyncRecoveryCode);
+  const trustedP2pPeers = useAppSelector((s) => s.trustedP2pPeers);
+  const computerPairingInvite = useAppSelector((s) => s.computerPairingInvite);
+  const startComputerPairing = useAppSelector((s) => s.startComputerPairing);
+  const cancelComputerPairing = useAppSelector((s) => s.cancelComputerPairing);
+  const pairWithComputer = useAppSelector((s) => s.pairWithComputer);
+  const loadTrustedP2pPeers = useAppSelector((s) => s.loadTrustedP2pPeers);
+  const removeTrustedP2pPeer = useAppSelector((s) => s.removeTrustedP2pPeer);
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -54,12 +70,21 @@ export function SyncSettingsCard() {
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
 
+  const [p2pPanelOpen, setP2pPanelOpen] = useState(false);
+  const [p2pTab, setP2pTab] = useState<"share" | "enter">("share");
+  const [p2pCodeDraft, setP2pCodeDraft] = useState("");
+  const [copiedPeerCode, setCopiedPeerCode] = useState(false);
+
+  const [savedHosts, setSavedHosts] = useState<SavedRemoteHost[]>(() => listSavedRemoteHosts());
+  const [hostPairUrlDraft, setHostPairUrlDraft] = useState("");
+  const [hostPendingCode, setHostPendingCode] = useState<string | null>(null);
+
   const [pendingJoin, setPendingJoin] = useState<PendingJoinTarget | null>(null);
   const [recoveryKeyDraft, setRecoveryKeyDraft] = useState("");
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
-  const [customTab, setCustomTab] = useState<"s3" | "web-dav">("s3");
+  const [customTab, setCustomTab] = useState<"s3" | "web-dav" | "host">("s3");
 
   const [s3Endpoint, setS3Endpoint] = useState("");
   const [s3Bucket, setS3Bucket] = useState("");
@@ -75,7 +100,84 @@ export function SyncSettingsCard() {
     void loadSyncStatus().catch((err) => {
       setError(formatError(err));
     });
-  }, [loadSyncStatus]);
+    void loadTrustedP2pPeers().catch(() => {});
+  }, [loadSyncStatus, loadTrustedP2pPeers]);
+
+  const handleOpenComputerLink = async () => {
+    setError(null);
+    setNotice(null);
+    setP2pPanelOpen(true);
+    setP2pTab("share");
+    if (!computerPairingInvite) {
+      setBusyKey("p2p-start");
+      try {
+        await startComputerPairing();
+      } catch (err) {
+        setError(formatError(err));
+      } finally {
+        setBusyKey(null);
+      }
+    }
+  };
+
+  const handleCloseComputerLink = async () => {
+    setP2pPanelOpen(false);
+    setP2pCodeDraft("");
+    if (computerPairingInvite) {
+      await cancelComputerPairing().catch(() => {});
+    }
+  };
+
+  const handleCopyPeerCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedPeerCode(true);
+      window.setTimeout(() => setCopiedPeerCode(false), 1_800);
+    } catch {
+      setError("Could not copy pairing code.");
+    }
+  };
+
+  const handlePairWithComputer = async () => {
+    const trimmed = p2pCodeDraft.trim();
+    if (!trimmed) return;
+    setBusyKey("p2p-join");
+    setError(null);
+    setNotice(null);
+    try {
+      await pairWithComputer(trimmed);
+      setP2pPanelOpen(false);
+      setP2pCodeDraft("");
+      setNotice("Computer linked and synced.");
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleLinkRemoteHost = async () => {
+    const raw = hostPairUrlDraft.trim();
+    if (!raw) return;
+    setBusyKey("link-host");
+    setError(null);
+    setNotice(null);
+    setHostPendingCode(null);
+    try {
+      const host = await startHostLinkFromPairUrl(raw, syncStatus?.deviceName || "Laptop", (code) =>
+        setHostPendingCode(code),
+      );
+      setSavedHosts(listSavedRemoteHosts());
+      setHostPairUrlDraft("");
+      setHostPendingCode(null);
+      setNotice(`Linked live host ${host.hostName}.`);
+    } catch (err) {
+      setError(formatError(err));
+      setHostPendingCode(null);
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const handleCopyKey = async (value: string) => {
     try {
@@ -475,19 +577,31 @@ export function SyncSettingsCard() {
               </div>
             </div>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="sync-now-btn"
-              disabled={busyKey === "sync-now"}
-              onClick={() => void handleSyncNow()}
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${busyKey === "sync-now" ? "animate-spin" : ""}`}
-                strokeWidth={1.6}
-              />
-              <span>{busyKey === "sync-now" ? "Syncing…" : "Sync now"}</span>
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="link-another-computer-active-btn"
+                disabled={busyKey !== null}
+                onClick={() => void handleOpenComputerLink()}
+              >
+                <Laptop className="h-3.5 w-3.5" strokeWidth={1.6} />
+                <span>Link computer</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="sync-now-btn"
+                disabled={busyKey === "sync-now"}
+                onClick={() => void handleSyncNow()}
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${busyKey === "sync-now" ? "animate-spin" : ""}`}
+                  strokeWidth={1.6}
+                />
+                <span>{busyKey === "sync-now" ? "Syncing…" : "Sync now"}</span>
+              </Button>
+            </div>
           </div>
 
           <div className="pt-0.5">
@@ -615,6 +729,17 @@ export function SyncSettingsCard() {
               )}
             </Button>
 
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="link-computer-p2p-btn"
+              disabled={busyKey !== null}
+              onClick={() => void handleOpenComputerLink()}
+            >
+              <Laptop className="h-3.5 w-3.5" strokeWidth={1.6} />
+              <span>Link another computer</span>
+            </Button>
+
             {busyKey === "google-drive" ? (
               <Button
                 variant="secondary"
@@ -681,6 +806,18 @@ export function SyncSettingsCard() {
                     }`}
                   >
                     WebDAV / Nextcloud
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sync-tab-remote-host"
+                    onClick={() => setCustomTab("host")}
+                    className={`rounded-[6px] px-3 py-1 text-[11.5px] transition-colors ${
+                      customTab === "host"
+                        ? "bg-[var(--ds-bg-elevated)] font-medium text-[var(--ds-text-primary)]"
+                        : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                    }`}
+                  >
+                    Always-on host
                   </button>
                 </div>
 
@@ -781,7 +918,7 @@ export function SyncSettingsCard() {
                       </Button>
                     </div>
                   </div>
-                ) : (
+                ) : customTab === "web-dav" ? (
                   <div className="flex flex-col gap-2.5">
                     <div className="flex flex-col gap-1">
                       <label
@@ -840,10 +977,276 @@ export function SyncSettingsCard() {
                       </Button>
                     </div>
                   </div>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    <p className="text-[11.5px] text-[var(--ds-text-secondary)]">
+                      Connect this computer live to an always-on Seri host (Mac Mini, home PC, or
+                      server). Paste its pairing link from Settings → Devices → Link a phone.
+                    </p>
+                    <div className="flex flex-col gap-1">
+                      <label
+                        htmlFor="sync-host-pair-url"
+                        className="text-[11px] text-[var(--ds-text-secondary)]"
+                      >
+                        Host pairing link
+                      </label>
+                      <Input
+                        id="sync-host-pair-url"
+                        data-testid="sync-host-pair-url-input"
+                        value={hostPairUrlDraft}
+                        onChange={(e) => setHostPairUrlDraft(e.target.value)}
+                        placeholder="https://mac-mini.tail123.ts.net/?pair=..."
+                        className="h-8 bg-[var(--ds-bg-surface)] text-xs"
+                      />
+                    </div>
+                    {hostPendingCode && (
+                      <div className="rounded-[8px] bg-[var(--ds-accent-soft)] px-3 py-2 text-[11.5px] text-[var(--ds-text-primary)]">
+                        Approve code{" "}
+                        <strong className="font-mono tracking-[0.12em]">{hostPendingCode}</strong>{" "}
+                        on the host computer…
+                      </div>
+                    )}
+                    <div className="flex justify-end">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        data-testid="sync-host-connect-btn"
+                        disabled={busyKey !== null || !hostPairUrlDraft.trim()}
+                        onClick={() => void handleLinkRemoteHost()}
+                      >
+                        <Link2 className="h-3.5 w-3.5" strokeWidth={1.6} />
+                        <span>
+                          {busyKey === "link-host" ? "Waiting for approval…" : "Link host"}
+                        </span>
+                      </Button>
+                    </div>
+                  </div>
                 )}
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Direct P2P Computer Pairing Panel (iroh QUIC, zero cloud needed) */}
+      {p2pPanelOpen && (
+        <div
+          data-testid="p2p-pairing-panel"
+          className="flex flex-col gap-3.5 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex rounded-[8px] bg-[var(--ds-bg-recessed)] p-0.5">
+              <button
+                type="button"
+                data-testid="p2p-tab-share"
+                onClick={() => setP2pTab("share")}
+                className={`rounded-[6px] px-3 py-1 text-[11.5px] transition-colors ${
+                  p2pTab === "share"
+                    ? "bg-[var(--ds-bg-elevated)] font-medium text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                }`}
+              >
+                Share this computer
+              </button>
+              <button
+                type="button"
+                data-testid="p2p-tab-enter"
+                onClick={() => setP2pTab("enter")}
+                className={`rounded-[6px] px-3 py-1 text-[11.5px] transition-colors ${
+                  p2pTab === "enter"
+                    ? "bg-[var(--ds-bg-elevated)] font-medium text-[var(--ds-text-primary)]"
+                    : "text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                }`}
+              >
+                Enter a code
+              </button>
+            </div>
+            <Button variant="ghost" size="sm" onClick={() => void handleCloseComputerLink()}>
+              Close
+            </Button>
+          </div>
+
+          {p2pTab === "share" ? (
+            <div className="flex flex-col items-center gap-3 text-center">
+              {busyKey === "p2p-start" || !computerPairingInvite ? (
+                <div className="flex items-center gap-2 py-6 text-xs text-[var(--ds-text-muted)]">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Preparing direct encrypted link…</span>
+                </div>
+              ) : (
+                <>
+                  <div
+                    data-testid="p2p-pairing-qr-svg"
+                    className="h-36 w-36 rounded-[12px] bg-white p-2.5 text-[#181715] ds-border-small [&>svg]:h-full [&>svg]:w-full"
+                    // Local Rust-generated QR SVG from computer pairing invite.
+                    // biome-ignore lint/security/noDangerouslySetInnerHtml: local Rust-generated SVG
+                    dangerouslySetInnerHTML={{ __html: computerPairingInvite.qrSvg }}
+                  />
+                  <p className="max-w-sm text-[12px] text-[var(--ds-text-secondary)]">
+                    Copy this one-time code and paste it on your other computer under{" "}
+                    <span className="text-[var(--ds-text-primary)]">Link another computer</span>.
+                    Syncs directly — no cloud account needed.
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="copy-p2p-code-btn"
+                    onClick={() => void handleCopyPeerCode(computerPairingInvite.code)}
+                  >
+                    {copiedPeerCode ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        <span>Copied code</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        <span>Copy pairing code</span>
+                      </>
+                    )}
+                  </Button>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="p2p-invite-code-input"
+                  className="text-[11.5px] text-[var(--ds-text-secondary)]"
+                >
+                  Pairing code from your other computer
+                </label>
+                <Input
+                  id="p2p-invite-code-input"
+                  data-testid="p2p-invite-code-input"
+                  value={p2pCodeDraft}
+                  onChange={(e) => setP2pCodeDraft(e.target.value)}
+                  placeholder="seri-peer://v1/..."
+                  className="h-8 font-mono text-xs"
+                  autoFocus
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  data-testid="p2p-connect-submit-btn"
+                  disabled={busyKey !== null || p2pCodeDraft.trim().length === 0}
+                  onClick={() => void handlePairWithComputer()}
+                >
+                  {busyKey === "p2p-join" ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>Linking…</span>
+                    </>
+                  ) : (
+                    <span>Connect</span>
+                  )}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Linked P2P computers & saved live hosts */}
+      {(trustedP2pPeers.length > 0 || savedHosts.length > 0) && (
+        <div data-testid="linked-computers-list" className="flex flex-col gap-2">
+          {trustedP2pPeers.map((peer) => (
+            <div
+              key={peer.nodeId}
+              data-testid={`p2p-peer-row-${peer.nodeId}`}
+              className="flex items-center justify-between gap-3 rounded-[10px] bg-[var(--ds-bg-surface)] px-3.5 py-2.5"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Laptop
+                  className="h-4 w-4 shrink-0 text-[var(--ds-text-muted)]"
+                  strokeWidth={1.5}
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-[12.5px] font-medium text-[var(--ds-text-primary)]">
+                    {peer.name}
+                  </div>
+                  <div className="text-[11px] text-[var(--ds-text-muted)]">
+                    Direct P2P sync
+                    {peer.lastSeenMs ? (
+                      <>
+                        {" "}
+                        · Active <RelativeTime timestampMs={peer.lastSeenMs} />
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+              <InlineConfirm
+                confirmLabel="Remove"
+                cancelLabel="Keep"
+                confirmTestId={`confirm-remove-peer-${peer.nodeId}`}
+                onConfirm={async () => {
+                  await removeTrustedP2pPeer(peer.nodeId);
+                }}
+              >
+                {({ arm, disabled }) => (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    data-testid={`remove-peer-${peer.nodeId}`}
+                    disabled={disabled}
+                    onClick={arm}
+                  >
+                    Remove
+                  </Button>
+                )}
+              </InlineConfirm>
+            </div>
+          ))}
+
+          {savedHosts.map((host) => (
+            <div
+              key={host.id}
+              data-testid={`saved-host-row-${host.id}`}
+              className="flex items-center justify-between gap-3 rounded-[10px] bg-[var(--ds-bg-surface)] px-3.5 py-2.5"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Laptop
+                  className="h-4 w-4 shrink-0 text-[var(--ds-text-muted)]"
+                  strokeWidth={1.5}
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-[12.5px] font-medium text-[var(--ds-text-primary)]">
+                    {host.hostName}
+                  </div>
+                  <div className="truncate text-[11px] text-[var(--ds-text-muted)]">
+                    Always-on remote host · {host.baseUrl}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid={`attach-host-${host.id}`}
+                  onClick={() => attachRemoteHost(host.id)}
+                >
+                  Connect live
+                </Button>
+                <InlineConfirm
+                  confirmLabel="Remove"
+                  cancelLabel="Keep"
+                  onConfirm={() => {
+                    setSavedHosts(removeSavedRemoteHost(host.id));
+                  }}
+                >
+                  {({ arm, disabled }) => (
+                    <Button variant="ghost" size="sm" disabled={disabled} onClick={arm}>
+                      Remove
+                    </Button>
+                  )}
+                </InlineConfirm>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>
