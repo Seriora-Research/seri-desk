@@ -1,6 +1,12 @@
+import { formatError } from "../../lib/ipc";
 import type { ConnectorsSlice, SliceCreator } from "./types";
 
-export const createConnectorsSlice: SliceCreator<ConnectorsSlice> = ({ client, set, get }) => ({
+export const createConnectorsSlice: SliceCreator<ConnectorsSlice> = ({
+  client,
+  set,
+  get,
+  upsertSessionInList,
+}) => ({
   async loadConnectorsOverview() {
     set({ connectorsLoading: true });
     try {
@@ -116,6 +122,54 @@ export const createConnectorsSlice: SliceCreator<ConnectorsSlice> = ({ client, s
       };
     });
     return saved;
+  },
+
+  openAttachIntegrationModal(parentSessionId) {
+    set({ attachIntegrationModalParentId: parentSessionId });
+    if (get().connectorDescriptors.length === 0 && !get().connectorsLoading) {
+      void get().loadConnectorsOverview();
+    }
+  },
+
+  closeAttachIntegrationModal() {
+    set({ attachIntegrationModalParentId: null });
+  },
+
+  async attachIntegrationThread(input) {
+    set({ error: null });
+    try {
+      const created = await client.attachIntegrationThread(input);
+      upsertSessionInList(created);
+      set({ attachIntegrationModalParentId: null });
+      await get().selectSession(created.id, created.projectId);
+      void get().loadConnectorsOverview();
+      return created;
+    } catch (err) {
+      set({ error: formatError(err) });
+      return null;
+    }
+  },
+
+  async updateIntegrationThread(input) {
+    set({ error: null });
+    try {
+      const updated = await client.updateIntegrationThread(input);
+      upsertSessionInList(updated);
+      return updated;
+    } catch (err) {
+      set({ error: formatError(err) });
+      return null;
+    }
+  },
+
+  async markIntegrationThreadRead(sessionId) {
+    try {
+      const updated = await client.markIntegrationThreadRead(sessionId);
+      upsertSessionInList(updated);
+      return updated;
+    } catch {
+      return null;
+    }
   },
 
   handleConnectorStatusChanged(event) {

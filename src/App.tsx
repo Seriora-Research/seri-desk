@@ -66,6 +66,11 @@ const PersistentModal = lazy(() =>
 const SwarmModal = lazy(() =>
   import("./features/swarm/SwarmModal").then((m) => ({ default: m.SwarmModal })),
 );
+const AttachIntegrationModal = lazy(() =>
+  import("./features/connectors/AttachIntegrationModal").then((m) => ({
+    default: m.AttachIntegrationModal,
+  })),
+);
 
 function ErrorBanner() {
   const error = useAppSelector((s) => s.error);
@@ -119,6 +124,7 @@ function DesktopShell() {
   const arenaOpen = useAppSelector((s) => s.arenaOpen);
   const persistentOpen = useAppSelector((s) => s.persistentOpen);
   const swarmOpen = useAppSelector((s) => s.swarmOpen);
+  const attachIntegrationModalParentId = useAppSelector((s) => s.attachIntegrationModalParentId);
   const evolveModalOpen = useAppSelector((s) => s.evolveModalOpen);
   const commandPaletteOpen = useAppSelector((s) => s.commandPaletteOpen);
 
@@ -184,6 +190,7 @@ function DesktopShell() {
         {arenaOpen && <ArenaModal />}
         {persistentOpen && <PersistentModal />}
         {swarmOpen && <SwarmModal />}
+        {attachIntegrationModalParentId && <AttachIntegrationModal />}
         {evolveModalOpen && <EvolveModal />}
         {commandPaletteOpen && <CommandPalette />}
       </Suspense>

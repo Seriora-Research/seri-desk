@@ -7070,6 +7070,109 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       connectorBindings.set(id, record);
       return { ...record };
     },
+    async attachIntegrationThread(input): Promise<SessionSummary_Serialize> {
+      const parent = sessions.get(input.parentSessionId);
+      if (!parent) {
+        throw new Error(`Parent session '${input.parentSessionId}' not found.`);
+      }
+      const rootParentId =
+        parent.integrationThread != null ? (parent.parentSessionId ?? parent.id) : parent.id;
+      const desc = connectorDescriptors.find((d) => d.id === input.connectorId);
+      if (!desc) {
+        throw new Error(`Unknown connector '${input.connectorId}'.`);
+      }
+      const resolvedAccount = input.accountId
+        ? (connectorAccounts.get(input.accountId) ?? null)
+        : (Array.from(connectorAccounts.values()).find(
+            (acc) => acc.connectorId === input.connectorId && acc.enabled,
+          ) ?? null);
+      const kind = desc.capabilities.chatChannel ? "bridge" : "mcp-thread";
+      const scopeLabel = input.scopeLabel?.trim() || desc.displayName;
+      const now = nextTimestamp();
+      const created: SessionSummary_Serialize = {
+        id: nextId("sess"),
+        projectId: parent.projectId,
+        parentSessionId: rootParentId,
+        forkFromSeq: null,
+        title: scopeLabel,
+        modelProvider: parent.modelProvider,
+        modelId: parent.modelId,
+        credentialKind: parent.credentialKind,
+        credentialId: parent.credentialId,
+        reasoningEffort: parent.reasoningEffort,
+        agentName: null,
+        systemPromptOverride: null,
+        workspaceMode: "inherit",
+        worktreePath: null,
+        worktreeBranch: null,
+        agentState: "idle",
+        unreadMailCount: 0,
+        runtimeKind: "native",
+        acpAgentId: null,
+        acpSessionId: null,
+        integrationThread: {
+          connectorId: input.connectorId,
+          accountId: resolvedAccount?.id ?? null,
+          kind,
+          scopeLabel,
+          scopedToolsOnly: input.scopedToolsOnly ?? kind === "mcp-thread",
+          readOnly: input.readOnly ?? false,
+          watchIntervalMins: input.watchIntervalMins ?? null,
+          unreadCount: 0,
+          digestSummary: "",
+          digestUpdatedAtMs: 0,
+        },
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      sessions.set(created.id, created);
+      return { ...created };
+    },
+    async updateIntegrationThread(input): Promise<SessionSummary_Serialize> {
+      const existing = sessions.get(input.sessionId);
+      if (!existing?.integrationThread) {
+        throw new Error(`Integration thread '${input.sessionId}' not found.`);
+      }
+      const nextScope =
+        input.scopeLabel !== undefined && input.scopeLabel !== null
+          ? input.scopeLabel.trim()
+          : existing.integrationThread.scopeLabel;
+      const updated: SessionSummary_Serialize = {
+        ...existing,
+        title: nextScope.length > 0 ? nextScope : existing.title,
+        updatedAtMs: nextTimestamp(),
+        integrationThread: {
+          ...existing.integrationThread,
+          scopeLabel: nextScope,
+          scopedToolsOnly: input.scopedToolsOnly ?? existing.integrationThread.scopedToolsOnly,
+          readOnly: input.readOnly ?? existing.integrationThread.readOnly,
+          watchIntervalMins:
+            input.watchIntervalMins !== undefined
+              ? (input.watchIntervalMins ?? null)
+              : existing.integrationThread.watchIntervalMins,
+        },
+      };
+      sessions.set(updated.id, updated);
+      return { ...updated };
+    },
+    async markIntegrationThreadRead(sessionId): Promise<SessionSummary_Serialize> {
+      const existing = sessions.get(sessionId);
+      if (!existing) {
+        throw new Error(`Session '${sessionId}' not found.`);
+      }
+      if (!existing.integrationThread) {
+        return { ...existing };
+      }
+      const updated: SessionSummary_Serialize = {
+        ...existing,
+        integrationThread: {
+          ...existing.integrationThread,
+          unreadCount: 0,
+        },
+      };
+      sessions.set(updated.id, updated);
+      return { ...updated };
+    },
     subscribeConnectorStatusEvents(listener) {
       connectorStatusListeners.add(listener);
       return () => {
