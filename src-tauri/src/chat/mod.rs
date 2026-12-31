@@ -10,17 +10,18 @@ use serde::{Deserialize, Serialize};
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, compact_conversation,
     current_local_date, current_local_timezone_offset, detect_git_branch, detect_user_home_dir,
-    load_agents_md, run_turn_with_guard, todo_list_from_messages, AgentRegistry, CompactionHold,
-    CompactionOutcome, ConversationArchive, DeltaCoalescer, DoneReason, InterruptResponse,
-    MaxDuration, ModelStreamer, NoopToolExecutor, PromptMode, PromptTiers, ProviderModelStreamer,
-    ProviderSummaryGenerator, QueuedAttachment, QueuedMessage, QueuedMessageStatus,
-    RuntimePromptContext, SendEarlyDispatch, SendEarlyOutcome, SendEarlyResult,
-    SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem, ToolExecutor,
-    TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, ASK_USER_OVERLAY,
+    escape_xml_attr, run_turn_with_guard, sanitize_untrusted_text, todo_list_from_messages,
+    AgentRegistry, CompactionHold, CompactionOutcome, ConversationArchive, DeltaCoalescer,
+    DoneReason, InterruptResponse, MaxDuration, ModelStreamer, NoopToolExecutor, PromptMode,
+    PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator, QueuedAttachment, QueuedMessage,
+    QueuedMessageStatus, RuntimePromptContext, SendEarlyDispatch, SendEarlyOutcome,
+    SendEarlyResult, SubagentRouteResolver, SummaryGenerator, SummaryRequest, TodoItem,
+    ToolExecutor, TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, ASK_USER_OVERLAY,
     DEFAULT_PRESERVE_RECENT_TOKENS, PLAN_MODE_OVERLAY,
 };
 use seri_extensions::{
-    render_always_rules_tier, render_skills_tier, HookRunner, RuleInjector, RULE_MARKER_OPEN,
+    load_sanitized_agents_md, render_always_rules_tier, render_skills_tier, HookRunner,
+    RuleInjector, RULE_MARKER_OPEN,
 };
 use seri_providers::{
     ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort, SpeedMode, StallConfig,
@@ -554,7 +555,7 @@ where
         .unwrap_or_default();
     crate::extensions::merge_user_mcp_servers(state, &mut effective_extensions.mcp_servers);
 
-    let agents_md = load_agents_md(&workspace_roots);
+    let agents_md = load_sanitized_agents_md(&workspace_roots);
     let always_rules_tier = render_always_rules_tier(&effective_extensions.rules);
     let skills_tier = render_skills_tier(&effective_extensions.skills);
     let role_override_section = session
@@ -647,10 +648,7 @@ where
                     let digest = if meta.digest_summary.trim().is_empty() {
                         "No activity yet.".to_string()
                     } else {
-                        meta.digest_summary.replace(
-                            "</attached_integration_chats>",
-                            "<\\/attached_integration_chats>",
-                        )
+                        sanitize_untrusted_text(&meta.digest_summary)
                     };
                     let scope = if meta.scope_label.trim().is_empty() {
                         child.title.as_str()
@@ -660,7 +658,7 @@ where
                     let model_attr = child
                         .model_id
                         .as_deref()
-                        .map(|m| format!(" model=\"{}\"", m.replace('"', "'")))
+                        .map(|m| format!(" model=\"{}\"", escape_xml_attr(m)))
                         .unwrap_or_default();
                     let watch_attr = meta
                         .watch_interval_mins
@@ -668,10 +666,10 @@ where
                         .unwrap_or_default();
                     lines.push(format!(
                         "  <child session_id=\"{}\" connector=\"{}\" kind=\"{}\" label=\"{}\" scoped=\"{}\" read_only=\"{}\" unread=\"{}\"{model_attr}{watch_attr}>{}</child>",
-                        child.id,
-                        meta.connector_id,
+                        escape_xml_attr(&child.id),
+                        escape_xml_attr(&meta.connector_id),
                         meta.kind.as_str(),
-                        scope.replace('"', "'"),
+                        escape_xml_attr(scope),
                         meta.scoped_tools_only,
                         meta.read_only,
                         meta.unread_count,

@@ -15,6 +15,7 @@ pub mod persistent;
 pub mod plan;
 pub mod process;
 pub mod prompt;
+pub mod prompt_hygiene;
 pub mod queue;
 pub mod reflex;
 pub mod scheduler;
@@ -110,6 +111,10 @@ pub use prompt::{
     build_session_context_tier, build_stable_tier, build_system_prompt, build_volatile_tier,
     current_local_date, current_local_timezone_offset, detect_git_branch, detect_user_home_dir,
     load_agents_md, PromptMode, PromptTiers, RuntimePromptContext,
+};
+pub use prompt_hygiene::{
+    escape_xml_attr, is_invisible_or_bidi_scalar, neutralize_harness_control_tags,
+    sanitize_untrusted_text, strip_invisible_unicode, strip_llm_special_tokens,
 };
 pub use queue::{
     extract_leading_mention, format_mid_turn_steering_envelope, EarlySteerMessage,

@@ -13,7 +13,7 @@ use seri_core::swarm::{
 };
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, coordinator_tool_definitions,
-    current_local_date, current_local_timezone_offset, detect_git_branch, load_agents_md,
+    current_local_date, current_local_timezone_offset, detect_git_branch,
     parse_send_session_message_args, run_ephemeral_loop, AcpPromptBlock, AcpSessionNewParams,
     AcpSessionUpdate, ConversationArchive, DoneReason, IsolationLevel, ModeLaneState,
     ModeLaneStatus, ModeProgressEvent, PromptMode, PromptTiers, ProviderModelStreamer,
@@ -22,6 +22,7 @@ use seri_core::{
     TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
     SEND_SESSION_MESSAGE_TOOL_NAME,
 };
+use seri_extensions::load_sanitized_agents_md;
 use seri_providers::{
     classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, CredentialKind,
     MessageRole, StallConfig, StreamRequest, TokenUsage, ToolDefinition, TurnExecutionOptions,
@@ -2677,7 +2678,7 @@ fn build_swarm_worker_system_prompt(
     isolation: IsolationLevel,
     overlay_block: &str,
 ) -> String {
-    let agents_md = load_agents_md(workspace_roots);
+    let agents_md = load_sanitized_agents_md(workspace_roots);
     let git_branch = detect_git_branch(workspace_roots);
     let local_date = current_local_date();
     let local_tz = current_local_timezone_offset();
