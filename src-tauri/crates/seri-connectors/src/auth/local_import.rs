@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use tokio::process::Command;
 
 use crate::error::ConnectorError;
@@ -9,6 +11,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub struct LocalImportOutcome {
     pub token: String,
     pub display_name: Option<String>,
+    pub external_id: Option<String>,
 }
 
 async fn run_cli_capture(program: &str, args: &[&str]) -> Result<String, String> {
@@ -46,9 +49,28 @@ pub async fn import_github_cli_token() -> Result<LocalImportOutcome, ConnectorEr
             ))
         })?;
 
+    let login = tokio::time::timeout(
+        Duration::from_secs(5),
+        run_cli_capture("gh", &["api", "user", "--jq", ".login"]),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty() && s.len() <= 64 && !s.chars().any(char::is_whitespace));
+
+    let (display_name, external_id) = match login {
+        Some(handle) => (
+            Some(format!("GitHub (@{handle})")),
+            Some(format!("github:{}", handle.to_ascii_lowercase())),
+        ),
+        None => (Some("GitHub CLI".to_string()), None),
+    };
+
     Ok(LocalImportOutcome {
         token,
-        display_name: Some("GitHub CLI".to_string()),
+        display_name,
+        external_id,
     })
 }
 
@@ -59,6 +81,7 @@ pub async fn import_google_workspace_cli_token() -> Result<LocalImportOutcome, C
         return Ok(LocalImportOutcome {
             token,
             display_name: Some("Google Workspace CLI (gws)".to_string()),
+            external_id: None,
         });
     }
 
@@ -75,6 +98,7 @@ pub async fn import_google_workspace_cli_token() -> Result<LocalImportOutcome, C
             return Ok(LocalImportOutcome {
                 token,
                 display_name: Some("Google Cloud ADC".to_string()),
+                external_id: None,
             });
         }
     }

@@ -129,7 +129,7 @@ impl McpBackedConnector {
     }
 }
 
-pub(crate) fn extract_primary_token(raw_secret: &str) -> String {
+pub fn extract_primary_token(raw_secret: &str) -> String {
     let trimmed = raw_secret.trim();
     if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
         for key in ["token", "api_key", "apiKey", "access_token", "bot_token"] {
