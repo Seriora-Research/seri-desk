@@ -449,10 +449,8 @@ const ComposerWatchMenu = memo(function ComposerWatchMenu({
 interface ComposerIntegrationRailProps {
   activeSession: SessionSummary;
   integrationParent: SessionSummary | null;
-  attachedChildren: readonly SessionSummary[];
   connectorDisplayName: string;
   onSelectSession: (sessionId: string, projectId: string) => Promise<void>;
-  onAttachIntegration: (parentSessionId: string) => void;
   onToggleScopedTools: () => void;
   onChangeWatchInterval: (mins: number | null) => void;
   onInheritParentRoute: () => void;
@@ -461,17 +459,15 @@ interface ComposerIntegrationRailProps {
 const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
   activeSession,
   integrationParent,
-  attachedChildren,
   connectorDisplayName,
   onSelectSession,
-  onAttachIntegration,
   onToggleScopedTools,
   onChangeWatchInterval,
   onInheritParentRoute,
 }: ComposerIntegrationRailProps) {
   const meta = activeSession.integrationThread ?? null;
 
-  if (!meta && attachedChildren.length === 0) {
+  if (!meta) {
     return null;
   }
 
@@ -480,165 +476,107 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
       data-testid="composer-integration-rail"
       className="flex min-h-[31px] items-center justify-between gap-2 rounded-t-[12px] bg-[var(--ds-bg-subtle)] px-2.5 py-1 text-[11px]"
     >
-      {meta ? (
-        <>
-          <div
-            data-testid="composer-integration-rail-left"
-            className="flex min-w-0 flex-1 items-center gap-1.5"
-          >
-            {meta.kind === "bridge" ? (
-              <>
-                <span
-                  aria-hidden="true"
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    meta.linkedExternalChatId
-                      ? "bg-[var(--ds-status-green-mid)]"
-                      : "bg-[var(--ds-status-orange)]"
-                  }`}
-                />
-                <ConnectorIcon
-                  iconKey={meta.connectorId}
-                  variant="brand"
-                  className="h-3 w-3 shrink-0"
-                />
-                <span
-                  data-testid="composer-bridge-status"
-                  title={
-                    meta.linkedExternalChatId
-                      ? `Live 2-way bridge bound to ${meta.linkedExternalChatId} — replies here also send to ${connectorDisplayName}`
-                      : `No paired channel link yet — pair ${connectorDisplayName} in Integrations or send /switch from mobile`
-                  }
-                  className="min-w-0 truncate font-medium text-[var(--ds-text-secondary)]"
-                >
-                  {meta.linkedExternalChatId
-                    ? `Synced 2-way with ${connectorDisplayName}`
-                    : `${connectorDisplayName} · Awaiting channel link`}
-                </span>
-                {meta.linkedExternalChatId && (
-                  <span className="hidden shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--ds-text-muted)] md:inline">
-                    {meta.linkedExternalChatId}
-                  </span>
-                )}
-              </>
-            ) : (
-              <>
-                <ConnectorIcon
-                  iconKey={meta.connectorId}
-                  variant="brand"
-                  className="h-3 w-3 shrink-0"
-                />
-                <button
-                  type="button"
-                  data-testid="composer-scope-toggle"
-                  title="Toggle between connector-only tools and all project tools"
-                  onClick={onToggleScopedTools}
-                  className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
-                >
-                  <ShieldCheck className="h-3 w-3 text-[var(--ds-accent)]" strokeWidth={1.75} />
-                  <span>
-                    {meta.scopedToolsOnly
-                      ? `Scoped · ${connectorDisplayName}`
-                      : "All project tools"}
-                  </span>
-                </button>
-                {meta.readOnly && (
-                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9.5px] text-[var(--ds-text-muted)]">
-                    <Lock className="h-2.5 w-2.5" strokeWidth={1.8} />
-                    RO
-                  </span>
-                )}
-                <ComposerWatchMenu
-                  sessionId={activeSession.id}
-                  sessionTitle={activeSession.title}
-                  value={meta.watchIntervalMins ?? null}
-                  onChange={onChangeWatchInterval}
-                />
-              </>
-            )}
-            {integrationParent && (
-              <span className="hidden min-w-0 truncate text-[var(--ds-text-muted)] sm:inline">
-                · Visible in {integrationParent.title}
-              </span>
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {meta.routeInherited === false && integrationParent && (
-              <button
-                type="button"
-                data-testid="composer-route-inherit-btn"
-                title={`This sub-chat uses a pinned account/model. Click to inherit from ${integrationParent.title}.`}
-                onClick={onInheritParentRoute}
-                className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-              >
-                <span>Pinned · Inherit</span>
-              </button>
-            )}
-            {integrationParent && (
-              <button
-                type="button"
-                data-testid="composer-back-to-parent-btn"
-                onClick={() =>
-                  void onSelectSession(integrationParent.id, integrationParent.projectId)
-                }
-                className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-              >
-                <ArrowLeft className="h-3 w-3" strokeWidth={1.75} />
-                <span className="max-w-[140px] truncate">{integrationParent.title}</span>
-              </button>
-            )}
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="-my-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
+      <div
+        data-testid="composer-integration-rail-left"
+        className="flex min-w-0 flex-1 items-center gap-1.5"
+      >
+        {meta.kind === "bridge" ? (
+          <>
             <span
               aria-hidden="true"
-              className="mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                meta.linkedExternalChatId
+                  ? "bg-[var(--ds-status-green-mid)]"
+                  : "bg-[var(--ds-status-orange)]"
+              }`}
             />
-            {attachedChildren.map((child) => {
-              const childMeta = child.integrationThread;
-              if (!childMeta) return null;
-              return (
-                <button
-                  key={child.id}
-                  type="button"
-                  data-testid={`composer-child-chip-${child.id}`}
-                  onClick={() => void onSelectSession(child.id, child.projectId)}
-                  className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-                >
-                  <ConnectorIcon
-                    iconKey={childMeta.connectorId}
-                    variant="brand"
-                    className="h-3 w-3 shrink-0"
-                  />
-                  <span className="max-w-[120px] truncate">{child.title}</span>
-                  {child.agentState === "working" && (
-                    <span
-                      aria-hidden="true"
-                      title={`${child.title} working`}
-                      className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--ds-status-blue)]"
-                    />
-                  )}
-                  {childMeta.unreadCount > 0 && (
-                    <span className="inline-flex min-w-[14px] items-center justify-center rounded-full bg-[var(--ds-accent-soft)] px-1 font-mono text-[9px] leading-3.5 font-semibold text-[var(--ds-accent)]">
-                      {childMeta.unreadCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+            <ConnectorIcon
+              iconKey={meta.connectorId}
+              variant="brand"
+              className="h-3 w-3 shrink-0"
+            />
+            <span
+              data-testid="composer-bridge-status"
+              title={
+                meta.linkedExternalChatId
+                  ? `Live 2-way bridge bound to ${meta.linkedExternalChatId} — replies here also send to ${connectorDisplayName}`
+                  : `No paired channel link yet — pair ${connectorDisplayName} in Integrations or send /switch from mobile`
+              }
+              className="min-w-0 truncate font-medium text-[var(--ds-text-secondary)]"
+            >
+              {meta.linkedExternalChatId
+                ? `Synced 2-way with ${connectorDisplayName}`
+                : `${connectorDisplayName} · Awaiting channel link`}
+            </span>
+            {meta.linkedExternalChatId && (
+              <span className="hidden shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--ds-text-muted)] md:inline">
+                {meta.linkedExternalChatId}
+              </span>
+            )}
+          </>
+        ) : (
+          <>
+            <ConnectorIcon
+              iconKey={meta.connectorId}
+              variant="brand"
+              className="h-3 w-3 shrink-0"
+            />
+            <button
+              type="button"
+              data-testid="composer-scope-toggle"
+              title="Toggle between connector-only tools and all project tools"
+              onClick={onToggleScopedTools}
+              className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
+            >
+              <ShieldCheck className="h-3 w-3 text-[var(--ds-accent)]" strokeWidth={1.75} />
+              <span>
+                {meta.scopedToolsOnly ? `Scoped · ${connectorDisplayName}` : "All project tools"}
+              </span>
+            </button>
+            {meta.readOnly && (
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9.5px] text-[var(--ds-text-muted)]">
+                <Lock className="h-2.5 w-2.5" strokeWidth={1.8} />
+                RO
+              </span>
+            )}
+            <ComposerWatchMenu
+              sessionId={activeSession.id}
+              sessionTitle={activeSession.title}
+              value={meta.watchIntervalMins ?? null}
+              onChange={onChangeWatchInterval}
+            />
+          </>
+        )}
+        {integrationParent && (
+          <span className="hidden min-w-0 truncate text-[var(--ds-text-muted)] sm:inline">
+            · Visible in {integrationParent.title}
+          </span>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        {meta.routeInherited === false && integrationParent && (
           <button
             type="button"
-            data-testid="composer-rail-attach-btn"
-            onClick={() => onAttachIntegration(activeSession.id)}
-            className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            data-testid="composer-route-inherit-btn"
+            title={`This sub-chat uses a pinned account/model. Click to inherit from ${integrationParent.title}.`}
+            onClick={onInheritParentRoute}
+            className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
-            <Plus className="h-3 w-3" strokeWidth={1.8} />
-            <span>Attach</span>
+            <span>Pinned · Inherit</span>
           </button>
-        </>
-      )}
+        )}
+        {integrationParent && (
+          <button
+            type="button"
+            data-testid="composer-back-to-parent-btn"
+            onClick={() => void onSelectSession(integrationParent.id, integrationParent.projectId)}
+            className="ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+          >
+            <ArrowLeft className="h-3 w-3" strokeWidth={1.75} />
+            <span className="max-w-[140px] truncate">{integrationParent.title}</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 });
@@ -1761,7 +1699,6 @@ export const ChatComposer = memo(function ChatComposer() {
   const cancelActiveTurn = useAppSelector((s) => s.cancelActiveTurn);
   const attachImage = useAppSelector((s) => s.attachImage);
   const selectSession = useAppSelector((s) => s.selectSession);
-  const openAttachIntegrationModal = useAppSelector((s) => s.openAttachIntegrationModal);
   const updateIntegrationThread = useAppSelector((s) => s.updateIntegrationThread);
   const inheritParentSessionRoute = useAppSelector((s) => s.inheritParentSessionRoute);
   const connectorDescriptors = useAppSelector((s) => s.connectorDescriptors);
@@ -1778,15 +1715,6 @@ export const ChatComposer = memo(function ChatComposer() {
     }
     return projectSessions.find((s) => s.id === activeSession.parentSessionId) ?? null;
   }, [activeIntegrationMeta, activeSession?.parentSessionId, projectSessions]);
-  const attachedChildren = useMemo(() => {
-    if (!activeSession || activeIntegrationMeta) {
-      return EMPTY_SESSIONS;
-    }
-    const kids = projectSessions.filter(
-      (s) => s.integrationThread != null && s.parentSessionId === activeSession.id,
-    );
-    return kids.length === 0 ? EMPTY_SESSIONS : kids;
-  }, [activeIntegrationMeta, activeSession, projectSessions]);
   const activeConnectorDisplayName = useMemo(() => {
     if (!activeIntegrationMeta) return "";
     return formatIntegrationDisplayName(activeIntegrationMeta.connectorId, connectorDescriptors);
@@ -2066,10 +1994,8 @@ export const ChatComposer = memo(function ChatComposer() {
         <ComposerIntegrationRail
           activeSession={activeSession}
           integrationParent={integrationParent}
-          attachedChildren={attachedChildren}
           connectorDisplayName={activeConnectorDisplayName}
           onSelectSession={selectSession}
-          onAttachIntegration={openAttachIntegrationModal}
           onToggleScopedTools={handleToggleScopedTools}
           onChangeWatchInterval={handleChangeWatchInterval}
           onInheritParentRoute={handleInheritParentRoute}
