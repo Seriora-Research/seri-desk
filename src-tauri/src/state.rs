@@ -1110,5 +1110,51 @@ mod tests {
                 .unwrap_err()
                 .contains("outside authorized")
         );
+
+        let png_bytes = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        ];
+        let outside_png = outside_dir.path().join("blurred.png");
+        let fake_png = outside_dir.path().join("spoofed.png");
+        std::fs::write(&outside_png, png_bytes).unwrap();
+        std::fs::write(&fake_png, b"not actually a png secret").unwrap();
+
+        assert!(
+            crate::commands::validate_open_path_in_os(&state, &outside_png.to_string_lossy())
+                .is_ok()
+        );
+        assert!(
+            crate::commands::validate_open_path_in_os(&state, &fake_png.to_string_lossy()).is_err()
+        );
+
+        let preview = crate::commands::read_workspace_file_preview_impl(
+            &state,
+            None,
+            &outside_png.to_string_lossy(),
+        )
+        .expect("verified PNG in temp media dir should preview");
+        assert_eq!(preview.image_mime.as_deref(), Some("image/png"));
+        assert!(preview
+            .image_data_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+
+        assert!(crate::commands::read_workspace_file_preview_impl(
+            &state,
+            None,
+            &fake_png.to_string_lossy()
+        )
+        .is_err());
+
+        let (dl_name, dl_bytes) = crate::commands::resolve_downloadable_file_bytes(
+            &state,
+            None,
+            &outside_png.to_string_lossy(),
+            None,
+            &[],
+        )
+        .expect("verified PNG should be exportable");
+        assert_eq!(dl_name, "blurred.png");
+        assert_eq!(dl_bytes, png_bytes);
     }
 }

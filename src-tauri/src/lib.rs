@@ -117,6 +117,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::undo_to_message,
             commands::open_path_in_os,
             commands::read_workspace_file_preview,
+            commands::save_local_file_as,
             commands::list_session_plans,
             commands::decide_plan,
             commands::list_pending_reviews,

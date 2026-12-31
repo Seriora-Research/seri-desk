@@ -715,6 +715,7 @@ export function createRemoteClient(
     undoToMessage: () => desktopOnlyError("Undo checkpoints"),
     openPathInOs: () => desktopOnlyError("Opening local files"),
     readWorkspaceFilePreview: () => desktopOnlyError("Reading host workspace files"),
+    saveLocalFileAs: () => desktopOnlyError("Saving host files"),
     listSessionPlans: (sessionId) =>
       rpc<PlanRecord_Serialize[]>("list_session_plans", { sessionId }),
     decidePlan: (planId, status: PlanStatus, feedback) =>

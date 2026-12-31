@@ -2162,9 +2162,16 @@ fn chat_message_to_view(
                     diff,
                 });
             }
-            ContentPart::Image { media_type, .. } => parts.push(MessagePartView::Text {
-                text: format!("[Image: {media_type}]"),
-            }),
+            ContentPart::Image { media_type, .. } => {
+                // Tool messages attach raw ContentPart::Image payloads solely for multimodal LLM
+                // inspection (e.g. read_file on PNGs or browser snapshots); never leak them into
+                // the visible assistant transcript as raw `[Image: image/png]` text lines.
+                if role != "tool" {
+                    parts.push(MessagePartView::Text {
+                        text: format!("[Image: {media_type}]"),
+                    });
+                }
+            }
         }
     }
 

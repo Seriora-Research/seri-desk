@@ -4618,3 +4618,24 @@ async fn tree_blueprint_saves_and_instantiates_parent_handle_subscriptions_and_c
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn chat_message_to_view_omits_vision_images_on_tool_messages() {
+    let msg = ChatMessage {
+        role: MessageRole::Tool,
+        parts: vec![
+            ContentPart::ToolResult {
+                tool_call_id: "call_1".to_string(),
+                content: "{\"ok\":true}".to_string(),
+                is_error: false,
+            },
+            ContentPart::Image {
+                media_type: "image/png".to_string(),
+                base64_data: "iVBORw0KGgo=".to_string(),
+            },
+        ],
+    };
+    let view = chat_message_to_view("sess-1", 2, "tool".to_string(), 1_700_000_000, msg, false);
+    assert_eq!(view.parts.len(), 1);
+    assert!(matches!(view.parts[0], MessagePartView::ToolResult { .. }));
+}

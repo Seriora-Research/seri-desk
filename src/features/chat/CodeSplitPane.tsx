@@ -2,8 +2,10 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Download,
   ExternalLink,
   FileCode2,
+  Image as ImageIcon,
   PanelRightClose,
   RotateCw,
   WrapText,
@@ -14,8 +16,10 @@ import type { WorkspaceFilePreview } from "../../bindings/tauri";
 import {
   extractFileName,
   fileAccentDotClass,
+  formatFileSize,
   formatLineRangeSuffix,
   inferLanguageFromPath,
+  isImageFilePath,
 } from "../../lib/fileLinks";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
@@ -118,6 +122,7 @@ export function CodeSplitPane() {
   const closeCodeFileTab = useAppSelector((s) => s.closeCodeFileTab);
   const closeCodeSplit = useAppSelector((s) => s.closeCodeSplit);
   const readWorkspaceFilePreview = useAppSelector((s) => s.readWorkspaceFilePreview);
+  const saveLocalFileAs = useAppSelector((s) => s.saveLocalFileAs);
   const openPathInOs = useAppSelector((s) => s.openPathInOs);
 
   const activeTab = useMemo(
@@ -133,6 +138,9 @@ export function CodeSplitPane() {
   const [wrapLines, setWrapLines] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
+  const [savingImage, setSavingImage] = useState(false);
+  const [savedImage, setSavedImage] = useState(false);
+  const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<WorkspaceFilePreview | null>(null);
@@ -145,11 +153,13 @@ export function CodeSplitPane() {
   const cacheRef = useRef<Map<string, WorkspaceFilePreview>>(new Map());
   const copyTimerRef = useRef<number | null>(null);
   const pathCopyTimerRef = useRef<number | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       if (pathCopyTimerRef.current !== null) window.clearTimeout(pathCopyTimerRef.current);
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     };
   }, []);
 
@@ -247,6 +257,8 @@ export function CodeSplitPane() {
       return;
     }
     setSelectedLine(null);
+    setImageDims(null);
+    setSavedImage(false);
     void fetchPreview(activeTab.path, codeFileReloadNonce > 0);
   }, [activeTab?.path, codeFileReloadNonce, fetchPreview, activeTab]);
 
@@ -322,6 +334,30 @@ export function CodeSplitPane() {
     setSelectedLine((prev) => (prev === line ? null : line));
   }, []);
 
+  const handleSaveFile = async () => {
+    if (!activeTab || savingImage) return;
+    setSavingImage(true);
+    try {
+      const dest = await saveLocalFileAs(
+        activeProjectId,
+        preview?.path ?? activeTab.path,
+        preview?.fileName ?? extractFileName(activeTab.path),
+      );
+      if (dest) {
+        setSavedImage(true);
+        if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = window.setTimeout(() => {
+          saveTimerRef.current = null;
+          setSavedImage(false);
+        }, 2000);
+      }
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setSavingImage(false);
+    }
+  };
+
   if (!activeTab) {
     return null;
   }
@@ -329,6 +365,7 @@ export function CodeSplitPane() {
   const activeHighlightStart = selectedLine ?? targetStartLine;
   const activeHighlightEnd = selectedLine ?? targetEndLine ?? targetStartLine;
   const resolvedLanguage = preview?.language ?? inferLanguageFromPath(activeTab.path);
+  const isImagePreview = Boolean(preview?.imageDataUrl);
 
   return (
     <section
@@ -384,10 +421,17 @@ export function CodeSplitPane() {
                   title={tab.path}
                   className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 truncate text-left outline-none"
                 >
-                  <FileCode2
-                    className={`h-3.5 w-3.5 shrink-0 ${fileAccentDotClass(lang)}`}
-                    strokeWidth={1.65}
-                  />
+                  {isImageFilePath(tab.path) ? (
+                    <ImageIcon
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--ds-accent)]"
+                      strokeWidth={1.65}
+                    />
+                  ) : (
+                    <FileCode2
+                      className={`h-3.5 w-3.5 shrink-0 ${fileAccentDotClass(lang)}`}
+                      strokeWidth={1.65}
+                    />
+                  )}
                   <span className="truncate font-medium">{fileName}</span>
                   {lineSuffix && (
                     <span className="shrink-0 font-mono text-[10px] text-[var(--ds-text-muted)]">
@@ -452,20 +496,44 @@ export function CodeSplitPane() {
         </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            aria-label="Toggle word wrap"
-            aria-pressed={wrapLines}
-            title={wrapLines ? "Disable word wrap" : "Wrap lines"}
-            onClick={() => setWrapLines((w) => !w)}
-            className={`ds-focus-ring inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px] transition-colors ${
-              wrapLines
-                ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
-                : "text-[var(--ds-text-muted)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-            }`}
-          >
-            <WrapText className="h-3.5 w-3.5" strokeWidth={1.6} />
-          </button>
+          {isImagePreview ? (
+            <button
+              type="button"
+              data-testid="code-split-download-btn"
+              aria-label="Save image"
+              title={savedImage ? "Saved" : "Save a copy"}
+              disabled={savingImage}
+              onClick={() => void handleSaveFile()}
+              className="ds-focus-ring inline-flex h-6 cursor-pointer items-center gap-1 rounded-[5px] bg-[var(--ds-bg-hover)]/80 px-2 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)] disabled:opacity-40"
+            >
+              {savedImage ? (
+                <>
+                  <Check className="h-3 w-3 text-[var(--ds-success-text)]" strokeWidth={1.8} />
+                  <span>Saved</span>
+                </>
+              ) : (
+                <>
+                  <Download className="h-3 w-3" strokeWidth={1.65} />
+                  <span>Save</span>
+                </>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label="Toggle word wrap"
+              aria-pressed={wrapLines}
+              title={wrapLines ? "Disable word wrap" : "Wrap lines"}
+              onClick={() => setWrapLines((w) => !w)}
+              className={`ds-focus-ring inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px] transition-colors ${
+                wrapLines
+                  ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+                  : "text-[var(--ds-text-muted)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+              }`}
+            >
+              <WrapText className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
+          )}
           <button
             type="button"
             aria-label="Reload file"
@@ -476,24 +544,26 @@ export function CodeSplitPane() {
           >
             <RotateCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} strokeWidth={1.65} />
           </button>
+          {!isImagePreview && (
+            <button
+              type="button"
+              aria-label="Copy file content"
+              title={copiedCode ? "Copied" : "Copy file"}
+              disabled={!preview?.content}
+              onClick={() => void handleCopyCode()}
+              className="ds-focus-ring inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
+            >
+              {copiedCode ? (
+                <Check className="h-3.5 w-3.5 text-[var(--ds-success-text)]" strokeWidth={1.8} />
+              ) : (
+                <Copy className="h-3 w-3" strokeWidth={1.6} />
+              )}
+            </button>
+          )}
           <button
             type="button"
-            aria-label="Copy file content"
-            title={copiedCode ? "Copied" : "Copy file"}
-            disabled={!preview?.content}
-            onClick={() => void handleCopyCode()}
-            className="ds-focus-ring inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:opacity-35"
-          >
-            {copiedCode ? (
-              <Check className="h-3.5 w-3.5 text-[var(--ds-success-text)]" strokeWidth={1.8} />
-            ) : (
-              <Copy className="h-3 w-3" strokeWidth={1.6} />
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label="Open in external editor"
-            title="Open in default editor"
+            aria-label={isImagePreview ? "Open image in system viewer" : "Open in external editor"}
+            title={isImagePreview ? "Open in default viewer" : "Open in default editor"}
             onClick={() => void openPathInOs(preview?.path ?? activeTab.path)}
             className="ds-focus-ring inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
           >
@@ -520,6 +590,40 @@ export function CodeSplitPane() {
             className="m-4 rounded-[10px] bg-[var(--ds-danger-bg)]/60 px-3.5 py-2.5 text-[12px] text-[var(--ds-danger-text)]"
           >
             {error}
+          </div>
+        ) : preview?.imageDataUrl ? (
+          <div
+            data-testid="code-split-image-preview"
+            className="flex h-full min-h-[240px] flex-col items-center justify-center gap-3 p-5"
+          >
+            <div className="flex min-h-0 flex-1 items-center justify-center">
+              <img
+                src={preview.imageDataUrl}
+                alt={preview.fileName}
+                onLoad={(e) => {
+                  const img = e.currentTarget;
+                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    setImageDims({ w: img.naturalWidth, h: img.naturalHeight });
+                  }
+                }}
+                className="ds-border max-h-[calc(100vh-190px)] max-w-full rounded-[12px] bg-[var(--ds-bg-elevated)] object-contain shadow-[0_4px_20px_rgba(0,0,0,0.18)]"
+              />
+            </div>
+            <div className="inline-flex shrink-0 items-center gap-2 rounded-full border border-[var(--ds-border-subtle)] bg-[var(--ds-bg-elevated)] px-3 py-1 text-[11px] text-[var(--ds-text-muted)]">
+              <span>
+                {(preview.imageMime ?? "image/png").replace(/^image\//i, "").toUpperCase()}
+              </span>
+              {imageDims && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">
+                    {imageDims.w} × {imageDims.h}
+                  </span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">{formatFileSize(preview.sizeBytes)}</span>
+            </div>
           </div>
         ) : preview?.isBinary ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-[var(--ds-text-muted)]">

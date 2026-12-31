@@ -240,6 +240,11 @@ export interface PreviewSeed {
   ) => RestoreOutcome | Promise<RestoreOutcome>;
   onUndoLastCheckpoint?: (sessionId: string) => RestoreOutcome | Promise<RestoreOutcome>;
   onOpenPathInOs?: (path: string) => void | Promise<void>;
+  onSaveLocalFileAs?: (
+    projectId: string | null,
+    source: string,
+    suggestedName: string | null,
+  ) => string | null | Promise<string | null>;
   workspaceFiles?: Record<string, string | WorkspaceFilePreview>;
   plansBySession?: Record<string, PlanRecord_Serialize[]>;
   todosBySession?: Record<string, TodoItem[]>;
@@ -4979,6 +4984,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async openPathInOs(path) {
       await seed.onOpenPathInOs?.(path);
     },
+    async saveLocalFileAs(projectId, source, suggestedName = null) {
+      if (seed.onSaveLocalFileAs) {
+        return seed.onSaveLocalFileAs(projectId, source, suggestedName ?? null);
+      }
+      return suggestedName ?? source.split(/[\\/]/).pop() ?? "download";
+    },
     async readWorkspaceFilePreview(_projectId, rawPath) {
       const normalized = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
       const stripped = normalized.replace(/^\/+/, "");
@@ -5027,6 +5038,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         sizeBytes: content.length,
         truncated: false,
         isBinary: false,
+        imageMime: null,
+        imageDataUrl: null,
       };
     },
     async listSessionPlans(sessionId) {

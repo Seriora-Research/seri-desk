@@ -1050,6 +1050,10 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       return client.readWorkspaceFilePreview(projectId, path);
     },
 
+    async saveLocalFileAs(projectId, source, suggestedName = null) {
+      return client.saveLocalFileAs(projectId, source, suggestedName ?? null);
+    },
+
     async createAgentSession(input, selectCreated = true) {
       set({ error: null });
       try {
