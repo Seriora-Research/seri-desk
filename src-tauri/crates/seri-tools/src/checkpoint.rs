@@ -1257,19 +1257,18 @@ impl CheckpointStore {
 }
 
 fn is_skippable_shell_snapshot_read_error(err: &std::io::Error) -> bool {
-    if matches!(
+    let common = matches!(
         err.kind(),
         std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-    ) {
-        return true;
-    }
+    );
     #[cfg(windows)]
     {
-        if matches!(err.raw_os_error(), Some(32) | Some(33)) {
-            return true;
-        }
+        common || matches!(err.raw_os_error(), Some(32) | Some(33))
     }
-    false
+    #[cfg(not(windows))]
+    {
+        common
+    }
 }
 
 impl BeforeMutationHook for CheckpointStore {
