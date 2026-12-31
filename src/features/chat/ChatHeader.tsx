@@ -588,7 +588,7 @@ export const ChatHeader = memo(function ChatHeader() {
       {/* Left chrome cluster: Seri mark + sidebar toggle + history arrows + search */}
       <div className="flex h-full shrink-0 items-center gap-0.5 pl-1">
         <div className="mr-1.5 flex h-7 items-center gap-1.5 px-1.5" title="Seri Desktop">
-          <SeriLogo width={44} height={9} className="shrink-0 text-[var(--ds-text-primary)]" />
+          <SeriLogo width={48} height={11} className="shrink-0 text-[var(--ds-text-primary)]" />
         </div>
 
         <button
