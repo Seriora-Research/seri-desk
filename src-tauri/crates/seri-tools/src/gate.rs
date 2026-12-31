@@ -9,9 +9,9 @@ use crate::policy::{
     suggest_shell_prefix, CategoryAction, PermissionCategory, PermissionMode, PermissionPolicy,
 };
 use crate::safety::{
-    analyze_shell_command_in_dir, catastrophic_deny_reason, follow_up_blocked, is_inside_roots,
-    is_mcp_tool_name, match_path_denial, normalize_lexical, resolve_against_root,
-    screen_containment, ShellAnalysis,
+    analyze_shell_command_in_dir, catastrophic_deny_reason, follow_up_blocked,
+    general_workspace_fallback_dir, is_inside_roots, is_mcp_tool_name, match_path_denial,
+    normalize_lexical, resolve_against_root, screen_containment, ShellAnalysis,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -304,6 +304,8 @@ fn resolve_working_dir(args_json: &Value, workspace_roots: &[PathBuf]) -> Option
     let path = Path::new(raw_dir);
     let resolved = if let Some(primary) = workspace_roots.first() {
         resolve_against_root(primary, path)
+    } else if let Some(home) = general_workspace_fallback_dir() {
+        resolve_against_root(&home, path)
     } else {
         normalize_lexical(path)
     };
