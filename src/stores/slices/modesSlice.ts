@@ -509,7 +509,7 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
       const available = getAvailableCatalogModels(
         state.catalogModels,
         state.providerStatuses,
-        state.subscriptionsOverview,
+        state.externalRuntimes,
         state.credentialAccounts,
         state.localDiscoveries,
       );
@@ -945,7 +945,7 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
         const available = getAvailableCatalogModels(
           state.catalogModels,
           state.providerStatuses,
-          state.subscriptionsOverview,
+          state.externalRuntimes,
           state.credentialAccounts,
           state.localDiscoveries,
         );
@@ -1280,7 +1280,7 @@ export const createModesSlice: SliceCreator<ModesSlice> = (ctx) => {
         const available = getAvailableCatalogModels(
           state.catalogModels,
           state.providerStatuses,
-          state.subscriptionsOverview,
+          state.externalRuntimes,
           state.credentialAccounts,
           state.localDiscoveries,
         );

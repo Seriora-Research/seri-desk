@@ -15,7 +15,7 @@ export function NewAgentSessionModal() {
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const modelVisibility = useAppSelector((s) => s.modelVisibility);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const selectedModel = useAppSelector((s) => s.selectedModel);
@@ -31,7 +31,7 @@ export function NewAgentSessionModal() {
     const avail = getAvailableCatalogModels(
       catalogModels,
       providerStatuses,
-      subscriptionsOverview,
+      externalRuntimes,
       credentialAccounts,
       localDiscoveries,
     );
@@ -43,7 +43,7 @@ export function NewAgentSessionModal() {
     localDiscoveries,
     modelVisibility,
     providerStatuses,
-    subscriptionsOverview,
+    externalRuntimes,
   ]);
 
   const defaultModelKey = selectedModel

@@ -13,10 +13,29 @@ function createConfiguredSeed() {
       anthropic: "sk-ant-test-key-1234567890",
       openrouter: "sk-or-test-key-1234567890",
     },
-    grokSubscription: {
-      connected: true,
-      accountId: "grok_acct_1",
-    },
+    externalRuntimes: [
+      {
+        runtimeId: "grok-build",
+        binaryFound: true,
+        binaryPath: "/usr/local/bin/grok",
+        authenticated: true,
+        accounts: [
+          {
+            id: "grok-personal",
+            runtimeId: "grok-build",
+            label: "Personal",
+            email: null,
+            planType: "pro",
+            authenticated: true,
+            isDefault: true,
+            usesDefaultHome: true,
+            running: true,
+            lastError: null,
+            createdAtMs: 1_000,
+          },
+        ],
+      },
+    ],
     localEndpoints: [
       {
         id: "local-ollama-1",
@@ -211,7 +230,7 @@ describe("Minimalist Chat UI", () => {
       expect(details).toHaveClass("opacity-0", "group-hover:opacity-100");
       expect(details).not.toHaveTextContent("420ms");
       expect(details).toHaveTextContent("Grok 4");
-      expect(details).toHaveTextContent("Grok Sub");
+      expect(details).toHaveTextContent("Grok Build · Personal");
       expect(details).toHaveTextContent("120 in / 45 out");
       expect(details).toHaveTextContent("$0.0024");
       expect(meta).not.toHaveTextContent("grok-4");
@@ -269,15 +288,15 @@ describe("Minimalist Chat UI", () => {
 
     const groupHeaders = within(popover).getAllByTestId("model-group-header");
     expect(groupHeaders.map((h) => h.textContent)).toEqual([
-      "Grok #1Sub",
+      "Grok Build · PersonalACP",
       "Local ModelsLocal",
       "Anthropic #1API",
       "OpenRouter #1API",
     ]);
     const grokOption = within(popover).getByTestId(
-      `model-option-subscription-xai-${store.getState().credentialAccounts?.subscriptions[0]?.id ?? ""}-grok-4`,
+      "model-option-subscription-grok-acp-grok-personal-grok-4",
     );
-    expect(grokOption).not.toHaveTextContent("Sub · Grok #1");
+    expect(grokOption).not.toHaveTextContent("Grok Build · Personal · ACP");
     expect(grokOption.querySelector('[data-provider-logo="xai"]')).not.toBeNull();
     const openrouterAccountId =
       store.getState().credentialAccounts?.apiKeys.find((acc) => acc.providerId === "openrouter")
@@ -583,22 +602,40 @@ describe("Minimalist Chat UI", () => {
   it("differentiates multiple subscriptions and API keys for the same provider in ModelSwitcher and routes credentialId on send", async () => {
     const sentInputs: SendChatInput_Deserialize[] = [];
     const client = createPreviewClient({
-      subscriptionAccounts: [
+      externalRuntimes: [
         {
-          id: "sub-chatgpt-personal",
-          providerId: "openai",
-          label: "Personal",
-          accountId: "chatgpt_personal_1",
-          planType: "plus",
-          isDefault: true,
-        },
-        {
-          id: "sub-chatgpt-work",
-          providerId: "openai",
-          label: "Work",
-          accountId: "chatgpt_work_2",
-          planType: "pro",
-          isDefault: false,
+          runtimeId: "codex",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/codex",
+          authenticated: true,
+          accounts: [
+            {
+              id: "sub-chatgpt-personal",
+              runtimeId: "codex",
+              label: "Personal",
+              email: "personal@example.com",
+              planType: "plus",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+            {
+              id: "sub-chatgpt-work",
+              runtimeId: "codex",
+              label: "Work",
+              email: "work@example.com",
+              planType: "pro",
+              authenticated: true,
+              isDefault: false,
+              usesDefaultHome: false,
+              running: false,
+              lastError: null,
+              createdAtMs: 2_000,
+            },
+          ],
         },
       ],
       apiKeyAccounts: [
@@ -638,7 +675,11 @@ describe("Minimalist Chat UI", () => {
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     const popover = screen.getByTestId("model-switcher-popover");
     const headers = within(popover).getAllByTestId("model-group-header");
-    expect(headers.map((h) => h.textContent)).toEqual(["PersonalSub", "WorkSub", "ProdAPI"]);
+    expect(headers.map((h) => h.textContent)).toEqual([
+      "ChatGPT · PersonalCodex",
+      "ChatGPT · WorkCodex",
+      "ProdAPI",
+    ]);
 
     const prodApiOption = within(popover).getByTestId(
       "model-option-apiKey-openai-api-openai-prod-gpt-4.1",
@@ -663,9 +704,9 @@ describe("Minimalist Chat UI", () => {
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     const reopened = screen.getByTestId("model-switcher-popover");
     const workSubOption = within(reopened).getByTestId(
-      "model-option-subscription-openai-sub-chatgpt-work-gpt-5.3-codex",
+      "model-option-subscription-codex-app-server-sub-chatgpt-work-gpt-5.3-codex",
     );
-    expect(workSubOption).not.toHaveTextContent("Sub · Work");
+    expect(workSubOption).not.toHaveTextContent("ChatGPT · Work · Codex");
     fireEvent.click(workSubOption);
 
     expect(store.getState().selectedModel?.credentialKind).toBe("subscription");
@@ -828,14 +869,50 @@ describe("Minimalist Chat UI", () => {
   it("renders unified model flyout options only when supported, toggles Fast switch, remembers per-model effort/context/speed prefs, syncs header denominator, and excludes /fast from slash commands", async () => {
     const sentInputs: SendChatInput_Deserialize[] = [];
     const client = createPreviewClient({
-      grokSubscription: {
-        connected: true,
-        accountId: "grok_acct_1",
-      },
-      codexSubscription: {
-        connected: true,
-        accountId: "codex_acct_1",
-      },
+      externalRuntimes: [
+        {
+          runtimeId: "grok-build",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/grok",
+          authenticated: true,
+          accounts: [
+            {
+              id: "grok-default",
+              runtimeId: "grok-build",
+              label: "Personal",
+              email: null,
+              planType: "pro",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+          ],
+        },
+        {
+          runtimeId: "codex",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/codex",
+          authenticated: true,
+          accounts: [
+            {
+              id: "codex-default",
+              runtimeId: "codex",
+              label: "Personal",
+              email: "dev@example.com",
+              planType: "plus",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+          ],
+        },
+      ],
       providerKeys: {
         openai: "sk-openai-test-key-1234567890",
       },
@@ -846,7 +923,7 @@ describe("Minimalist Chat UI", () => {
           parentSessionId: null,
           forkFromSeq: null,
           title: "Tier check",
-          modelProvider: "xai",
+          modelProvider: "grok-acp",
           modelId: "grok-4.7",
           credentialKind: "subscription",
           reasoningEffort: "low",
@@ -856,7 +933,7 @@ describe("Minimalist Chat UI", () => {
       ],
       catalogModels: [
         {
-          providerId: "xai",
+          providerId: "grok-acp",
           modelId: "grok-4.7",
           displayName: "Grok 4.7",
           credentialKind: "subscription",
@@ -886,7 +963,7 @@ describe("Minimalist Chat UI", () => {
           modelTier: "frontier",
         },
         {
-          providerId: "openai",
+          providerId: "codex-app-server",
           modelId: "gpt-5.6-luna",
           displayName: "GPT-5.6-Luna",
           credentialKind: "subscription",
@@ -1004,12 +1081,10 @@ describe("Minimalist Chat UI", () => {
     expect(sentInputs[0]?.contextWindow).toBe(256_000);
     expect(sentInputs[0]?.speedMode).toBeNull();
 
-    const codexSubId =
-      store.getState().credentialAccounts?.subscriptions.find((acc) => acc.providerId === "openai")
-        ?.id ?? "";
+    const codexSubId = "codex-default";
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     const lunaRow = within(screen.getByTestId("model-switcher-popover")).getByTestId(
-      `model-option-subscription-openai-${codexSubId}-gpt-5.6-luna`,
+      `model-option-subscription-codex-app-server-${codexSubId}-gpt-5.6-luna`,
     );
     fireEvent.mouseEnter(lunaRow);
 
@@ -1033,7 +1108,9 @@ describe("Minimalist Chat UI", () => {
     expect(fastIndicator).toHaveTextContent("Fast");
     expect(fastIndicator.className).toContain("text-[var(--ds-success-text)]");
     expect(fastIndicator.querySelector("svg")).not.toBeNull();
-    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent("ChatGPT #1");
+    expect(screen.getByTestId("model-switcher-active-pill")).toHaveTextContent(
+      "ChatGPT · Personal",
+    );
     expect(screen.getByTestId("context-usage-bar")).toHaveTextContent("/ 1.1M");
 
     fireEvent.click(
@@ -1081,19 +1158,17 @@ describe("Minimalist Chat UI", () => {
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     fireEvent.click(
       within(screen.getByTestId("model-switcher-popover")).getByTestId(
-        `model-option-subscription-openai-${codexSubId}-gpt-5.6-luna`,
+        `model-option-subscription-codex-app-server-${codexSubId}-gpt-5.6-luna`,
       ),
     );
     expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent(/^Medium$/);
     expect(screen.getByTestId("model-switcher-fast-indicator")).toHaveTextContent("Fast");
 
-    const grokSubId =
-      store.getState().credentialAccounts?.subscriptions.find((acc) => acc.providerId === "xai")
-        ?.id ?? "";
+    const grokSubId = "grok-default";
     fireEvent.click(screen.getByTestId("model-switcher-btn"));
     fireEvent.click(
       within(screen.getByTestId("model-switcher-popover")).getByTestId(
-        `model-option-subscription-xai-${grokSubId}-grok-4.7`,
+        `model-option-subscription-grok-acp-${grokSubId}-grok-4.7`,
       ),
     );
     expect(screen.getByTestId("model-switcher-option-summary")).toHaveTextContent(/^High$/);
@@ -1131,16 +1206,35 @@ describe("Minimalist Chat UI", () => {
     }));
 
     const client = createPreviewClient({
-      grokSubscription: {
-        connected: true,
-        accountId: "grok_acct_1",
-      },
+      externalRuntimes: [
+        {
+          runtimeId: "grok-build",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/grok",
+          authenticated: true,
+          accounts: [
+            {
+              id: "grok-default",
+              runtimeId: "grok-build",
+              label: "Personal",
+              email: null,
+              planType: "pro",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+          ],
+        },
+      ],
       providerKeys: {
         openrouter: "sk-or-test-key-1234567890",
       },
       catalogModels: [
         {
-          providerId: "xai",
+          providerId: "grok-acp",
           modelId: "grok-4.7",
           displayName: "Grok 4.7",
           credentialKind: "subscription",
@@ -1175,7 +1269,7 @@ describe("Minimalist Chat UI", () => {
       within(popover)
         .getAllByTestId("model-group-header")
         .map((h) => h.textContent),
-    ).toEqual(["Grok #1Sub"]);
+    ).toEqual(["Grok Build · PersonalACP"]);
 
     fireEvent.click(within(popover).getByTestId("manage-models-settings-btn"));
     const settingsModal = await screen.findByTestId("settings-modal");
@@ -1196,7 +1290,7 @@ describe("Minimalist Chat UI", () => {
 
     fireEvent.change(searchInput, { target: { value: "grok 4.7" } });
     const grokToggle = within(settingsModal).getByTestId(
-      "model-visibility-toggle-subscription::xai::grok-4.7",
+      "model-visibility-toggle-subscription::grok-acp::grok-4.7",
     );
     expect(grokToggle).toHaveAttribute("aria-checked", "true");
     fireEvent.click(grokToggle);

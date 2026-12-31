@@ -318,22 +318,40 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
 
   it("inherits parent pinned subscription on sub-chat attach, allows overriding to another subscription, and restores exact credentialId per chat", async () => {
     const client = createPreviewClient({
-      subscriptionAccounts: [
+      externalRuntimes: [
         {
-          id: "sub-chatgpt-personal",
-          providerId: "openai",
-          label: "Personal",
-          accountId: "chatgpt_personal_1",
-          planType: "plus",
-          isDefault: true,
-        },
-        {
-          id: "sub-chatgpt-work",
-          providerId: "openai",
-          label: "Work",
-          accountId: "chatgpt_work_2",
-          planType: "pro",
-          isDefault: false,
+          runtimeId: "codex",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/codex",
+          authenticated: true,
+          accounts: [
+            {
+              id: "sub-chatgpt-personal",
+              runtimeId: "codex",
+              label: "Personal",
+              email: "personal@example.com",
+              planType: "plus",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+            {
+              id: "sub-chatgpt-work",
+              runtimeId: "codex",
+              label: "Work",
+              email: "work@example.com",
+              planType: "pro",
+              authenticated: true,
+              isDefault: false,
+              usesDefaultHome: false,
+              running: false,
+              lastError: null,
+              createdAtMs: 2_000,
+            },
+          ],
         },
       ],
     });
@@ -347,7 +365,7 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
       title: "Launch Ops",
       systemPromptOverride: null,
       parentSessionId: null,
-      modelProvider: "openai",
+      modelProvider: "codex-app-server",
       modelId: "gpt-5.3-codex",
       credentialKind: "subscription",
       credentialId: "sub-chatgpt-work",
@@ -495,22 +513,40 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
 
   it("assigns a Project Default Route and auto-inherits it into new sessions", async () => {
     const client = createPreviewClient({
-      subscriptionAccounts: [
+      externalRuntimes: [
         {
-          id: "sub-chatgpt-personal",
-          providerId: "openai",
-          label: "Personal",
-          accountId: "chatgpt_personal_1",
-          planType: "plus",
-          isDefault: true,
-        },
-        {
-          id: "sub-chatgpt-work",
-          providerId: "openai",
-          label: "Work",
-          accountId: "chatgpt_work_2",
-          planType: "pro",
-          isDefault: false,
+          runtimeId: "codex",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/codex",
+          authenticated: true,
+          accounts: [
+            {
+              id: "sub-chatgpt-personal",
+              runtimeId: "codex",
+              label: "Personal",
+              email: "personal@example.com",
+              planType: "plus",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+            {
+              id: "sub-chatgpt-work",
+              runtimeId: "codex",
+              label: "Work",
+              email: "work@example.com",
+              planType: "pro",
+              authenticated: true,
+              isDefault: false,
+              usesDefaultHome: false,
+              running: false,
+              lastError: null,
+              createdAtMs: 2_000,
+            },
+          ],
         },
       ],
     });
@@ -520,7 +556,7 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     });
     await client.updateProject(project.id, {
       defaultRoute: {
-        providerId: "openai",
+        providerId: "codex-app-server",
         modelId: "gpt-5.3-codex",
         credentialKind: "subscription",
         credentialId: "sub-chatgpt-work",
@@ -690,22 +726,40 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
 
   it("saves a parent agent + integration children as a Tree Blueprint and instantiates it in 1 click from Sidebar", async () => {
     const client = createPreviewClient({
-      subscriptionAccounts: [
+      externalRuntimes: [
         {
-          id: "sub-chatgpt-personal",
-          providerId: "openai",
-          label: "Personal",
-          accountId: "chatgpt_personal_1",
-          planType: "plus",
-          isDefault: true,
-        },
-        {
-          id: "sub-chatgpt-work",
-          providerId: "openai",
-          label: "Work",
-          accountId: "chatgpt_work_2",
-          planType: "pro",
-          isDefault: false,
+          runtimeId: "codex",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/codex",
+          authenticated: true,
+          accounts: [
+            {
+              id: "sub-chatgpt-personal",
+              runtimeId: "codex",
+              label: "Personal",
+              email: "personal@example.com",
+              planType: "plus",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+            {
+              id: "sub-chatgpt-work",
+              runtimeId: "codex",
+              label: "Work",
+              email: "work@example.com",
+              planType: "pro",
+              authenticated: true,
+              isDefault: false,
+              usesDefaultHome: false,
+              running: false,
+              lastError: null,
+              createdAtMs: 2_000,
+            },
+          ],
         },
       ],
     });
@@ -719,7 +773,7 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
       title: "Incident Lead",
       systemPromptOverride: "Triage production alerts.",
       parentSessionId: null,
-      modelProvider: "openai",
+      modelProvider: "codex-app-server",
       modelId: "gpt-5.3-codex",
       credentialKind: "subscription",
       credentialId: "sub-chatgpt-work",
@@ -739,7 +793,7 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
       scopeLabel: "Prod Errors",
       readOnly: true,
       watchIntervalMins: 30,
-      modelProvider: "openai",
+      modelProvider: "codex-app-server",
       modelId: "gpt-5.3-codex",
       credentialKind: "subscription",
       credentialId: "sub-chatgpt-personal",

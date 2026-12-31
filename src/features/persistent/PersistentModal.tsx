@@ -50,7 +50,7 @@ export function PersistentModal() {
   const projects = useAppSelector((s) => s.projects);
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const modelVisibility = useAppSelector((s) => s.modelVisibility);
@@ -63,7 +63,7 @@ export function PersistentModal() {
     const available = getAvailableCatalogModels(
       catalogModels,
       providerStatuses,
-      subscriptionsOverview,
+      externalRuntimes,
       credentialAccounts,
       localDiscoveries,
     );
@@ -72,7 +72,7 @@ export function PersistentModal() {
   }, [
     catalogModels,
     providerStatuses,
-    subscriptionsOverview,
+    externalRuntimes,
     credentialAccounts,
     localDiscoveries,
     modelVisibility,

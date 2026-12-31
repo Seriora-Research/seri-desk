@@ -75,7 +75,7 @@ export function AttachIntegrationModal() {
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const modelVisibility = useAppSelector((s) => s.modelVisibility);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const selectedModel = useAppSelector((s) => s.selectedModel);
@@ -88,7 +88,7 @@ export function AttachIntegrationModal() {
     const avail = getAvailableCatalogModels(
       catalogModels,
       providerStatuses,
-      subscriptionsOverview,
+      externalRuntimes,
       credentialAccounts,
       localDiscoveries,
     );
@@ -100,7 +100,7 @@ export function AttachIntegrationModal() {
     localDiscoveries,
     modelVisibility,
     providerStatuses,
-    subscriptionsOverview,
+    externalRuntimes,
   ]);
 
   const inheritedRouteSubtitle = useMemo(() => {

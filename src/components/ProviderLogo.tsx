@@ -23,7 +23,11 @@ export function resolveProviderLogoKind(
   }
   switch (providerId) {
     case "openai":
+    case "codex-app-server":
+      return "openai";
     case "xai":
+    case "grok-acp":
+      return "xai";
     case "anthropic":
     case "google":
     case "antigravity-acp":

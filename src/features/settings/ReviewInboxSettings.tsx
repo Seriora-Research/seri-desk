@@ -339,7 +339,7 @@ export function ReviewInboxSettings() {
   const policyOverview = useAppSelector((s) => s.policyOverview);
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const modelVisibility = useAppSelector((s) => s.modelVisibility);
@@ -375,7 +375,7 @@ export function ReviewInboxSettings() {
     const available = getAvailableCatalogModels(
       catalogModels,
       providerStatuses,
-      subscriptionsOverview,
+      externalRuntimes,
       credentialAccounts,
       localDiscoveries,
     ).filter((m) => m.providerId !== "antigravity-acp");
@@ -384,7 +384,7 @@ export function ReviewInboxSettings() {
   }, [
     catalogModels,
     providerStatuses,
-    subscriptionsOverview,
+    externalRuntimes,
     credentialAccounts,
     localDiscoveries,
     modelVisibility,

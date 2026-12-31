@@ -1,83 +1,56 @@
 import {
-  Check,
   ChevronDown,
   ChevronRight,
-  Copy,
   ExternalLink,
-  FileDown,
   Loader2,
-  LogOut,
+  Plus,
   RefreshCw,
-  Sparkles,
-  X,
+  Terminal,
+  Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { DeviceFlowChallenge, SubscriptionAccountView_Serialize } from "../../bindings/tauri";
+import type {
+  ExternalRuntimeAccountView_Serialize,
+  ExternalRuntimeStatus_Serialize,
+} from "../../bindings/tauri";
 import { ProviderLogo } from "../../components/ProviderLogo";
 import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { AccountLabelEditor } from "./AccountLabelEditor";
 
-type SubscriptionServiceId = "openai" | "xai";
-
-interface CardFeedback {
+interface RuntimeFeedback {
   tone: "success" | "error";
   message: string;
 }
 
-const EXPIRING_SOON_MS = 15 * 60 * 1000;
-
-function subscriptionExpiryBadge(account: SubscriptionAccountView_Serialize): {
+function runtimeStatusBadge(runtime: ExternalRuntimeStatus_Serialize): {
   label: string;
   dotColor?: string;
   variant?: "default" | "muted" | "subtle";
 } {
-  if (!account.connected) {
-    return {
-      label: "Disconnected",
-      variant: "muted",
-    };
+  if (!runtime.binaryFound) {
+    return { label: "CLI not found", variant: "muted" };
   }
-  if (account.expiresAtMs !== null) {
-    const remaining = account.expiresAtMs - Date.now();
-    if (remaining <= 0) {
-      return {
-        label: "Expired",
-        dotColor: "var(--ds-status-red)",
-      };
-    }
-    if (remaining <= EXPIRING_SOON_MS) {
-      return {
-        label: "Expiring soon",
-        dotColor: "var(--ds-status-orange)",
-      };
-    }
+  if (runtime.authenticated || runtime.cachedModelCount > 0) {
+    return { label: "Connected", dotColor: "var(--ds-status-green-mid)" };
   }
-  return {
-    label: "Connected",
-    dotColor: "var(--ds-status-green-mid)",
-  };
+  return { label: "Sign in required", dotColor: "var(--ds-status-orange)" };
 }
 
 export function SubscriptionsSettings() {
-  const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
-  const subscriptionsLoading = useAppSelector((s) => s.subscriptionsLoading);
-  const refreshSubscriptionsOverview = useAppSelector((s) => s.refreshSubscriptionsOverview);
-  const startGrokDeviceFlow = useAppSelector((s) => s.startGrokDeviceFlow);
-  const completeGrokDeviceFlowAccount = useAppSelector((s) => s.completeGrokDeviceFlowAccount);
-  const connectCodexSubscriptionAccount = useAppSelector((s) => s.connectCodexSubscriptionAccount);
-  const importExternalCodexAuthAccount = useAppSelector((s) => s.importExternalCodexAuthAccount);
-  const cancelSubscriptionConnect = useAppSelector((s) => s.cancelSubscriptionConnect);
-  const renameCredentialAccount = useAppSelector((s) => s.renameCredentialAccount);
-  const setDefaultCredentialAccount = useAppSelector((s) => s.setDefaultCredentialAccount);
-  const disconnectSubscriptionAccount = useAppSelector((s) => s.disconnectSubscriptionAccount);
-  const acpStatus = useAppSelector((s) => s.acpStatus);
-  const acpLoading = useAppSelector((s) => s.acpLoading);
-  const refreshAcpStatus = useAppSelector((s) => s.refreshAcpStatus);
-  const refreshAcpModels = useAppSelector((s) => s.refreshAcpModels);
-  const startAcpLogin = useAppSelector((s) => s.startAcpLogin);
-  const setAcpBinaryPath = useAppSelector((s) => s.setAcpBinaryPath);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
+  const externalRuntimesLoading = useAppSelector((s) => s.externalRuntimesLoading);
+  const refreshExternalRuntimes = useAppSelector((s) => s.refreshExternalRuntimes);
+  const refreshExternalRuntimeModels = useAppSelector((s) => s.refreshExternalRuntimeModels);
+  const startExternalRuntimeLogin = useAppSelector((s) => s.startExternalRuntimeLogin);
+  const addExternalRuntimeAccount = useAppSelector((s) => s.addExternalRuntimeAccount);
+  const renameExternalRuntimeAccount = useAppSelector((s) => s.renameExternalRuntimeAccount);
+  const setDefaultExternalRuntimeAccount = useAppSelector(
+    (s) => s.setDefaultExternalRuntimeAccount,
+  );
+  const removeExternalRuntimeAccount = useAppSelector((s) => s.removeExternalRuntimeAccount);
+  const setExternalRuntimeBinaryPath = useAppSelector((s) => s.setExternalRuntimeBinaryPath);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -88,756 +61,618 @@ export function SubscriptionsSettings() {
   }, []);
 
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [selectedService, setSelectedService] = useState<SubscriptionServiceId>("openai");
-  const [labelDraft, setLabelDraft] = useState("");
-  const [connectingService, setConnectingService] = useState<SubscriptionServiceId | null>(null);
-  const [reconnectingId, setReconnectingId] = useState<string | null>(null);
-  const [importing, setImporting] = useState(false);
-  const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
-  const [challenge, setChallenge] = useState<DeviceFlowChallenge | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [feedback, setFeedback] = useState<CardFeedback | null>(null);
-  const [acpPathOpen, setAcpPathOpen] = useState(false);
-  const [acpPathDraft, setAcpPathDraft] = useState(acpStatus?.customBinaryPath ?? "");
-  const [acpBusy, setAcpBusy] = useState<"login" | "refresh" | "path" | null>(null);
-  const [acpFeedback, setAcpFeedback] = useState<CardFeedback | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [feedbackByRuntime, setFeedbackByRuntime] = useState<Record<string, RuntimeFeedback>>({});
+  const [cliOpenByRuntime, setCliOpenByRuntime] = useState<Record<string, boolean>>({});
+  const [pathDraftByRuntime, setPathDraftByRuntime] = useState<Record<string, string>>({});
+  const [addingForRuntime, setAddingForRuntime] = useState<string | null>(null);
+  const [newAccountLabel, setNewAccountLabel] = useState("");
 
   useEffect(() => {
     let active = true;
-    refreshSubscriptionsOverview().catch((err) => {
+    refreshExternalRuntimes().catch((err) => {
       if (active) {
         setLoadError(formatError(err));
       }
     });
-    refreshAcpStatus().catch(() => {
-      // Non-fatal: card renders actionable status/error state.
-    });
     return () => {
       active = false;
     };
-  }, [refreshSubscriptionsOverview, refreshAcpStatus]);
+  }, [refreshExternalRuntimes]);
 
   useEffect(() => {
-    setAcpPathDraft(acpStatus?.customBinaryPath ?? "");
-  }, [acpStatus?.customBinaryPath]);
-
-  const subscriptions = credentialAccounts?.subscriptions ?? [];
-  const connecting = connectingService !== null;
-
-  const startGrokFlow = async (label: string | null, existingAccountId: string | null) => {
-    setConnectingService("xai");
-    setReconnectingId(existingAccountId);
-    setFeedback(null);
-    setChallenge(null);
-
-    try {
-      const nextChallenge = await startGrokDeviceFlow();
-      if (!mountedRef.current) {
-        return;
+    setPathDraftByRuntime((prev) => {
+      const next = { ...prev };
+      for (const rt of externalRuntimes) {
+        if (next[rt.runtimeId] === undefined) {
+          next[rt.runtimeId] = rt.customBinaryPath ?? "";
+        }
       }
-      setChallenge(nextChallenge);
+      return next;
+    });
+  }, [externalRuntimes]);
 
-      const connected = await completeGrokDeviceFlowAccount(
-        nextChallenge.deviceCode,
-        nextChallenge.intervalSecs,
-        nextChallenge.expiresInSecs,
-        label,
-        existingAccountId,
+  const setRuntimeFeedback = (runtimeId: string, fb: RuntimeFeedback | null) => {
+    setFeedbackByRuntime((prev) => {
+      if (!fb) {
+        const copy = { ...prev };
+        delete copy[runtimeId];
+        return copy;
+      }
+      return { ...prev, [runtimeId]: fb };
+    });
+  };
+
+  const handleLogin = async (
+    runtime: ExternalRuntimeStatus_Serialize,
+    account: ExternalRuntimeAccountView_Serialize,
+  ) => {
+    const key = `login:${runtime.runtimeId}:${account.id}`;
+    setBusyKey(key);
+    setRuntimeFeedback(runtime.runtimeId, null);
+    try {
+      const outcome = await startExternalRuntimeLogin(
+        runtime.runtimeId,
+        account.id,
+        account.authenticated,
       );
       if (mountedRef.current) {
-        setChallenge(null);
-        if (!existingAccountId) {
-          setLabelDraft("");
-        }
-        setFeedback({
-          tone: "success",
-          message: existingAccountId
-            ? `Reconnected Grok subscription "${connected.label}".`
-            : `Connected Grok subscription "${connected.label}".`,
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: outcome.authenticated ? "success" : "error",
+          message: outcome.message,
         });
       }
     } catch (err) {
       if (mountedRef.current) {
-        setChallenge(null);
-        setFeedback({ tone: "error", message: formatError(err) });
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: "error",
+          message: formatError(err),
+        });
       }
     } finally {
       if (mountedRef.current) {
-        setConnectingService(null);
-        setReconnectingId(null);
+        setBusyKey(null);
       }
     }
   };
 
-  const startCodexFlow = async (label: string | null, existingAccountId: string | null) => {
-    setConnectingService("openai");
-    setReconnectingId(existingAccountId);
-    setFeedback(null);
-
+  const handleRefreshModels = async (runtime: ExternalRuntimeStatus_Serialize) => {
+    const key = `refresh:${runtime.runtimeId}`;
+    setBusyKey(key);
+    setRuntimeFeedback(runtime.runtimeId, null);
     try {
-      const connected = await connectCodexSubscriptionAccount(label, existingAccountId);
+      const defaultAcc = runtime.accounts.find((a) => a.isDefault) ?? runtime.accounts[0];
+      const models = await refreshExternalRuntimeModels(runtime.runtimeId, defaultAcc?.id ?? null);
       if (mountedRef.current) {
-        if (!existingAccountId) {
-          setLabelDraft("");
-        }
-        setFeedback({
+        setRuntimeFeedback(runtime.runtimeId, {
           tone: "success",
-          message: existingAccountId
-            ? `Reconnected ChatGPT subscription "${connected.label}".`
-            : `Connected ChatGPT subscription "${connected.label}".`,
+          message: `Loaded ${models.length} model(s) from ${runtime.displayName}.`,
         });
       }
     } catch (err) {
       if (mountedRef.current) {
-        setFeedback({ tone: "error", message: formatError(err) });
-      }
-    } finally {
-      if (mountedRef.current) {
-        setConnectingService(null);
-        setReconnectingId(null);
-      }
-    }
-  };
-
-  const handleConnect = async () => {
-    const trimmedLabel = labelDraft.trim() || null;
-    if (selectedService === "xai") {
-      await startGrokFlow(trimmedLabel, null);
-    } else {
-      await startCodexFlow(trimmedLabel, null);
-    }
-  };
-
-  const handleImportCodex = async () => {
-    setImporting(true);
-    setFeedback(null);
-    const trimmedLabel = labelDraft.trim() || null;
-    try {
-      const imported = await importExternalCodexAuthAccount(trimmedLabel);
-      if (mountedRef.current) {
-        setLabelDraft("");
-        setFeedback({
-          tone: "success",
-          message: `Imported ChatGPT session "${imported.label}" from ~/.codex/auth.json.`,
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: "error",
+          message: formatError(err),
         });
       }
-    } catch (err) {
-      if (mountedRef.current) {
-        setFeedback({ tone: "error", message: formatError(err) });
-      }
     } finally {
       if (mountedRef.current) {
-        setImporting(false);
+        setBusyKey(null);
       }
     }
   };
 
-  const handleCancel = async () => {
-    const target = connectingService ?? selectedService;
-    try {
-      await cancelSubscriptionConnect(target);
-    } finally {
-      if (mountedRef.current) {
-        setChallenge(null);
-        setConnectingService(null);
-        setReconnectingId(null);
-      }
-    }
-  };
-
-  const handleCopyCode = async () => {
-    if (!challenge) {
+  const handleAddAccount = async (runtime: ExternalRuntimeStatus_Serialize) => {
+    const trimmed = newAccountLabel.trim();
+    if (!trimmed) {
       return;
     }
+    const key = `add:${runtime.runtimeId}`;
+    setBusyKey(key);
+    setRuntimeFeedback(runtime.runtimeId, null);
     try {
-      await navigator.clipboard?.writeText(challenge.userCode);
-      setCopied(true);
-      window.setTimeout(() => {
-        if (mountedRef.current) {
-          setCopied(false);
-        }
-      }, 1500);
-    } catch {
-      setCopied(false);
-    }
-  };
-
-  const handleReconnect = async (account: SubscriptionAccountView_Serialize) => {
-    if (account.providerId === "xai") {
-      setSelectedService("xai");
-      await startGrokFlow(null, account.id);
-    } else {
-      setSelectedService("openai");
-      await startCodexFlow(null, account.id);
-    }
-  };
-
-  const handleRename = async (accountId: string, nextLabel: string) => {
-    setFeedback(null);
-    try {
-      const updated = await renameCredentialAccount(accountId, nextLabel);
+      await addExternalRuntimeAccount(runtime.runtimeId, trimmed);
       if (mountedRef.current) {
-        setFeedback({
+        setNewAccountLabel("");
+        setAddingForRuntime(null);
+        setRuntimeFeedback(runtime.runtimeId, {
           tone: "success",
-          message: `Renamed subscription to "${updated.label}".`,
+          message: `Added "${trimmed}" profile for ${runtime.displayName}. Click Sign in to authenticate it.`,
         });
       }
     } catch (err) {
       if (mountedRef.current) {
-        setFeedback({ tone: "error", message: formatError(err) });
-      }
-    }
-  };
-
-  const handleSetDefault = async (account: SubscriptionAccountView_Serialize) => {
-    setBusyAccountId(account.id);
-    setFeedback(null);
-    try {
-      await setDefaultCredentialAccount(account.id);
-      if (mountedRef.current) {
-        setFeedback({
-          tone: "success",
-          message: `"${account.label}" is now the active ${account.serviceDisplayName} subscription.`,
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: "error",
+          message: formatError(err),
         });
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        setFeedback({ tone: "error", message: formatError(err) });
       }
     } finally {
       if (mountedRef.current) {
-        setBusyAccountId(null);
+        setBusyKey(null);
       }
     }
   };
 
-  const handleDisconnect = async (account: SubscriptionAccountView_Serialize) => {
-    setBusyAccountId(account.id);
-    setFeedback(null);
+  const handleRenameAccount = async (
+    runtime: ExternalRuntimeStatus_Serialize,
+    accountId: string,
+    nextLabel: string,
+  ) => {
+    setRuntimeFeedback(runtime.runtimeId, null);
     try {
-      await disconnectSubscriptionAccount(account.id);
+      await renameExternalRuntimeAccount(runtime.runtimeId, accountId, nextLabel);
       if (mountedRef.current) {
-        setFeedback({
+        setRuntimeFeedback(runtime.runtimeId, {
           tone: "success",
-          message:
-            account.providerId === "openai"
-              ? `Disconnected "${account.label}" in Seri. ~/.codex/auth.json was not modified.`
-              : `Disconnected "${account.label}".`,
+          message: `Renamed account to "${nextLabel}".`,
         });
       }
     } catch (err) {
       if (mountedRef.current) {
-        setFeedback({ tone: "error", message: formatError(err) });
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: "error",
+          message: formatError(err),
+        });
+      }
+    }
+  };
+
+  const handleSetDefault = async (
+    runtime: ExternalRuntimeStatus_Serialize,
+    account: ExternalRuntimeAccountView_Serialize,
+  ) => {
+    const key = `default:${runtime.runtimeId}:${account.id}`;
+    setBusyKey(key);
+    setRuntimeFeedback(runtime.runtimeId, null);
+    try {
+      await setDefaultExternalRuntimeAccount(runtime.runtimeId, account.id);
+      if (mountedRef.current) {
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: "success",
+          message: `"${account.label}" is now the active ${runtime.displayName} account.`,
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: "error",
+          message: formatError(err),
+        });
       }
     } finally {
       if (mountedRef.current) {
-        setBusyAccountId(null);
+        setBusyKey(null);
+      }
+    }
+  };
+
+  const handleRemoveAccount = async (
+    runtime: ExternalRuntimeStatus_Serialize,
+    account: ExternalRuntimeAccountView_Serialize,
+  ) => {
+    const key = `remove:${runtime.runtimeId}:${account.id}`;
+    setBusyKey(key);
+    setRuntimeFeedback(runtime.runtimeId, null);
+    try {
+      await removeExternalRuntimeAccount(runtime.runtimeId, account.id);
+      if (mountedRef.current) {
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: "success",
+          message: `Removed "${account.label}" from ${runtime.displayName}.`,
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: "error",
+          message: formatError(err),
+        });
+      }
+    } finally {
+      if (mountedRef.current) {
+        setBusyKey(null);
+      }
+    }
+  };
+
+  const handleSaveBinaryPath = async (
+    runtime: ExternalRuntimeStatus_Serialize,
+    path: string | null,
+  ) => {
+    const key = `path:${runtime.runtimeId}`;
+    setBusyKey(key);
+    setRuntimeFeedback(runtime.runtimeId, null);
+    try {
+      const updated = await setExternalRuntimeBinaryPath(runtime.runtimeId, path);
+      if (mountedRef.current) {
+        setPathDraftByRuntime((prev) => ({
+          ...prev,
+          [runtime.runtimeId]: updated.customBinaryPath ?? "",
+        }));
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: updated.binaryFound ? "success" : "error",
+          message: updated.binaryFound
+            ? `Using CLI at ${updated.binaryPath}.`
+            : `CLI not found. ${updated.installHint}`,
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setRuntimeFeedback(runtime.runtimeId, {
+          tone: "error",
+          message: formatError(err),
+        });
+      }
+    } finally {
+      if (mountedRef.current) {
+        setBusyKey(null);
       }
     }
   };
 
   return (
-    <div className="flex flex-col gap-5" data-testid="subscriptions-settings">
+    <div className="flex flex-col gap-4" data-testid="subscriptions-settings">
       {loadError && (
         <div
           role="alert"
-          className="rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
+          className="rounded-[8px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
         >
           {loadError}
         </div>
       )}
 
-      <section
-        data-testid="add-subscription-card"
-        className="flex flex-col gap-3.5 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-3.5 w-3.5 text-[var(--ds-accent)]" strokeWidth={1.5} />
-            <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-              Connect a Subscription
-            </h4>
-            <InfoTooltip
-              label="Consumer Subscriptions"
-              text="Connect ChatGPT or Grok plans via OAuth. Subscription requests never silently fall back to a metered API key."
-            />
-          </div>
-          <Badge dotColor="var(--ds-status-blue)">OAuth Sub</Badge>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="flex flex-col gap-1.5">
-            <span className="text-xs font-normal text-[var(--ds-text-secondary)]">Service</span>
-            <select
-              value={selectedService}
-              data-testid="subscription-service-select"
-              disabled={connecting || importing}
-              onChange={(event) => {
-                setSelectedService(event.target.value as SubscriptionServiceId);
-                setFeedback(null);
-              }}
-              className="ds-input h-8 px-2.5 text-xs transition-shadow disabled:opacity-50"
-            >
-              <option
-                value="openai"
-                className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
-              >
-                ChatGPT (OpenAI / Codex)
-              </option>
-              <option
-                value="xai"
-                className="bg-[var(--ds-bg-elevated)] text-[var(--ds-text-primary)]"
-              >
-                Grok (xAI)
-              </option>
-            </select>
-          </label>
-
-          <Input
-            label="Account label (optional)"
-            value={labelDraft}
-            onChange={(event) => setLabelDraft(event.target.value)}
-            placeholder="Personal, Work, Team #2..."
-            aria-label="Subscription account label"
-            data-testid="subscription-label-input"
-            disabled={connecting || importing}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
+            Official Subscription Runtimes
+          </h4>
+          <InfoTooltip
+            label="Official Runtimes"
+            text="Connect ChatGPT, Grok Build, and Google Antigravity via their official local CLIs (Codex App Server and ACP). Subscription requests never silently fall back to a paid API key."
           />
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {connecting ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="cancel-subscription-btn"
-              onClick={() => void handleCancel()}
-            >
-              <X className="h-3 w-3" strokeWidth={1.5} />
-              <span>Cancel</span>
-            </Button>
-          ) : selectedService === "openai" ? (
-            <>
-              <Button
-                variant="primary"
-                size="sm"
-                data-testid="connect-subscription-btn"
-                disabled={importing}
-                onClick={() => void handleConnect()}
-              >
-                <span>Connect ChatGPT</span>
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                data-testid="import-codex-auth-btn"
-                disabled={importing}
-                onClick={() => void handleImportCodex()}
-              >
-                <FileDown className="h-3 w-3" strokeWidth={1.5} />
-                <span>{importing ? "Importing..." : "Import ~/.codex/auth.json"}</span>
-              </Button>
-            </>
-          ) : (
-            <Button
-              variant="primary"
-              size="sm"
-              data-testid="connect-subscription-btn"
-              onClick={() => void handleConnect()}
-            >
-              <span>Connect Grok</span>
-            </Button>
-          )}
-        </div>
-
-        {connectingService === "openai" && (
-          <div className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-xs text-[var(--ds-text-secondary)]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ds-accent)]" />
-            <span>Complete ChatGPT sign-in in your browser. Waiting for loopback callback...</span>
-          </div>
+        {externalRuntimesLoading && (
+          <Loader2
+            className="h-3.5 w-3.5 animate-spin text-[var(--ds-text-muted)]"
+            strokeWidth={1.5}
+          />
         )}
+      </div>
 
-        {challenge && (
-          <div
-            data-testid="grok-device-challenge"
-            className="flex flex-col gap-2.5 rounded-[12px] bg-[var(--ds-bg-recessed)] p-3"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs text-[var(--ds-text-secondary)]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ds-accent)]" />
-                <span>Enter this code in your browser to authorize Seri:</span>
+      <div className="flex flex-col gap-3">
+        {externalRuntimes.map((runtime) => {
+          const badge = runtimeStatusBadge(runtime);
+          const feedback = feedbackByRuntime[runtime.runtimeId];
+          const cliOpen = Boolean(cliOpenByRuntime[runtime.runtimeId]);
+          const pathDraft = pathDraftByRuntime[runtime.runtimeId] ?? runtime.customBinaryPath ?? "";
+          const isAdding = addingForRuntime === runtime.runtimeId;
+          const isAnyBusyForRuntime = busyKey?.includes(`:${runtime.runtimeId}`) ?? false;
+
+          return (
+            <section
+              key={runtime.runtimeId}
+              data-testid={`external-runtime-${runtime.runtimeId}`}
+              className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <ProviderLogo
+                    providerId={runtime.providerId}
+                    credentialKind="subscription"
+                    className="h-4 w-4 shrink-0"
+                  />
+                  <span className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
+                    {runtime.displayName}
+                  </span>
+                  <Badge variant="subtle">{runtime.protocolBadge}</Badge>
+                  <Badge
+                    data-testid={`runtime-status-${runtime.runtimeId}`}
+                    dotColor={badge.dotColor}
+                    variant={badge.variant}
+                  >
+                    {badge.label}
+                  </Badge>
+                  {runtime.version && <Badge variant="muted">{runtime.version}</Badge>}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {runtime.supportsMultipleAccounts && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={isAnyBusyForRuntime}
+                      data-testid={`runtime-add-account-toggle-${runtime.runtimeId}`}
+                      onClick={() => {
+                        setAddingForRuntime(isAdding ? null : runtime.runtimeId);
+                        setNewAccountLabel("");
+                      }}
+                    >
+                      <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      Add account
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={!runtime.binaryFound || isAnyBusyForRuntime}
+                    data-testid={`runtime-refresh-${runtime.runtimeId}`}
+                    onClick={() => void handleRefreshModels(runtime)}
+                  >
+                    {busyKey === `refresh:${runtime.runtimeId}` ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    )}
+                    Refresh
+                  </Button>
+                </div>
               </div>
-              <Button variant="ghost" size="sm" onClick={() => void handleCopyCode()}>
-                {copied ? (
-                  <>
-                    <Check className="h-3 w-3" strokeWidth={1.75} />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3 w-3" strokeWidth={1.5} />
-                    <span>Copy code</span>
-                  </>
-                )}
-              </Button>
-            </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <code
-                data-testid="grok-user-code"
-                className="rounded-[6px] bg-[var(--ds-bg-recessed)] px-3 py-1.5 font-mono text-sm font-medium tracking-widest text-[var(--ds-text-primary)]"
-              >
-                {challenge.userCode}
-              </code>
-              <a
-                href={challenge.verificationUriComplete}
-                target="_blank"
-                rel="noreferrer"
-                data-testid="grok-verification-link"
-                className="inline-flex items-center gap-1.5 text-xs text-[var(--ds-accent)] hover:text-[var(--ds-accent-hover)] hover:underline"
-              >
-                <span>Open verification page</span>
-                <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
-              </a>
-            </div>
-          </div>
-        )}
-
-        {feedback && (
-          <div
-            data-testid="subscription-feedback"
-            role={feedback.tone === "error" ? "alert" : "status"}
-            className={`rounded-[6px] px-2.5 py-2 text-xs ${
-              feedback.tone === "error"
-                ? "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]"
-                : "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
-            }`}
-          >
-            {feedback.message}
-          </div>
-        )}
-      </section>
-
-      <section className="flex flex-col gap-2 pt-2" data-testid="connected-subscriptions-list">
-        <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-          Connected Subscriptions ({subscriptions.length})
-        </h4>
-
-        {subscriptionsLoading && !credentialAccounts ? (
-          <p className="py-2 text-xs text-[var(--ds-text-muted)]">Loading subscriptions...</p>
-        ) : subscriptions.length === 0 ? (
-          <p className="py-2 text-xs text-[var(--ds-text-muted)]">No subscriptions connected.</p>
-        ) : (
-          <div className="divide-y divide-[var(--ds-border-color)]">
-            {subscriptions.map((account) => {
-              const expiry = subscriptionExpiryBadge(account);
-              const isBusy = busyAccountId === account.id || reconnectingId === account.id;
-              return (
-                <article
-                  key={account.id}
-                  data-testid={`subscription-account-${account.id}`}
-                  className="flex flex-col gap-1.5 py-3 first:pt-1 last:pb-1"
+              {!runtime.binaryFound && (
+                <div
+                  data-testid={`runtime-install-hint-${runtime.runtimeId}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-xs text-[var(--ds-text-secondary)]"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <Badge dotColor="var(--ds-status-blue)">Sub</Badge>
-                      <span className="text-xs text-[var(--ds-text-secondary)]">
-                        {account.serviceDisplayName}
-                      </span>
-                      <span aria-hidden="true" className="text-xs text-[var(--ds-text-muted)]">
-                        ·
-                      </span>
-                      <AccountLabelEditor
-                        accountId={account.id}
-                        label={account.label}
-                        disabled={isBusy}
-                        onRename={(nextLabel) => handleRename(account.id, nextLabel)}
-                      />
-                      <Badge variant={expiry.variant} dotColor={expiry.dotColor}>
-                        {expiry.label}
-                      </Badge>
-                      {account.planType && <Badge variant="subtle">{account.planType}</Badge>}
-                      {account.isDefault && (
-                        <Badge
-                          data-testid={`default-account-badge-${account.id}`}
-                          dotColor="var(--ds-status-blue)"
-                        >
-                          Active
-                        </Badge>
-                      )}
-                    </div>
+                  <span>{runtime.installHint}</span>
+                  <a
+                    href={runtime.docsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[var(--ds-accent)] hover:underline"
+                  >
+                    Docs
+                    <ExternalLink className="h-3 w-3" strokeWidth={1.5} />
+                  </a>
+                </div>
+              )}
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {!account.isDefault && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={isBusy || connecting}
-                          data-testid={`set-default-account-${account.id}`}
-                          onClick={() => void handleSetDefault(account)}
-                        >
-                          Set active
-                        </Button>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={isBusy || connecting}
-                        data-testid={`reconnect-subscription-${account.id}`}
-                        onClick={() => void handleReconnect(account)}
-                      >
-                        <RefreshCw
-                          className={`h-3 w-3 ${reconnectingId === account.id ? "animate-spin" : ""}`}
-                          strokeWidth={1.5}
+              <div
+                className="flex flex-col gap-1.5"
+                data-testid={`runtime-accounts-${runtime.runtimeId}`}
+              >
+                {runtime.accounts.map((account) => {
+                  const loginBusy = busyKey === `login:${runtime.runtimeId}:${account.id}`;
+                  const rowBusy =
+                    busyKey === `default:${runtime.runtimeId}:${account.id}` ||
+                    busyKey === `remove:${runtime.runtimeId}:${account.id}`;
+                  return (
+                    <div
+                      key={account.id}
+                      data-testid={`runtime-account-${runtime.runtimeId}-${account.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2"
+                    >
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: account.authenticated
+                              ? "var(--ds-status-green-mid)"
+                              : "var(--ds-text-muted)",
+                          }}
                         />
-                        <span>
-                          {reconnectingId === account.id ? "Reconnecting..." : "Reconnect"}
-                        </span>
-                      </Button>
-                      <InlineConfirm
-                        warning="Removes saved tokens."
-                        confirmLabel="Disconnect"
-                        confirmAriaLabel={`Confirm disconnect ${account.label}`}
-                        confirmTestId={`confirm-delete-account-${account.id}`}
-                        disabled={isBusy || connecting}
-                        busy={busyAccountId === account.id}
-                        onConfirm={() => handleDisconnect(account)}
-                      >
-                        {({ arm, disabled }) => (
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            disabled={disabled}
-                            data-testid={`delete-account-${account.id}`}
-                            onClick={arm}
+                        {runtime.supportsMultipleAccounts ? (
+                          <AccountLabelEditor
+                            accountId={`${runtime.runtimeId}-${account.id}`}
+                            label={account.label}
+                            onRename={(nextLabel) =>
+                              handleRenameAccount(runtime, account.id, nextLabel)
+                            }
+                          />
+                        ) : (
+                          <span className="text-xs font-medium text-[var(--ds-text-primary)]">
+                            {account.label}
+                          </span>
+                        )}
+                        {account.email && (
+                          <span className="truncate text-[11px] text-[var(--ds-text-secondary)]">
+                            {account.email}
+                          </span>
+                        )}
+                        {account.planType && <Badge variant="subtle">{account.planType}</Badge>}
+                        {account.isDefault && runtime.accounts.length > 1 && (
+                          <Badge
+                            dotColor="var(--ds-status-blue)"
+                            data-testid={`runtime-default-badge-${runtime.runtimeId}-${account.id}`}
                           >
-                            <LogOut className="h-3 w-3" strokeWidth={1.5} />
-                            <span>Disconnect</span>
+                            Default
+                          </Badge>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {runtime.supportsMultipleAccounts && !account.isDefault && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={rowBusy || loginBusy}
+                            data-testid={`runtime-set-default-${runtime.runtimeId}-${account.id}`}
+                            onClick={() => void handleSetDefault(runtime, account)}
+                          >
+                            Set default
                           </Button>
                         )}
-                      </InlineConfirm>
+                        <Button
+                          variant={account.authenticated ? "secondary" : "primary"}
+                          size="sm"
+                          disabled={!runtime.binaryFound || loginBusy || rowBusy}
+                          data-testid={`runtime-login-${runtime.runtimeId}-${account.id}`}
+                          onClick={() => void handleLogin(runtime, account)}
+                        >
+                          {loginBusy ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.5} />
+                              Connecting…
+                            </>
+                          ) : account.authenticated ? (
+                            "Reconnect"
+                          ) : (
+                            "Sign in"
+                          )}
+                        </Button>
+                        {runtime.supportsMultipleAccounts &&
+                          (runtime.accounts.length > 1 || !account.usesDefaultHome) && (
+                            <InlineConfirm
+                              warning="Removes profile."
+                              confirmLabel="Remove"
+                              confirmTestId={`confirm-runtime-remove-${runtime.runtimeId}-${account.id}`}
+                              disabled={rowBusy || loginBusy}
+                              onConfirm={() => void handleRemoveAccount(runtime, account)}
+                            >
+                              {({ arm, disabled }) => (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={disabled}
+                                  aria-label={`Remove ${account.label}`}
+                                  data-testid={`runtime-remove-${runtime.runtimeId}-${account.id}`}
+                                  onClick={arm}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                                </Button>
+                              )}
+                            </InlineConfirm>
+                          )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {isAdding && runtime.supportsMultipleAccounts && (
+                <form
+                  className="flex flex-wrap items-end gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] p-2.5"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void handleAddAccount(runtime);
+                  }}
+                >
+                  <div className="min-w-[180px] flex-1">
+                    <Input
+                      label="Profile label"
+                      placeholder="Work, Team, Client..."
+                      value={newAccountLabel}
+                      data-testid={`runtime-add-account-input-${runtime.runtimeId}`}
+                      onChange={(event) => setNewAccountLabel(event.target.value)}
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    disabled={newAccountLabel.trim().length === 0 || isAnyBusyForRuntime}
+                    data-testid={`runtime-add-account-submit-${runtime.runtimeId}`}
+                  >
+                    Create profile
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setAddingForRuntime(null);
+                      setNewAccountLabel("");
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </form>
+              )}
+
+              {feedback && (
+                <div
+                  role={feedback.tone === "error" ? "alert" : "status"}
+                  data-testid={`runtime-feedback-${runtime.runtimeId}`}
+                  className={`rounded-[6px] px-2.5 py-1.5 text-xs ${
+                    feedback.tone === "error"
+                      ? "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]"
+                      : "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
+                  }`}
+                >
+                  {feedback.message}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ds-text-muted)]">
+                  <button
+                    type="button"
+                    data-testid={`runtime-cli-toggle-${runtime.runtimeId}`}
+                    onClick={() =>
+                      setCliOpenByRuntime((prev) => ({
+                        ...prev,
+                        [runtime.runtimeId]: !prev[runtime.runtimeId],
+                      }))
+                    }
+                    className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
+                  >
+                    {cliOpen ? (
+                      <ChevronDown className="h-3 w-3" strokeWidth={1.5} />
+                    ) : (
+                      <ChevronRight className="h-3 w-3" strokeWidth={1.5} />
+                    )}
+                    <Terminal className="h-3 w-3" strokeWidth={1.5} />
+                    CLI settings
+                  </button>
+                  <span>
+                    {runtime.cachedModelCount} cached model
+                    {runtime.cachedModelCount === 1 ? "" : "s"}
+                    {runtime.supportsMultipleAccounts && runtime.isolationEnvVar
+                      ? ` · Isolated via ${runtime.isolationEnvVar}`
+                      : " · Single machine login"}
+                  </span>
+                </div>
+
+                {cliOpen && (
+                  <div className="flex flex-col gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] p-3">
+                    {runtime.binaryPath && (
+                      <div className="truncate font-mono text-[11px] text-[var(--ds-text-secondary)]">
+                        Detected: {runtime.binaryPath}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div className="min-w-[200px] flex-1">
+                        <Input
+                          label="Custom binary path (optional)"
+                          placeholder={runtime.loginCliCommand.split(" ")[0] ?? "cli"}
+                          value={pathDraft}
+                          data-testid={`runtime-binary-input-${runtime.runtimeId}`}
+                          onChange={(event) =>
+                            setPathDraftByRuntime((prev) => ({
+                              ...prev,
+                              [runtime.runtimeId]: event.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={busyKey === `path:${runtime.runtimeId}`}
+                        data-testid={`runtime-binary-save-${runtime.runtimeId}`}
+                        onClick={() => void handleSaveBinaryPath(runtime, pathDraft.trim() || null)}
+                      >
+                        Save path
+                      </Button>
+                      {runtime.customBinaryPath && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={busyKey === `path:${runtime.runtimeId}`}
+                          onClick={() => void handleSaveBinaryPath(runtime, null)}
+                        >
+                          Reset
+                        </Button>
+                      )}
                     </div>
                   </div>
-
-                  {account.accountId && (
-                    <p className="font-mono text-[11px] text-[var(--ds-text-muted)]">
-                      Account ID: {account.accountId}
-                    </p>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      <section className="flex flex-col gap-3 pt-2" data-testid="antigravity-acp-section">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <ProviderLogo
-              providerId="antigravity-acp"
-              credentialKind="subscription"
-              className="h-4 w-4 shrink-0"
-            />
-            <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-              Google Antigravity
-            </h4>
-            <InfoTooltip
-              label="Google Antigravity"
-              text="Uses the official agy acp runtime with your Google AI Ultra / Antigravity limits. Seri never extracts or stores Google OAuth tokens."
-            />
-            <Badge dotColor="var(--ds-status-blue)">ACP</Badge>
-            {acpStatus?.binaryFound ? (
-              acpStatus.authenticated ? (
-                <Badge data-testid="acp-status-badge" dotColor="var(--ds-status-green-mid)">
-                  Connected
-                </Badge>
-              ) : (
-                <Badge data-testid="acp-status-badge" dotColor="var(--ds-status-orange)">
-                  Sign in required
-                </Badge>
-              )
-            ) : (
-              <Badge data-testid="acp-status-badge" variant="muted">
-                {acpLoading && !acpStatus ? "Checking..." : "CLI not found"}
-              </Badge>
-            )}
-            {acpStatus?.version && <Badge variant="subtle">{acpStatus.version}</Badge>}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={acpBusy !== null || !acpStatus?.binaryFound}
-              data-testid="acp-login-btn"
-              onClick={() => {
-                setAcpBusy("login");
-                setAcpFeedback(null);
-                startAcpLogin()
-                  .then((outcome) => {
-                    if (!mountedRef.current) return;
-                    setAcpFeedback({
-                      tone: outcome.authenticated ? "success" : "error",
-                      message: outcome.message,
-                    });
-                  })
-                  .catch((err) => {
-                    if (!mountedRef.current) return;
-                    setAcpFeedback({ tone: "error", message: formatError(err) });
-                  })
-                  .finally(() => {
-                    if (mountedRef.current) setAcpBusy(null);
-                  });
-              }}
-            >
-              {acpBusy === "login" ? (
-                <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.6} />
-              ) : (
-                <Sparkles className="h-3 w-3" strokeWidth={1.6} />
-              )}
-              <span>
-                {acpBusy === "login"
-                  ? "Connecting..."
-                  : acpStatus?.authenticated
-                    ? "Reconnect"
-                    : "Sign in"}
-              </span>
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={acpBusy !== null || !acpStatus?.binaryFound}
-              data-testid="acp-refresh-models-btn"
-              onClick={() => {
-                setAcpBusy("refresh");
-                setAcpFeedback(null);
-                refreshAcpModels()
-                  .then((models) => {
-                    if (!mountedRef.current) return;
-                    setAcpFeedback({
-                      tone: "success",
-                      message: `Loaded ${models.length} model(s) from Google Antigravity (ACP).`,
-                    });
-                  })
-                  .catch((err) => {
-                    if (!mountedRef.current) return;
-                    setAcpFeedback({ tone: "error", message: formatError(err) });
-                  })
-                  .finally(() => {
-                    if (mountedRef.current) setAcpBusy(null);
-                  });
-              }}
-            >
-              <RefreshCw
-                className={`h-3 w-3 ${acpBusy === "refresh" ? "animate-spin" : ""}`}
-                strokeWidth={1.5}
-              />
-              <span>Refresh models</span>
-            </Button>
-          </div>
-        </div>
-
-        {acpStatus?.binaryFound ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ds-text-muted)]">
-            {acpStatus.binaryPath && (
-              <span className="truncate font-mono" title={acpStatus.binaryPath}>
-                {acpStatus.binaryPath}
-              </span>
-            )}
-            <span>
-              Runtime: {acpStatus.running ? "running" : "idle (lazy)"} ·{" "}
-              {acpStatus.cachedModelCount} cached model
-              {acpStatus.cachedModelCount === 1 ? "" : "s"}
-            </span>
-          </div>
-        ) : (
-          acpStatus && (
-            <p
-              className="text-[11.5px] text-[var(--ds-text-secondary)]"
-              data-testid="acp-install-hint"
-            >
-              {acpStatus.installHint}
-            </p>
-          )
-        )}
-
-        {acpStatus?.lastError && !acpFeedback && (
-          <p className="text-[11.5px] text-[var(--ds-danger-text)]" data-testid="acp-last-error">
-            {acpStatus.lastError}
-          </p>
-        )}
-
-        {acpFeedback && (
-          <p
-            data-testid="acp-feedback"
-            className={`text-[11.5px] ${
-              acpFeedback.tone === "success"
-                ? "text-[var(--ds-success-text)]"
-                : "text-[var(--ds-danger-text)]"
-            }`}
-          >
-            {acpFeedback.message}
-          </p>
-        )}
-
-        <div className="flex flex-col gap-2">
-          <button
-            type="button"
-            data-testid="acp-binary-path-toggle"
-            onClick={() => setAcpPathOpen((prev) => !prev)}
-            className="ds-focus-ring inline-flex w-fit items-center gap-1 rounded-[6px] text-[11.5px] text-[var(--ds-text-muted)] transition-colors hover:text-[var(--ds-text-primary)]"
-          >
-            {acpPathOpen ? (
-              <ChevronDown className="h-3 w-3" strokeWidth={1.6} />
-            ) : (
-              <ChevronRight className="h-3 w-3" strokeWidth={1.6} />
-            )}
-            <span>Custom `agy` binary path</span>
-          </button>
-
-          {acpPathOpen && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                value={acpPathDraft}
-                onChange={(event) => setAcpPathDraft(event.target.value)}
-                placeholder="Path to agy binary (leave blank to auto-detect from PATH)"
-                data-testid="acp-binary-path-input"
-                className="min-w-[260px] flex-1 font-mono text-xs"
-              />
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={acpBusy !== null}
-                data-testid="acp-binary-path-save"
-                onClick={() => {
-                  setAcpBusy("path");
-                  setAcpFeedback(null);
-                  setAcpBinaryPath(acpPathDraft.trim() || null)
-                    .then((updated) => {
-                      if (!mountedRef.current) return;
-                      setAcpFeedback({
-                        tone: "success",
-                        message: updated.customBinaryPath
-                          ? `Saved custom binary path (${updated.version ?? "detected"}).`
-                          : "Cleared custom path; using PATH auto-detection.",
-                      });
-                    })
-                    .catch((err) => {
-                      if (!mountedRef.current) return;
-                      setAcpFeedback({ tone: "error", message: formatError(err) });
-                    })
-                    .finally(() => {
-                      if (mountedRef.current) setAcpBusy(null);
-                    });
-                }}
-              >
-                {acpBusy === "path" ? "Saving..." : "Save path"}
-              </Button>
-            </div>
-          )}
-        </div>
-      </section>
+                )}
+              </div>
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 }

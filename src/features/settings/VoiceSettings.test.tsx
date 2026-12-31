@@ -132,7 +132,29 @@ describe("VoiceSettings & Command Palette integration", () => {
 
   it("enforces BYOK-only readiness for OpenAI API and persists Custom OpenAI-Compat Keychain key, device, language, prompt, and toggles", async () => {
     const client = createPreviewClient({
-      codexSubscription: { connected: true, accountId: "sub_chatgpt_1" },
+      externalRuntimes: [
+        {
+          runtimeId: "codex",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/codex",
+          authenticated: true,
+          accounts: [
+            {
+              id: "default",
+              runtimeId: "codex",
+              label: "Personal",
+              email: "dev@example.com",
+              planType: "plus",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+          ],
+        },
+      ],
       voiceInstalledModels: ["tiny-q8"],
     });
     const store = createAppStore(client);

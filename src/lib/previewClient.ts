@@ -1,5 +1,4 @@
 import type {
-  AcpRuntimeStatus,
   ApiKeyAccountView,
   AppInfo,
   ArchivistApprovalMode,
@@ -18,7 +17,6 @@ import type {
   CatalogModel_Serialize,
   ChatMessageView_Serialize,
   CheckpointRecord,
-  CodexOAuthConfig,
   CompiledReflexDraft_Serialize,
   ComputerPairingInvite,
   ConfigureSyncResult_Serialize,
@@ -31,12 +29,11 @@ import type {
   ConnectorStatusChangedEvent_Deserialize,
   ConnectorStatusChangedEvent_Serialize,
   ConnectorToolView,
-  CredentialAccountsOverview_Serialize,
+  CredentialAccountsOverview,
   DesktopPreferences_Serialize,
-  DeviceFlowChallenge,
   DiagnosticsReport_Serialize,
+  ExternalRuntimeStatus_Serialize,
   GenerateSessionTitleInput_Deserialize,
-  GrokOAuthConfig,
   HooksTrustStatusView_Serialize,
   InitSyncVaultResult,
   InstantiateTreeBlueprintResult_Serialize,
@@ -104,8 +101,6 @@ import type {
   SkillSummaryView_Serialize,
   StorageGcReport,
   SubagentRoleRoutesView,
-  SubscriptionAccountView_Serialize,
-  SubscriptionStatus_Serialize,
   SwarmDefaultsConfig_Serialize,
   SwarmRunView_Serialize,
   SyncFolderProbe_Serialize,
@@ -180,17 +175,6 @@ export interface PreviewApiKeyAccountSeed {
   isDefault?: boolean;
 }
 
-export interface PreviewSubscriptionAccountSeed {
-  id?: string;
-  providerId: "openai" | "xai";
-  label: string;
-  connected?: boolean;
-  isDefault?: boolean;
-  accountId?: string | null;
-  planType?: string | null;
-  expiresAtMs?: number | null;
-}
-
 export interface PreviewSeed {
   appInfo?: AppInfo;
   projects?: Project[];
@@ -202,16 +186,10 @@ export interface PreviewSeed {
   pickFoldersResult?: string[];
   providerKeys?: Record<string, string>;
   apiKeyAccounts?: PreviewApiKeyAccountSeed[];
-  subscriptionAccounts?: PreviewSubscriptionAccountSeed[];
-  grokSubscription?: Partial<SubscriptionStatus_Serialize>;
-  codexSubscription?: Partial<SubscriptionStatus_Serialize>;
-  grokConfig?: GrokOAuthConfig;
-  codexConfig?: CodexOAuthConfig;
-  acpStatus?: Partial<AcpRuntimeStatus>;
-  acpModels?: CatalogModel_Serialize[];
+  externalRuntimes?: Partial<ExternalRuntimeStatus_Serialize>[];
+  externalRuntimeModels?: Record<string, CatalogModel_Serialize[]>;
   lspStatus?: Partial<LspStatusOverview_Serialize>;
   browserStatus?: Partial<BrowserRuntimeStatus_Serialize>;
-  externalCodexAuth?: { accountId: string; planType?: string | null } | null;
   localEndpoints?: LocalEndpointRecord[];
   localDiscoveries?: Record<string, PreviewLocalDiscoverySeed>;
   localOverrides?: LocalModelOverrideRecord_Serialize[];
@@ -219,13 +197,6 @@ export interface PreviewSeed {
     providerId: string,
     apiKey: string,
   ) => KeyValidationResult_Serialize | Promise<KeyValidationResult_Serialize>;
-  grokDeviceChallenge?: DeviceFlowChallenge;
-  completeGrokDeviceFlow?: (
-    deviceCode: string,
-  ) => SubscriptionStatus_Serialize | Promise<SubscriptionStatus_Serialize>;
-  connectCodexSubscription?: () =>
-    | SubscriptionStatus_Serialize
-    | Promise<SubscriptionStatus_Serialize>;
   globalPermissionPolicy?: PermissionPolicy_Serialize;
   projectPermissionPolicies?: Record<string, PermissionPolicy_Serialize>;
   checkpointsBySession?: Record<string, CheckpointRecord[]>;
@@ -369,26 +340,6 @@ const DEFAULT_PREVIEW_INFO: AppInfo = {
 
 const DEFAULT_SESSION_TITLE = "New session";
 
-const GROK_BORROWED_WARNING =
-  "This uses Grok Build's OAuth client id, which seri does not own. Traffic from the connected account is attributed to that id. If xAI rate-limits, revokes, or rotates it, this subscription stops working, and every other harness using the same id breaks at the same moment.";
-
-const CODEX_BORROWED_WARNING =
-  "This uses Codex CLI's OAuth client id, which seri does not own. Traffic from the connected account is attributed to that id. If OpenAI rate-limits, revokes, or rotates it, this subscription stops working, and every other harness using the same id breaks at the same moment.";
-
-const DEFAULT_GROK_CONFIG: GrokOAuthConfig = {
-  issuer: "https://auth.x.ai",
-  clientId: "b1a00492-073a-47ea-816f-4c329264a828",
-  proxyBaseUrl: "https://cli-chat-proxy.grok.com/v1",
-  clientVersion: "1.0.44",
-};
-
-const DEFAULT_CODEX_CONFIG: CodexOAuthConfig = {
-  issuer: "https://auth.openai.com",
-  clientId: "app_EMoamEEZ73f0CkXaXp7hrann",
-  backendBaseUrl: "https://chatgpt.com/backend-api/codex",
-  clientVersion: "0.148.0",
-};
-
 interface BuiltinProviderMeta {
   id: string;
   displayName: string;
@@ -410,7 +361,7 @@ const BUILTIN_PROVIDERS: readonly BuiltinProviderMeta[] = [
     displayName: "OpenAI",
     kind: "nativeCloud",
     defaultBaseUrl: "https://api.openai.com/v1",
-    supportsSubscription: true,
+    supportsSubscription: false,
   },
   {
     id: "google",
@@ -424,7 +375,7 @@ const BUILTIN_PROVIDERS: readonly BuiltinProviderMeta[] = [
     displayName: "xAI",
     kind: "nativeCloud",
     defaultBaseUrl: "https://api.x.ai/v1",
-    supportsSubscription: true,
+    supportsSubscription: false,
   },
   {
     id: "groq",
@@ -503,7 +454,7 @@ function applyPreviewOverride(
 
 const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
   {
-    providerId: "xai",
+    providerId: "grok-acp",
     modelId: "grok-4",
     displayName: "Grok 4",
     credentialKind: "subscription",
@@ -518,7 +469,7 @@ const BUILTIN_PREVIEW_CATALOG_MODELS: readonly CatalogModel_Serialize[] = [
     modelTier: "frontier",
   },
   {
-    providerId: "openai",
+    providerId: "codex-app-server",
     modelId: "gpt-5.3-codex",
     displayName: "GPT-5.3 Codex",
     credentialKind: "subscription",
@@ -1072,61 +1023,17 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     updatedAtMs: number;
   }
 
-  interface PreviewSubscriptionSlot {
-    id: string;
-    providerId: "openai" | "xai";
-    label: string;
-    connected: boolean;
-    isDefault: boolean;
-    accountId: string | null;
-    planType: string | null;
-    expiresAtMs: number | null;
-    createdAtMs: number;
-    updatedAtMs: number;
-  }
-
   const providerMetaById = new Map(BUILTIN_PROVIDERS.map((meta) => [meta.id, meta]));
-  const serviceDisplayNameFor = (providerId: string): string =>
-    providerId === "openai"
-      ? "ChatGPT"
-      : providerId === "xai"
-        ? "Grok"
-        : (providerMetaById.get(providerId)?.displayName ?? providerId);
-
-  const borrowedWarningFor = (providerId: string): string | null =>
-    providerId === "xai"
-      ? GROK_BORROWED_WARNING
-      : providerId === "openai"
-        ? CODEX_BORROWED_WARNING
-        : null;
-
-  let grokConfig: GrokOAuthConfig = {
-    ...DEFAULT_GROK_CONFIG,
-    ...seed.grokConfig,
-  };
-
-  let codexConfig: CodexOAuthConfig = {
-    ...DEFAULT_CODEX_CONFIG,
-    ...seed.codexConfig,
-  };
 
   const apiKeySlots = new Map<string, PreviewApiKeySlot>();
-  const subscriptionSlots = new Map<string, PreviewSubscriptionSlot>();
   const localEndpointKeys = new Map<string, string>();
 
-  const nextAutoLabel = (kind: "api-key" | "oauth-sub", providerId: string): string => {
-    const base =
-      kind === "oauth-sub"
-        ? serviceDisplayNameFor(providerId)
-        : (providerMetaById.get(providerId)?.displayName ?? providerId);
+  const nextAutoLabel = (providerId: string): string => {
+    const base = providerMetaById.get(providerId)?.displayName ?? providerId;
     const existingLabels = new Set(
-      kind === "oauth-sub"
-        ? Array.from(subscriptionSlots.values())
-            .filter((slot) => slot.providerId === providerId)
-            .map((slot) => slot.label.toLowerCase())
-        : Array.from(apiKeySlots.values())
-            .filter((slot) => slot.providerId === providerId)
-            .map((slot) => slot.label.toLowerCase()),
+      Array.from(apiKeySlots.values())
+        .filter((slot) => slot.providerId === providerId)
+        .map((slot) => slot.label.toLowerCase()),
     );
     let idx = 1;
     while (existingLabels.has(`${base} #${idx}`.toLowerCase())) {
@@ -1150,26 +1057,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     }
   };
 
-  const ensureDefaultSubscriptionForProvider = (providerId: "openai" | "xai") => {
-    const siblings = Array.from(subscriptionSlots.values())
-      .filter((slot) => slot.providerId === providerId && slot.connected)
-      .sort((a, b) => a.createdAtMs - b.createdAtMs);
-    if (siblings.length === 0) {
-      return;
-    }
-    if (!siblings.some((slot) => slot.isDefault)) {
-      const first = siblings[0];
-      if (first) {
-        first.isDefault = true;
-      }
-    }
-  };
-
-  const hasActiveSubscription = (providerId: string): boolean =>
-    Array.from(subscriptionSlots.values()).some(
-      (slot) => slot.providerId === providerId && slot.connected,
-    );
-
   const buildApiKeyView = (slot: PreviewApiKeySlot): ApiKeyAccountView => ({
     id: slot.id,
     providerId: slot.providerId,
@@ -1177,23 +1064,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     label: slot.label,
     maskedKey: maskPreviewSecret(slot.apiKey),
     isDefault: slot.isDefault,
-    shadowedBySubscription: hasActiveSubscription(slot.providerId),
-    createdAtMs: slot.createdAtMs,
-  });
-
-  const buildSubscriptionView = (
-    slot: PreviewSubscriptionSlot,
-  ): SubscriptionAccountView_Serialize => ({
-    id: slot.id,
-    providerId: slot.providerId,
-    serviceDisplayName: serviceDisplayNameFor(slot.providerId),
-    label: slot.label,
-    connected: slot.connected,
-    isDefault: slot.isDefault,
-    accountId: slot.accountId,
-    planType: slot.planType,
-    expiresAtMs: slot.expiresAtMs,
-    borrowedClientWarning: borrowedWarningFor(slot.providerId),
+    shadowedBySubscription: false,
     createdAtMs: slot.createdAtMs,
   });
 
@@ -1206,39 +1077,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       })
       .map(buildApiKeyView);
 
-  const sortedSubscriptionViews = (): SubscriptionAccountView_Serialize[] =>
-    Array.from(subscriptionSlots.values())
-      .sort((a, b) => {
-        if (a.providerId !== b.providerId) return a.providerId.localeCompare(b.providerId);
-        if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
-        return a.createdAtMs - b.createdAtMs;
-      })
-      .map(buildSubscriptionView);
-
-  const buildLegacySubscriptionStatus = (
-    providerId: "openai" | "xai",
-  ): SubscriptionStatus_Serialize => {
-    const active = Array.from(subscriptionSlots.values())
-      .filter((slot) => slot.providerId === providerId && slot.connected)
-      .sort((a, b) => {
-        if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
-        return a.createdAtMs - b.createdAtMs;
-      })[0];
-    return {
-      providerId,
-      connected: Boolean(active?.connected),
-      accountId: active?.accountId ?? null,
-      planType: active?.planType ?? null,
-      expiresAtMs: active?.expiresAtMs ?? null,
-      borrowedClientWarning: borrowedWarningFor(providerId),
-    };
-  };
-
-  const buildCredentialAccountsOverview = (): CredentialAccountsOverview_Serialize => ({
+  const buildCredentialAccountsOverview = (): CredentialAccountsOverview => ({
     apiKeys: sortedApiKeyViews(),
-    subscriptions: sortedSubscriptionViews(),
-    grokConfig: { ...grokConfig },
-    codexConfig: { ...codexConfig },
   });
 
   for (const [providerId, key] of Object.entries(seed.providerKeys ?? {})) {
@@ -1253,7 +1093,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     apiKeySlots.set(id, {
       id,
       providerId,
-      label: nextAutoLabel("api-key", providerId),
+      label: nextAutoLabel(providerId),
       apiKey: trimmed,
       isDefault: true,
       createdAtMs: now,
@@ -1280,7 +1120,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     apiKeySlots.set(id, {
       id,
       providerId: seeded.providerId,
-      label: seeded.label.trim() || nextAutoLabel("api-key", seeded.providerId),
+      label: seeded.label.trim() || nextAutoLabel(seeded.providerId),
       apiKey: trimmed,
       isDefault,
       createdAtMs: now,
@@ -1290,71 +1130,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   for (const meta of BUILTIN_PROVIDERS) {
     ensureDefaultApiKeyForProvider(meta.id);
   }
-
-  if (seed.grokSubscription?.connected) {
-    const now = nextTimestamp();
-    const id = nextId("acc-sub-xai");
-    subscriptionSlots.set(id, {
-      id,
-      providerId: "xai",
-      label: nextAutoLabel("oauth-sub", "xai"),
-      connected: true,
-      isDefault: true,
-      accountId: seed.grokSubscription.accountId ?? null,
-      planType: seed.grokSubscription.planType ?? null,
-      expiresAtMs: seed.grokSubscription.expiresAtMs ?? null,
-      createdAtMs: now,
-      updatedAtMs: now,
-    });
-  }
-
-  if (seed.codexSubscription?.connected) {
-    const now = nextTimestamp();
-    const id = nextId("acc-sub-openai");
-    subscriptionSlots.set(id, {
-      id,
-      providerId: "openai",
-      label: nextAutoLabel("oauth-sub", "openai"),
-      connected: true,
-      isDefault: true,
-      accountId: seed.codexSubscription.accountId ?? null,
-      planType: seed.codexSubscription.planType ?? null,
-      expiresAtMs: seed.codexSubscription.expiresAtMs ?? null,
-      createdAtMs: now,
-      updatedAtMs: now,
-    });
-  }
-
-  for (const seeded of seed.subscriptionAccounts ?? []) {
-    const now = nextTimestamp();
-    const id = seeded.id ?? nextId(`acc-sub-${seeded.providerId}`);
-    const hasSibling = Array.from(subscriptionSlots.values()).some(
-      (slot) => slot.providerId === seeded.providerId && slot.connected,
-    );
-    const connected = seeded.connected ?? true;
-    const isDefault = seeded.isDefault ?? (!hasSibling && connected);
-    if (isDefault) {
-      for (const slot of subscriptionSlots.values()) {
-        if (slot.providerId === seeded.providerId) {
-          slot.isDefault = false;
-        }
-      }
-    }
-    subscriptionSlots.set(id, {
-      id,
-      providerId: seeded.providerId,
-      label: seeded.label.trim() || nextAutoLabel("oauth-sub", seeded.providerId),
-      connected,
-      isDefault,
-      accountId: seeded.accountId ?? null,
-      planType: seeded.planType ?? null,
-      expiresAtMs: seeded.expiresAtMs ?? null,
-      createdAtMs: now,
-      updatedAtMs: now,
-    });
-  }
-  ensureDefaultSubscriptionForProvider("xai");
-  ensureDefaultSubscriptionForProvider("openai");
 
   const localEndpoints = new Map<string, LocalEndpointRecord>();
   for (const endpoint of seed.localEndpoints ?? []) {
@@ -1374,8 +1149,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   for (const ov of seed.localOverrides ?? []) {
     localOverrides.set(`${ov.endpointId}::${ov.modelId}`, { ...ov });
   }
-
-  const cancelledProviders = new Set<string>();
 
   const clonePolicy = (policy: PermissionPolicy_Deserialize): PermissionPolicy_Serialize => ({
     mode: policy.mode,
@@ -1499,22 +1272,158 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     });
   }
 
-  let cachedAcpModels: CatalogModel_Serialize[] = (seed.acpModels ?? []).map((m) => ({ ...m }));
-  let acpStatus: AcpRuntimeStatus = {
-    agentId: "antigravity",
-    providerId: "antigravity-acp",
-    binaryFound: false,
-    binaryPath: null,
-    customBinaryPath: null,
-    version: null,
-    running: false,
-    authenticated: false,
-    authMethods: [],
-    cachedModelCount: seed.acpModels?.length ?? 0,
-    lastError: null,
-    installHint:
-      "Install Google Antigravity CLI (agy) from https://antigravity.google/docs/cli/acp/ and sign in with `agy acp --login`, or set a custom binary path in Settings.",
-    ...(seed.acpStatus ?? {}),
+  const externalRuntimeModels = new Map<string, CatalogModel_Serialize[]>();
+  for (const [runtimeId, list] of Object.entries(seed.externalRuntimeModels ?? {})) {
+    externalRuntimeModels.set(
+      runtimeId,
+      list.map((m) => ({ ...m })),
+    );
+  }
+
+  const defaultExternalRuntimes: ExternalRuntimeStatus_Serialize[] = [
+    {
+      runtimeId: "codex",
+      providerId: "codex-app-server",
+      displayName: "ChatGPT",
+      vendorName: "OpenAI",
+      protocol: "codex-app-server",
+      protocolBadge: "App Server",
+      supportsMultipleAccounts: true,
+      isolationEnvVar: "CODEX_HOME",
+      binaryFound: false,
+      binaryPath: null,
+      customBinaryPath: null,
+      version: null,
+      running: false,
+      authenticated: false,
+      authMethods: [],
+      cachedModelCount: externalRuntimeModels.get("codex")?.length ?? 0,
+      lastError: null,
+      installHint: "Install the official OpenAI Codex CLI (`npm i -g @openai/codex`).",
+      loginCliCommand: "codex login",
+      docsUrl: "https://developers.openai.com/codex/app-server",
+      accounts: [
+        {
+          id: "default",
+          runtimeId: "codex",
+          label: "Personal",
+          email: null,
+          planType: null,
+          authenticated: false,
+          isDefault: true,
+          usesDefaultHome: true,
+          running: false,
+          lastError: null,
+          createdAtMs: baseNow,
+        },
+      ],
+    },
+    {
+      runtimeId: "grok-build",
+      providerId: "grok-acp",
+      displayName: "Grok Build",
+      vendorName: "xAI",
+      protocol: "acp-stdio",
+      protocolBadge: "ACP",
+      supportsMultipleAccounts: true,
+      isolationEnvVar: "GROK_HOME",
+      binaryFound: false,
+      binaryPath: null,
+      customBinaryPath: null,
+      version: null,
+      running: false,
+      authenticated: false,
+      authMethods: [],
+      cachedModelCount: externalRuntimeModels.get("grok-build")?.length ?? 0,
+      lastError: null,
+      installHint: "Install the official Grok Build / Cursor Agent CLI (`grok` or `agent`).",
+      loginCliCommand: "grok login",
+      docsUrl: "https://cursor.com/docs/cli/acp",
+      accounts: [
+        {
+          id: "default",
+          runtimeId: "grok-build",
+          label: "Personal",
+          email: null,
+          planType: null,
+          authenticated: false,
+          isDefault: true,
+          usesDefaultHome: true,
+          running: false,
+          lastError: null,
+          createdAtMs: baseNow,
+        },
+      ],
+    },
+    {
+      runtimeId: "antigravity",
+      providerId: "antigravity-acp",
+      displayName: "Google Antigravity",
+      vendorName: "Google",
+      protocol: "acp-stdio",
+      protocolBadge: "ACP",
+      supportsMultipleAccounts: false,
+      isolationEnvVar: null,
+      binaryFound: false,
+      binaryPath: null,
+      customBinaryPath: null,
+      version: null,
+      running: false,
+      authenticated: false,
+      authMethods: [],
+      cachedModelCount: externalRuntimeModels.get("antigravity")?.length ?? 0,
+      lastError: null,
+      installHint:
+        "Install Google Antigravity CLI (`agy`) from https://antigravity.google/docs/cli/acp/.",
+      loginCliCommand: "agy acp --login",
+      docsUrl: "https://antigravity.google/docs/cli/acp/",
+      accounts: [
+        {
+          id: "default",
+          runtimeId: "antigravity",
+          label: "Default",
+          email: null,
+          planType: null,
+          authenticated: false,
+          isDefault: true,
+          usesDefaultHome: true,
+          running: false,
+          lastError: null,
+          createdAtMs: baseNow,
+        },
+      ],
+    },
+  ];
+
+  const externalRuntimes: ExternalRuntimeStatus_Serialize[] = defaultExternalRuntimes.map(
+    (base) => {
+      const override = seed.externalRuntimes?.find((r) => r.runtimeId === base.runtimeId);
+      if (!override) return base;
+      return {
+        ...base,
+        ...override,
+        authMethods: override.authMethods ? [...override.authMethods] : [...base.authMethods],
+        accounts: override.accounts
+          ? override.accounts.map((a) => ({ ...a }))
+          : base.accounts.map((a) => ({ ...a })),
+      };
+    },
+  );
+
+  const cloneExternalRuntime = (
+    rt: ExternalRuntimeStatus_Serialize,
+  ): ExternalRuntimeStatus_Serialize => ({
+    ...rt,
+    authMethods: rt.authMethods.map((m) => ({ ...m })),
+    accounts: rt.accounts.map((a) => ({ ...a })),
+  });
+
+  const findExternalRuntime = (runtimeId: string): ExternalRuntimeStatus_Serialize => {
+    const rt = externalRuntimes.find((r) => r.runtimeId === runtimeId);
+    if (!rt) {
+      throw new Error(`Unknown external runtime '${runtimeId}'.`);
+    }
+    return rt;
   };
 
   let lspStatus: LspStatusOverview_Serialize = {
@@ -4946,72 +4855,10 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           defaultBaseUrl: meta.defaultBaseUrl,
           configured: Boolean(defaultSlot),
           maskedKey: defaultSlot ? maskPreviewSecret(defaultSlot.apiKey) : null,
-          supportsSubscription: meta.supportsSubscription,
-          shadowedBySubscription: hasActiveSubscription(meta.id),
+          supportsSubscription: false,
+          shadowedBySubscription: false,
         };
       });
-    },
-    async listSubscriptionsOverview() {
-      return {
-        grok: buildLegacySubscriptionStatus("xai"),
-        codex: buildLegacySubscriptionStatus("openai"),
-        grokConfig: { ...grokConfig },
-        codexConfig: { ...codexConfig },
-      };
-    },
-    async updateGrokOauthConfig(config) {
-      const normalized: GrokOAuthConfig = {
-        issuer: config.issuer.trim().replace(/\/+$/, ""),
-        clientId: config.clientId.trim(),
-        proxyBaseUrl: config.proxyBaseUrl.trim().replace(/\/+$/, ""),
-        clientVersion: config.clientVersion.trim(),
-      };
-      if (!/^https?:\/\//.test(normalized.issuer)) {
-        throw new Error("Grok issuer URL must be an http(s) URL with a host.");
-      }
-      if (!/^https?:\/\//.test(normalized.proxyBaseUrl)) {
-        throw new Error("Grok proxy base URL must be an http(s) URL with a host.");
-      }
-      if (!normalized.clientId || !normalized.clientVersion) {
-        throw new Error("Grok client ID and client version cannot be empty.");
-      }
-      grokConfig = normalized;
-      return { ...grokConfig };
-    },
-    async updateCodexOauthConfig(config) {
-      const normalized: CodexOAuthConfig = {
-        issuer: config.issuer.trim().replace(/\/+$/, ""),
-        clientId: config.clientId.trim(),
-        backendBaseUrl: config.backendBaseUrl.trim().replace(/\/+$/, ""),
-        clientVersion: config.clientVersion.trim(),
-      };
-      if (!/^https?:\/\//.test(normalized.issuer)) {
-        throw new Error("ChatGPT issuer URL must be an http(s) URL with a host.");
-      }
-      if (!/^https?:\/\//.test(normalized.backendBaseUrl)) {
-        throw new Error("ChatGPT backend base URL must be an http(s) URL with a host.");
-      }
-      if (!normalized.clientId || !normalized.clientVersion) {
-        throw new Error("ChatGPT client ID and client version cannot be empty.");
-      }
-      codexConfig = normalized;
-      return { ...codexConfig };
-    },
-    async startGrokDeviceFlow() {
-      cancelledProviders.delete("xai");
-      return (
-        seed.grokDeviceChallenge ?? {
-          userCode: "GROK-7429",
-          verificationUri: "https://auth.x.ai/device",
-          verificationUriComplete: "https://auth.x.ai/device?user_code=GROK-7429",
-          deviceCode: "dev-code-preview-1",
-          intervalSecs: 1,
-          expiresInSecs: 300,
-        }
-      );
-    },
-    async cancelSubscriptionConnect(providerId) {
-      cancelledProviders.add(providerId);
     },
     async listCredentialAccounts() {
       return buildCredentialAccountsOverview();
@@ -5064,7 +4911,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const hasSibling = Array.from(apiKeySlots.values()).some(
         (slot) => slot.providerId === normalizedProvider,
       );
-      const resolvedLabel = label?.trim() || nextAutoLabel("api-key", normalizedProvider);
+      const resolvedLabel = label?.trim() || nextAutoLabel(normalizedProvider);
       const slot: PreviewApiKeySlot = {
         id,
         providerId: normalizedProvider,
@@ -5116,22 +4963,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           updatedAtMs: apiSlot.updatedAtMs,
         };
       }
-      const subSlot = subscriptionSlots.get(accountId);
-      if (subSlot) {
-        subSlot.label = trimmed;
-        subSlot.updatedAtMs = nextTimestamp();
-        return {
-          id: subSlot.id,
-          kind: "oauth-sub",
-          providerId: subSlot.providerId,
-          label: subSlot.label,
-          secretId: `oauth-sub:${subSlot.providerId}:${subSlot.id}`,
-          maskedHint: null,
-          isDefault: subSlot.isDefault,
-          createdAtMs: subSlot.createdAtMs,
-          updatedAtMs: subSlot.updatedAtMs,
-        };
-      }
       throw new Error(`Credential account '${accountId}' not found.`);
     },
     async setDefaultCredentialAccount(accountId) {
@@ -5139,16 +4970,6 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (apiSlot) {
         for (const slot of apiKeySlots.values()) {
           if (slot.providerId === apiSlot.providerId) {
-            slot.isDefault = slot.id === accountId;
-            slot.updatedAtMs = nextTimestamp();
-          }
-        }
-        return buildCredentialAccountsOverview();
-      }
-      const subSlot = subscriptionSlots.get(accountId);
-      if (subSlot) {
-        for (const slot of subscriptionSlots.values()) {
-          if (slot.providerId === subSlot.providerId) {
             slot.isDefault = slot.id === accountId;
             slot.updatedAtMs = nextTimestamp();
           }
@@ -5164,139 +4985,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         ensureDefaultApiKeyForProvider(apiSlot.providerId);
         return buildCredentialAccountsOverview();
       }
-      const subSlot = subscriptionSlots.get(accountId);
-      if (subSlot) {
-        subscriptionSlots.delete(accountId);
-        ensureDefaultSubscriptionForProvider(subSlot.providerId);
-        return buildCredentialAccountsOverview();
-      }
       throw new Error(`Credential account '${accountId}' not found.`);
-    },
-    async completeGrokDeviceFlowAccount(
-      deviceCode,
-      _intervalSecs,
-      _expiresInSecs,
-      label,
-      existingAccountId,
-    ) {
-      if (cancelledProviders.has("xai")) {
-        cancelledProviders.delete("xai");
-        throw new Error("Grok subscription sign-in was cancelled");
-      }
-      const result = seed.completeGrokDeviceFlow
-        ? await seed.completeGrokDeviceFlow(deviceCode)
-        : {
-            providerId: "xai",
-            connected: true,
-            accountId: `grok_user_${counter + 1}`,
-            planType: null,
-            expiresAtMs: nextTimestamp() + 3_600_000,
-            borrowedClientWarning: GROK_BORROWED_WARNING,
-          };
-
-      const now = nextTimestamp();
-      const existing = existingAccountId ? subscriptionSlots.get(existingAccountId) : undefined;
-      if (existing) {
-        existing.connected = result.connected;
-        existing.accountId = result.accountId ?? existing.accountId;
-        existing.planType = result.planType ?? existing.planType;
-        existing.expiresAtMs = result.expiresAtMs ?? now + 3_600_000;
-        if (label?.trim()) {
-          existing.label = label.trim();
-        }
-        existing.updatedAtMs = now;
-        return buildSubscriptionView(existing);
-      }
-
-      const id = nextId("acc-sub-xai");
-      const hasSibling = hasActiveSubscription("xai");
-      const slot: PreviewSubscriptionSlot = {
-        id,
-        providerId: "xai",
-        label: label?.trim() || nextAutoLabel("oauth-sub", "xai"),
-        connected: result.connected,
-        isDefault: !hasSibling,
-        accountId: result.accountId ?? `grok_user_${counter}`,
-        planType: result.planType ?? null,
-        expiresAtMs: result.expiresAtMs ?? now + 3_600_000,
-        createdAtMs: now,
-        updatedAtMs: now,
-      };
-      subscriptionSlots.set(id, slot);
-      return buildSubscriptionView(slot);
-    },
-    async connectCodexSubscriptionAccount(label, existingAccountId) {
-      cancelledProviders.delete("openai");
-      const result = seed.connectCodexSubscription
-        ? await seed.connectCodexSubscription()
-        : {
-            providerId: "openai",
-            connected: true,
-            accountId: `chatgpt_acct_${counter + 1}`,
-            planType: "plus",
-            expiresAtMs: nextTimestamp() + 3_600_000,
-            borrowedClientWarning: CODEX_BORROWED_WARNING,
-          };
-
-      const now = nextTimestamp();
-      const existing = existingAccountId ? subscriptionSlots.get(existingAccountId) : undefined;
-      if (existing) {
-        existing.connected = result.connected;
-        existing.accountId = result.accountId ?? existing.accountId;
-        existing.planType = result.planType ?? existing.planType;
-        existing.expiresAtMs = result.expiresAtMs ?? now + 3_600_000;
-        if (label?.trim()) {
-          existing.label = label.trim();
-        }
-        existing.updatedAtMs = now;
-        return buildSubscriptionView(existing);
-      }
-
-      const id = nextId("acc-sub-openai");
-      const hasSibling = hasActiveSubscription("openai");
-      const slot: PreviewSubscriptionSlot = {
-        id,
-        providerId: "openai",
-        label: label?.trim() || nextAutoLabel("oauth-sub", "openai"),
-        connected: result.connected,
-        isDefault: !hasSibling,
-        accountId: result.accountId ?? `chatgpt_acct_${counter}`,
-        planType: result.planType ?? "plus",
-        expiresAtMs: result.expiresAtMs ?? now + 3_600_000,
-        createdAtMs: now,
-        updatedAtMs: now,
-      };
-      subscriptionSlots.set(id, slot);
-      return buildSubscriptionView(slot);
-    },
-    async importExternalCodexAuthAccount(label) {
-      if (seed.externalCodexAuth === null) {
-        throw new Error("No ChatGPT session found in ~/.codex/auth.json.");
-      }
-      const imported = seed.externalCodexAuth ?? {
-        accountId: "chatgpt_imported_acct",
-        planType: "pro",
-      };
-      const now = nextTimestamp();
-      const id = nextId("acc-sub-openai");
-      const hasSibling = hasActiveSubscription("openai");
-      const slot: PreviewSubscriptionSlot = {
-        id,
-        providerId: "openai",
-        label: label?.trim() || nextAutoLabel("oauth-sub", "openai"),
-        connected: true,
-        isDefault: !hasSibling,
-        accountId: imported.accountId,
-        planType: imported.planType ?? null,
-        expiresAtMs: now + 3_600_000,
-        createdAtMs: now,
-        updatedAtMs: now,
-      };
-      subscriptionSlots.set(id, slot);
-      return buildSubscriptionView(slot);
-    },
-    async disconnectSubscriptionAccount(accountId) {
-      return this.deleteCredentialAccount(accountId);
     },
     async listLocalEndpoints() {
       return Array.from(localEndpoints.values()).map((ep) => ({ ...ep }));
@@ -5415,7 +5104,10 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const baseModels = seed.catalogModels
         ? seed.catalogModels.map((m) => ({ ...m }))
         : BUILTIN_PREVIEW_CATALOG_MODELS.map((m) => ({ ...m }));
-      return [...baseModels, ...localModels, ...cachedAcpModels.map((m) => ({ ...m }))];
+      const runtimeModels = Array.from(externalRuntimeModels.values())
+        .flat()
+        .map((m) => ({ ...m }));
+      return [...baseModels, ...localModels, ...runtimeModels];
     },
     async getModelVisibility() {
       return { ...modelVisibility };
@@ -6749,12 +6441,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           id: "credentials",
           title: "OS Keychain & Credentials",
           status:
-            apiKeySlots.size > 0 || hasActiveSubscription("xai") || hasActiveSubscription("openai")
+            apiKeySlots.size > 0 || externalRuntimes.some((r) => r.authenticated)
               ? ("ok" as const)
               : ("info" as const),
           summary:
-            apiKeySlots.size > 0 || hasActiveSubscription("xai") || hasActiveSubscription("openai")
-              ? `${apiKeySlots.size} API key account(s), ${Array.from(subscriptionSlots.values()).filter((s) => s.connected).length} subscription(s) configured.`
+            apiKeySlots.size > 0 || externalRuntimes.some((r) => r.authenticated)
+              ? `${apiKeySlots.size} API key account(s), ${externalRuntimes.reduce((acc, r) => acc + r.accounts.filter((a) => a.authenticated).length, 0)} subscription account(s) configured.`
               : "No cloud API keys or subscriptions configured yet.",
           details: [],
           actionHint: null,
@@ -7057,65 +6749,204 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       };
       return { routes: subagentRoleRoutes.routes.map((r) => ({ ...r })) };
     },
-    async getAcpRuntimeStatus() {
-      return { ...acpStatus, authMethods: [...acpStatus.authMethods] };
+    async listExternalRuntimes() {
+      return externalRuntimes.map(cloneExternalRuntime);
     },
-    async refreshAcpModels() {
-      if (!acpStatus.binaryFound) {
-        throw new Error(`Google Antigravity CLI (\`agy\`) was not found. ${acpStatus.installHint}`);
+    async refreshExternalRuntimeModels(runtimeId, accountId = null) {
+      const rt = findExternalRuntime(runtimeId);
+      if (!rt.binaryFound) {
+        throw new Error(`${rt.displayName} CLI was not found. ${rt.installHint}`);
       }
-      const nextModels: CatalogModel_Serialize[] =
-        seed.acpModels && seed.acpModels.length > 0
-          ? seed.acpModels.map((m) => ({ ...m }))
-          : [
-              {
-                providerId: "antigravity-acp",
-                modelId: "gemini-3.1-pro",
-                displayName: "Gemini 3.1 Pro",
-                credentialKind: "subscription",
-                contextWindow: 1_000_000,
-                maxOutputTokens: 65_536,
-                supportsToolCalling: true,
-                supportsVision: true,
-                reasoning: { type: "toggle" },
-                pricing: null,
-                contextTiers: [],
-                speedTiers: [],
-                modelTier: "frontier",
-              },
-            ];
-      cachedAcpModels = nextModels.map((m) => ({ ...m }));
-      acpStatus = {
-        ...acpStatus,
-        running: true,
-        authenticated: true,
-        cachedModelCount: nextModels.length,
-        lastError: null,
+      const fallbackModels: Record<string, CatalogModel_Serialize[]> = {
+        codex: [
+          {
+            providerId: "codex-app-server",
+            modelId: "gpt-5.4",
+            displayName: "GPT-5.4",
+            credentialKind: "subscription",
+            contextWindow: 272_000,
+            maxOutputTokens: 128_000,
+            supportsToolCalling: true,
+            supportsVision: true,
+            reasoning: { type: "effort", values: ["low", "medium", "high", "max"] },
+            pricing: null,
+            contextTiers: [],
+            speedTiers: [],
+            modelTier: "frontier",
+          },
+        ],
+        "grok-build": [
+          {
+            providerId: "grok-acp",
+            modelId: "grok-4.7",
+            displayName: "Grok 4.7",
+            credentialKind: "subscription",
+            contextWindow: 256_000,
+            maxOutputTokens: 65_536,
+            supportsToolCalling: true,
+            supportsVision: true,
+            reasoning: { type: "toggle" },
+            pricing: null,
+            contextTiers: [],
+            speedTiers: [],
+            modelTier: "frontier",
+          },
+        ],
+        antigravity: [
+          {
+            providerId: "antigravity-acp",
+            modelId: "gemini-3.1-pro",
+            displayName: "Gemini 3.1 Pro",
+            credentialKind: "subscription",
+            contextWindow: 1_000_000,
+            maxOutputTokens: 65_536,
+            supportsToolCalling: true,
+            supportsVision: true,
+            reasoning: { type: "toggle" },
+            pricing: null,
+            contextTiers: [],
+            speedTiers: [],
+            modelTier: "frontier",
+          },
+        ],
       };
+      const existingSeed = seed.externalRuntimeModels?.[runtimeId];
+      const nextModels =
+        existingSeed && existingSeed.length > 0
+          ? existingSeed.map((m) => ({ ...m }))
+          : (fallbackModels[runtimeId] ?? []).map((m) => ({ ...m }));
+      externalRuntimeModels.set(runtimeId, nextModels);
+      const targetAccount =
+        (accountId ? rt.accounts.find((a) => a.id === accountId) : null) ??
+        rt.accounts.find((a) => a.isDefault) ??
+        rt.accounts[0];
+      if (targetAccount) {
+        targetAccount.authenticated = true;
+        targetAccount.running = true;
+        targetAccount.lastError = null;
+      }
+      rt.running = true;
+      rt.authenticated = rt.accounts.some((a) => a.authenticated);
+      rt.cachedModelCount = nextModels.length;
+      rt.lastError = null;
       return nextModels;
     },
-    async startAcpLogin() {
-      if (!acpStatus.binaryFound) {
-        throw new Error(`Google Antigravity CLI (\`agy\`) was not found. ${acpStatus.installHint}`);
+    async startExternalRuntimeLogin(runtimeId, accountId = null, _forceReauth = null) {
+      const rt = findExternalRuntime(runtimeId);
+      if (!rt.binaryFound) {
+        throw new Error(`${rt.displayName} CLI was not found. ${rt.installHint}`);
       }
-      const models = await this.refreshAcpModels();
+      const targetAccount =
+        (accountId ? rt.accounts.find((a) => a.id === accountId) : null) ??
+        rt.accounts.find((a) => a.isDefault) ??
+        rt.accounts[0];
+      if (!targetAccount) {
+        throw new Error(`No account found for ${rt.displayName}.`);
+      }
+      const models = await this.refreshExternalRuntimeModels(runtimeId, targetAccount.id);
+      if (runtimeId === "codex" && !targetAccount.email) {
+        targetAccount.email = `${targetAccount.label.toLowerCase().replace(/\s+/g, ".")}@example.com`;
+        targetAccount.planType = "plus";
+      }
       return {
         authenticated: true,
-        status: { ...acpStatus, authMethods: [...acpStatus.authMethods] },
-        message: `Connected to Google Antigravity (ACP). Loaded ${models.length} model(s).`,
+        accountId: targetAccount.id,
+        status: cloneExternalRuntime(rt),
+        message: `Connected ${rt.displayName} (${targetAccount.label}). Loaded ${models.length} model(s).`,
       };
     },
-    async setAcpBinaryPath(path) {
-      const trimmed = path?.trim() || null;
-      acpStatus = {
-        ...acpStatus,
-        customBinaryPath: trimmed,
-        binaryFound: Boolean(trimmed || seed.acpStatus?.binaryFound),
-        binaryPath: trimmed ?? seed.acpStatus?.binaryPath ?? null,
-        version: trimmed ? "agy 0.1.0" : (seed.acpStatus?.version ?? null),
+    async addExternalRuntimeAccount(runtimeId, label) {
+      const rt = findExternalRuntime(runtimeId);
+      if (!rt.supportsMultipleAccounts) {
+        throw new Error(
+          `${rt.displayName} uses a single machine-wide login and does not support multiple simultaneous accounts yet.`,
+        );
+      }
+      const trimmed = label.trim();
+      if (!trimmed) {
+        throw new Error("Account label cannot be empty.");
+      }
+      if (rt.accounts.some((a) => a.label.toLowerCase() === trimmed.toLowerCase())) {
+        throw new Error(`An account labeled '${trimmed}' already exists for ${rt.displayName}.`);
+      }
+      rt.accounts.push({
+        id: nextId(`ext-${runtimeId}`),
+        runtimeId,
+        label: trimmed,
+        email: null,
+        planType: null,
+        authenticated: false,
+        isDefault: rt.accounts.length === 0,
+        usesDefaultHome: false,
+        running: false,
         lastError: null,
-      };
-      return { ...acpStatus, authMethods: [...acpStatus.authMethods] };
+        createdAtMs: nextTimestamp(),
+      });
+      return cloneExternalRuntime(rt);
+    },
+    async renameExternalRuntimeAccount(runtimeId, accountId, label) {
+      const rt = findExternalRuntime(runtimeId);
+      const trimmed = label.trim();
+      if (!trimmed) {
+        throw new Error("Account label cannot be empty.");
+      }
+      const acc = rt.accounts.find((a) => a.id === accountId);
+      if (!acc) {
+        throw new Error(`Account '${accountId}' not found for ${rt.displayName}.`);
+      }
+      acc.label = trimmed;
+      return cloneExternalRuntime(rt);
+    },
+    async setDefaultExternalRuntimeAccount(runtimeId, accountId) {
+      const rt = findExternalRuntime(runtimeId);
+      if (!rt.accounts.some((a) => a.id === accountId)) {
+        throw new Error(`Account '${accountId}' not found for ${rt.displayName}.`);
+      }
+      for (const acc of rt.accounts) {
+        acc.isDefault = acc.id === accountId;
+      }
+      return cloneExternalRuntime(rt);
+    },
+    async removeExternalRuntimeAccount(runtimeId, accountId) {
+      const rt = findExternalRuntime(runtimeId);
+      const idx = rt.accounts.findIndex((a) => a.id === accountId);
+      if (idx < 0) {
+        throw new Error(`Account '${accountId}' not found for ${rt.displayName}.`);
+      }
+      rt.accounts.splice(idx, 1);
+      if (rt.accounts.length === 0) {
+        rt.accounts.push({
+          id: "default",
+          runtimeId,
+          label: rt.supportsMultipleAccounts ? "Personal" : "Default",
+          email: null,
+          planType: null,
+          authenticated: false,
+          isDefault: true,
+          usesDefaultHome: true,
+          running: false,
+          lastError: null,
+          createdAtMs: nextTimestamp(),
+        });
+      } else if (!rt.accounts.some((a) => a.isDefault)) {
+        const first = rt.accounts[0];
+        if (first) {
+          first.isDefault = true;
+        }
+      }
+      rt.authenticated = rt.accounts.some((a) => a.authenticated);
+      return cloneExternalRuntime(rt);
+    },
+    async setExternalRuntimeBinaryPath(runtimeId, path) {
+      const rt = findExternalRuntime(runtimeId);
+      const trimmed = path?.trim() || null;
+      const seeded = seed.externalRuntimes?.find((r) => r.runtimeId === runtimeId);
+      rt.customBinaryPath = trimmed;
+      rt.binaryFound = Boolean(trimmed || seeded?.binaryFound);
+      rt.binaryPath = trimmed ?? seeded?.binaryPath ?? null;
+      rt.version = trimmed ? `${runtimeId} 1.0.0` : (seeded?.version ?? null);
+      rt.lastError = null;
+      return cloneExternalRuntime(rt);
     },
     async getLspStatus() {
       return {

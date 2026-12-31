@@ -31,7 +31,7 @@ export function ArenaModal() {
   const clearError = useAppSelector((s) => s.clearError);
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const modelVisibility = useAppSelector((s) => s.modelVisibility);
@@ -53,7 +53,7 @@ export function ArenaModal() {
     const available = getAvailableCatalogModels(
       catalogModels,
       providerStatuses,
-      subscriptionsOverview,
+      externalRuntimes,
       credentialAccounts,
       localDiscoveries,
     );
@@ -62,7 +62,7 @@ export function ArenaModal() {
   }, [
     catalogModels,
     providerStatuses,
-    subscriptionsOverview,
+    externalRuntimes,
     credentialAccounts,
     localDiscoveries,
     modelVisibility,

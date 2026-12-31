@@ -2,8 +2,6 @@ import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  type AcpLoginOutcome,
-  type AcpRuntimeStatus,
   type AddApiKeyAccountResult_Serialize,
   type AppInfo,
   type ApplyArenaOutcome_Serialize,
@@ -29,7 +27,6 @@ import {
   type BrowserViewportState,
   type CatalogModel_Serialize,
   type CheckpointRecord,
-  type CodexOAuthConfig,
   type CompactionOutcomeView,
   type CompiledReflexDraft_Serialize,
   type ComputerPairingInvite,
@@ -52,16 +49,16 @@ import {
   type CreateScheduleInput_Deserialize,
   type CreateSessionInput_Deserialize,
   type CredentialAccountRecord_Serialize,
-  type CredentialAccountsOverview_Serialize,
+  type CredentialAccountsOverview,
   commands,
   type DesktopPreferences_Deserialize,
   type DesktopPreferences_Serialize,
-  type DeviceFlowChallenge,
   type DiagnosticsReport_Serialize,
   type EnqueueChatMessageInput_Deserialize,
+  type ExternalRuntimeLoginOutcome_Serialize,
+  type ExternalRuntimeStatus_Serialize,
   type GenerateSessionTitleInput_Deserialize,
   type GraftArenaInput_Deserialize,
-  type GrokOAuthConfig,
   type HooksTrustStatusView_Serialize,
   type ImportConnectorLocalInput_Deserialize,
   type InitSyncVaultResult,
@@ -142,8 +139,6 @@ import {
   type StartPersistentRunInput_Deserialize,
   type StorageGcReport,
   type SubagentRoleRoutesView,
-  type SubscriptionAccountView_Serialize,
-  type SubscriptionsOverview_Serialize,
   type SwarmDefaultsConfig_Deserialize,
   type SwarmDefaultsConfig_Serialize,
   type SwarmRunView_Serialize,
@@ -284,12 +279,7 @@ export interface DesktopClient {
   ): Promise<MessageSearchHit[]>;
   pickFolders(): Promise<string[]>;
   listProviderStatuses(): Promise<ProviderStatusView_Serialize[]>;
-  listSubscriptionsOverview(): Promise<SubscriptionsOverview_Serialize>;
-  updateGrokOauthConfig(config: GrokOAuthConfig): Promise<GrokOAuthConfig>;
-  updateCodexOauthConfig(config: CodexOAuthConfig): Promise<CodexOAuthConfig>;
-  startGrokDeviceFlow(): Promise<DeviceFlowChallenge>;
-  cancelSubscriptionConnect(providerId: string): Promise<void>;
-  listCredentialAccounts(): Promise<CredentialAccountsOverview_Serialize>;
+  listCredentialAccounts(): Promise<CredentialAccountsOverview>;
   addApiKeyAccount(
     providerId: string,
     label: string | null,
@@ -301,21 +291,8 @@ export interface DesktopClient {
     accountId: string,
     label: string,
   ): Promise<CredentialAccountRecord_Serialize>;
-  setDefaultCredentialAccount(accountId: string): Promise<CredentialAccountsOverview_Serialize>;
-  deleteCredentialAccount(accountId: string): Promise<CredentialAccountsOverview_Serialize>;
-  completeGrokDeviceFlowAccount(
-    deviceCode: string,
-    intervalSecs: number,
-    expiresInSecs: number,
-    label: string | null,
-    existingAccountId: string | null,
-  ): Promise<SubscriptionAccountView_Serialize>;
-  connectCodexSubscriptionAccount(
-    label: string | null,
-    existingAccountId: string | null,
-  ): Promise<SubscriptionAccountView_Serialize>;
-  importExternalCodexAuthAccount(label: string | null): Promise<SubscriptionAccountView_Serialize>;
-  disconnectSubscriptionAccount(accountId: string): Promise<CredentialAccountsOverview_Serialize>;
+  setDefaultCredentialAccount(accountId: string): Promise<CredentialAccountsOverview>;
+  deleteCredentialAccount(accountId: string): Promise<CredentialAccountsOverview>;
   listLocalEndpoints(): Promise<LocalEndpointRecord[]>;
   createLocalEndpoint(input: CreateLocalEndpointInput): Promise<LocalEndpointRecord>;
   updateLocalEndpoint(
@@ -482,10 +459,37 @@ export interface DesktopClient {
   ): Promise<WebSearchConfigView_Serialize>;
   getSubagentRoleRoutes(): Promise<SubagentRoleRoutesView>;
   saveSubagentRoleRoutes(input: SaveSubagentRoleRoutesInput): Promise<SubagentRoleRoutesView>;
-  getAcpRuntimeStatus(): Promise<AcpRuntimeStatus>;
-  refreshAcpModels(): Promise<CatalogModel_Serialize[]>;
-  startAcpLogin(): Promise<AcpLoginOutcome>;
-  setAcpBinaryPath(path: string | null): Promise<AcpRuntimeStatus>;
+  listExternalRuntimes(): Promise<ExternalRuntimeStatus_Serialize[]>;
+  refreshExternalRuntimeModels(
+    runtimeId: string,
+    accountId?: string | null,
+  ): Promise<CatalogModel_Serialize[]>;
+  startExternalRuntimeLogin(
+    runtimeId: string,
+    accountId?: string | null,
+    forceReauth?: boolean | null,
+  ): Promise<ExternalRuntimeLoginOutcome_Serialize>;
+  addExternalRuntimeAccount(
+    runtimeId: string,
+    label: string,
+  ): Promise<ExternalRuntimeStatus_Serialize>;
+  renameExternalRuntimeAccount(
+    runtimeId: string,
+    accountId: string,
+    label: string,
+  ): Promise<ExternalRuntimeStatus_Serialize>;
+  setDefaultExternalRuntimeAccount(
+    runtimeId: string,
+    accountId: string,
+  ): Promise<ExternalRuntimeStatus_Serialize>;
+  removeExternalRuntimeAccount(
+    runtimeId: string,
+    accountId: string,
+  ): Promise<ExternalRuntimeStatus_Serialize>;
+  setExternalRuntimeBinaryPath(
+    runtimeId: string,
+    path: string | null,
+  ): Promise<ExternalRuntimeStatus_Serialize>;
   getLspStatus(): Promise<LspStatusOverview_Serialize>;
   updateLspConfig(config: LspConfig_Deserialize): Promise<LspStatusOverview_Serialize>;
   getBrowserRuntimeStatus(): Promise<BrowserRuntimeStatus_Serialize>;
@@ -807,13 +811,6 @@ export function createTauriClient(): DesktopClient {
       return Array.isArray(selected) ? selected : [selected];
     },
     listProviderStatuses: () => commands.listProviderStatuses(),
-    listSubscriptionsOverview: () => commands.listSubscriptionsOverview(),
-    updateGrokOauthConfig: (config) => commands.updateGrokOauthConfig(config),
-    updateCodexOauthConfig: (config) => commands.updateCodexOauthConfig(config),
-    startGrokDeviceFlow: () => commands.startGrokDeviceFlow(),
-    cancelSubscriptionConnect: async (providerId) => {
-      await commands.cancelSubscriptionConnect(providerId);
-    },
     listCredentialAccounts: () => commands.listCredentialAccounts(),
     addApiKeyAccount: (providerId, label, apiKey, skipValidation) =>
       commands.addApiKeyAccount(providerId, label, apiKey, skipValidation),
@@ -822,24 +819,6 @@ export function createTauriClient(): DesktopClient {
       commands.renameCredentialAccount(accountId, label),
     setDefaultCredentialAccount: (accountId) => commands.setDefaultCredentialAccount(accountId),
     deleteCredentialAccount: (accountId) => commands.deleteCredentialAccount(accountId),
-    completeGrokDeviceFlowAccount: (
-      deviceCode,
-      intervalSecs,
-      expiresInSecs,
-      label,
-      existingAccountId,
-    ) =>
-      commands.completeGrokDeviceFlowAccount(
-        deviceCode,
-        intervalSecs,
-        expiresInSecs,
-        label,
-        existingAccountId,
-      ),
-    connectCodexSubscriptionAccount: (label, existingAccountId) =>
-      commands.connectCodexSubscriptionAccount(label, existingAccountId),
-    importExternalCodexAuthAccount: (label) => commands.importExternalCodexAuthAccount(label),
-    disconnectSubscriptionAccount: (accountId) => commands.deleteCredentialAccount(accountId),
     listLocalEndpoints: () => commands.listLocalEndpoints(),
     createLocalEndpoint: (input) => commands.createLocalEndpoint(input),
     updateLocalEndpoint: (id, input) => commands.updateLocalEndpoint(id, input),
@@ -986,10 +965,21 @@ export function createTauriClient(): DesktopClient {
     saveWebSearchConfig: (input) => commands.saveWebSearchConfig(input),
     getSubagentRoleRoutes: () => commands.getSubagentRoleRoutes(),
     saveSubagentRoleRoutes: (input) => commands.saveSubagentRoleRoutes(input),
-    getAcpRuntimeStatus: () => commands.getAcpRuntimeStatus(),
-    refreshAcpModels: () => commands.refreshAcpModels(),
-    startAcpLogin: () => commands.startAcpLogin(),
-    setAcpBinaryPath: (path) => commands.setAcpBinaryPath(path),
+    listExternalRuntimes: () => commands.listExternalRuntimes(),
+    refreshExternalRuntimeModels: (runtimeId, accountId = null) =>
+      commands.refreshExternalRuntimeModels(runtimeId, accountId ?? null),
+    startExternalRuntimeLogin: (runtimeId, accountId = null, forceReauth = null) =>
+      commands.startExternalRuntimeLogin(runtimeId, accountId ?? null, forceReauth ?? null),
+    addExternalRuntimeAccount: (runtimeId, label) =>
+      commands.addExternalRuntimeAccount(runtimeId, label),
+    renameExternalRuntimeAccount: (runtimeId, accountId, label) =>
+      commands.renameExternalRuntimeAccount(runtimeId, accountId, label),
+    setDefaultExternalRuntimeAccount: (runtimeId, accountId) =>
+      commands.setDefaultExternalRuntimeAccount(runtimeId, accountId),
+    removeExternalRuntimeAccount: (runtimeId, accountId) =>
+      commands.removeExternalRuntimeAccount(runtimeId, accountId),
+    setExternalRuntimeBinaryPath: (runtimeId, path) =>
+      commands.setExternalRuntimeBinaryPath(runtimeId, path),
     getLspStatus: () => commands.getLspStatus(),
     updateLspConfig: (config) => commands.updateLspConfig(config),
     getBrowserRuntimeStatus: () => commands.getBrowserRuntimeStatus(),
