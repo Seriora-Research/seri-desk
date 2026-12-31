@@ -23,6 +23,7 @@ import type {
 } from "../../bindings/tauri";
 import { Badge, Button, Input } from "../../components/ui";
 import { useAppSelector } from "../../stores/appStore";
+import { ConnectorIcon } from "../connectors/ConnectorIcon";
 
 export interface InterruptCardProps {
   request: InterruptRequest_Deserialize;
@@ -39,6 +40,10 @@ type AskUserReq = Extract<InterruptRequest_Deserialize, { kind: "ask-user" }>;
 type PlanQuestionsReq = Extract<InterruptRequest_Deserialize, { kind: "plan-questions" }>;
 type BrowserHandoffReq = Extract<InterruptRequest_Deserialize, { kind: "browser-handoff" }>;
 type TerminalHandoffReq = Extract<InterruptRequest_Deserialize, { kind: "terminal-handoff" }>;
+type IntegrationThreadProposalReq = Extract<
+  InterruptRequest_Deserialize,
+  { kind: "integration-thread-proposal" }
+>;
 
 function PermissionApprovalCard({
   request,
@@ -888,6 +893,341 @@ function TerminalHandoffCard({
   );
 }
 
+const WATCH_PROPOSAL_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "", label: "Off" },
+  { value: "15", label: "Every 15m" },
+  { value: "30", label: "Every 30m" },
+  { value: "60", label: "Every 1h" },
+  { value: "240", label: "Every 4h" },
+];
+
+function IntegrationThreadProposalCard({
+  request,
+  onResolve,
+}: {
+  request: IntegrationThreadProposalReq;
+  onResolve: InterruptCardProps["onResolve"];
+}) {
+  const isBridge = request.threadKind === "bridge";
+  const [accountId, setAccountId] = useState<string>(
+    request.selectedAccountId ?? request.availableAccounts[0]?.id ?? "",
+  );
+  const [scopeLabel, setScopeLabel] = useState<string>(request.scopeLabel);
+  const [scopedToolsOnly, setScopedToolsOnly] = useState<boolean>(request.scopedToolsOnly);
+  const [readOnly, setReadOnly] = useState<boolean>(request.readOnly);
+  const [watchIntervalMins, setWatchIntervalMins] = useState<number | null>(
+    request.watchIntervalMins ?? null,
+  );
+  const [externalChatId, setExternalChatId] = useState<string>(
+    request.selectedExternalChatId ?? request.availableBridgeTargets[0]?.id ?? "",
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const lastInterruptIdRef = useRef(request.interruptId);
+
+  const selectedAccount =
+    request.availableAccounts.find((a) => a.id === accountId) ?? request.availableAccounts[0];
+  const accountLockedReadOnly = Boolean(selectedAccount?.accountReadOnly);
+  const effectiveReadOnly = isBridge ? false : readOnly || accountLockedReadOnly;
+
+  useEffect(() => {
+    if (lastInterruptIdRef.current !== request.interruptId) {
+      lastInterruptIdRef.current = request.interruptId;
+      setAccountId(request.selectedAccountId ?? request.availableAccounts[0]?.id ?? "");
+      setScopeLabel(request.scopeLabel);
+      setScopedToolsOnly(request.scopedToolsOnly);
+      setReadOnly(request.readOnly);
+      setWatchIntervalMins(request.watchIntervalMins ?? null);
+      setExternalChatId(
+        request.selectedExternalChatId ?? request.availableBridgeTargets[0]?.id ?? "",
+      );
+      setSubmitting(false);
+    }
+  }, [request]);
+
+  const submit = useCallback(
+    async (approved: boolean) => {
+      if (submitting) return;
+      setSubmitting(true);
+      try {
+        await onResolve(request.interruptId, {
+          kind: "integration-thread-decision",
+          approved,
+          accountId: accountId || null,
+          scopeLabel: scopeLabel.trim() || request.scopeLabel,
+          scopedToolsOnly: isBridge ? false : scopedToolsOnly,
+          readOnly: effectiveReadOnly,
+          watchIntervalMins: isBridge ? null : watchIntervalMins,
+          externalChatId: isBridge && externalChatId ? externalChatId : null,
+          note: null,
+        });
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [
+      accountId,
+      effectiveReadOnly,
+      externalChatId,
+      isBridge,
+      onResolve,
+      request.interruptId,
+      request.scopeLabel,
+      scopeLabel,
+      scopedToolsOnly,
+      submitting,
+      watchIntervalMins,
+    ],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const isSelect = target?.tagName === "SELECT";
+      if (event.key === "Escape") {
+        event.preventDefault();
+        void submit(false);
+      } else if (event.key === "Enter" && !isSelect && !event.shiftKey) {
+        event.preventDefault();
+        void submit(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [submit]);
+
+  return (
+    <section
+      data-testid="integration-thread-proposal-card"
+      aria-label={`Attach ${request.displayName} sub-chat`}
+      className="ds-border w-full rounded-[12px] border-l-2 border-l-[var(--ds-accent)] bg-[var(--ds-bg-elevated)] px-4 py-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <ConnectorIcon iconKey={request.connectorId} variant="brand" className="h-4 w-4" />
+          <span className="truncate text-[13.5px] font-semibold text-[var(--ds-text-primary)]">
+            Attach {request.displayName} sub-chat
+          </span>
+        </div>
+        {isBridge ? (
+          <Badge dotColor="var(--ds-status-green-mid)">
+            <span>Live Bridge</span>
+          </Badge>
+        ) : effectiveReadOnly ? (
+          <Badge dotColor="var(--ds-status-green-mid)">
+            <Shield className="h-2.5 w-2.5" strokeWidth={1.8} />
+            <span>MCP · Read-only</span>
+          </Badge>
+        ) : (
+          <Badge dotColor="var(--ds-status-orange)">
+            <ShieldAlert className="h-2.5 w-2.5" strokeWidth={1.8} />
+            <span>MCP · Read/Write</span>
+          </Badge>
+        )}
+      </div>
+
+      <div className="mt-2.5 flex flex-col gap-2.5 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2.5 text-[12px] text-[var(--ds-text-secondary)]">
+        <div className="flex flex-wrap items-center gap-2">
+          <label
+            htmlFor={`integration-proposal-label-${request.interruptId}`}
+            className="w-16 shrink-0 text-[11px] font-medium text-[var(--ds-text-muted)]"
+          >
+            Label
+          </label>
+          <Input
+            id={`integration-proposal-label-${request.interruptId}`}
+            data-testid="integration-proposal-label-input"
+            value={scopeLabel}
+            onChange={(e) => setScopeLabel(e.target.value)}
+            placeholder={request.displayName}
+            disabled={submitting}
+            className="h-7 flex-1 rounded-[6px] border border-[var(--ds-border)] bg-[var(--ds-bg-surface)] px-2 text-[12px] text-[var(--ds-text-primary)]"
+          />
+        </div>
+
+        {request.availableAccounts.length > 1 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor={`integration-proposal-account-${request.interruptId}`}
+              className="w-16 shrink-0 text-[11px] font-medium text-[var(--ds-text-muted)]"
+            >
+              Account
+            </label>
+            <select
+              id={`integration-proposal-account-${request.interruptId}`}
+              data-testid="integration-proposal-account-select"
+              value={accountId}
+              disabled={submitting}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setAccountId(nextId);
+                const acct = request.availableAccounts.find((a) => a.id === nextId);
+                if (acct?.accountReadOnly) {
+                  setReadOnly(true);
+                }
+              }}
+              className="ds-focus-ring h-7 flex-1 rounded-[6px] border border-[var(--ds-border)] bg-[var(--ds-bg-surface)] px-2 text-[12px] text-[var(--ds-text-primary)]"
+            >
+              {request.availableAccounts.map((acct) => (
+                <option key={acct.id} value={acct.id}>
+                  {acct.label}
+                  {acct.maskedHint ? ` (${acct.maskedHint})` : ""}
+                  {acct.accountReadOnly ? " · Read-only" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {isBridge ? (
+          request.availableBridgeTargets.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor={`integration-proposal-bridge-${request.interruptId}`}
+                className="w-16 shrink-0 text-[11px] font-medium text-[var(--ds-text-muted)]"
+              >
+                2-way link
+              </label>
+              <select
+                id={`integration-proposal-bridge-${request.interruptId}`}
+                data-testid="integration-proposal-bridge-target-select"
+                value={externalChatId}
+                disabled={submitting}
+                onChange={(e) => setExternalChatId(e.target.value)}
+                className="ds-focus-ring h-7 flex-1 rounded-[6px] border border-[var(--ds-border)] bg-[var(--ds-bg-surface)] px-2 text-[12px] text-[var(--ds-text-primary)]"
+              >
+                {request.availableBridgeTargets.map((target) => (
+                  <option key={target.id} value={target.id}>
+                    {target.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )
+        ) : (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-0.5">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[var(--ds-text-primary)]">
+              <input
+                type="checkbox"
+                data-testid="integration-proposal-scoped-toggle"
+                checked={scopedToolsOnly}
+                disabled={submitting}
+                onChange={(e) => setScopedToolsOnly(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[var(--ds-accent)]"
+              />
+              <span>Scoped tools only</span>
+            </label>
+            <label
+              className={`inline-flex items-center gap-1.5 text-[11.5px] ${
+                accountLockedReadOnly
+                  ? "cursor-not-allowed text-[var(--ds-text-muted)]"
+                  : "cursor-pointer text-[var(--ds-text-primary)]"
+              }`}
+              title={
+                accountLockedReadOnly
+                  ? "This connected account is configured as read-only."
+                  : "Restrict this sub-chat to read-only integration tools."
+              }
+            >
+              <input
+                type="checkbox"
+                data-testid="integration-proposal-readonly-toggle"
+                checked={effectiveReadOnly}
+                disabled={submitting || accountLockedReadOnly}
+                onChange={(e) => setReadOnly(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[var(--ds-accent)]"
+              />
+              <span>Read-only{accountLockedReadOnly ? " (account lock)" : ""}</span>
+            </label>
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor={`integration-proposal-watch-${request.interruptId}`}
+                className="text-[11px] font-medium text-[var(--ds-text-muted)]"
+              >
+                Watch
+              </label>
+              <select
+                id={`integration-proposal-watch-${request.interruptId}`}
+                data-testid="integration-proposal-watch-select"
+                value={watchIntervalMins == null ? "" : String(watchIntervalMins)}
+                disabled={submitting}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setWatchIntervalMins(val ? Number(val) : null);
+                }}
+                className="ds-focus-ring h-6 rounded-[6px] border border-[var(--ds-border)] bg-[var(--ds-bg-surface)] px-1.5 text-[11.5px] text-[var(--ds-text-primary)]"
+              >
+                {WATCH_PROPOSAL_OPTIONS.map((opt) => (
+                  <option key={opt.value || "off"} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+
+        {(request.willEnableProjectBinding ||
+          request.willRedirectBridgeParent ||
+          (!isBridge && watchIntervalMins != null) ||
+          request.initialTaskPreview) && (
+          <div className="flex flex-col gap-1 border-t border-[var(--ds-border-subtle)] pt-2 text-[11px] text-[var(--ds-text-muted)]">
+            {request.willEnableProjectBinding && (
+              <p data-testid="integration-proposal-binding-notice">
+                Also enables {request.displayName} tools for this project.
+              </p>
+            )}
+            {request.willRedirectBridgeParent && (
+              <p data-testid="integration-proposal-redirect-notice">
+                Redirects this project&apos;s active {request.displayName} bridge to this
+                conversation.
+              </p>
+            )}
+            {!isBridge && watchIntervalMins != null && (
+              <p data-testid="integration-proposal-watch-notice">
+                Starts a recurring background check every {watchIntervalMins}m.
+              </p>
+            )}
+            {request.initialTaskPreview && (
+              <p data-testid="integration-proposal-task-preview" className="truncate">
+                Initial task:{" "}
+                <span className="text-[var(--ds-text-secondary)]">
+                  {request.initialTaskPreview}
+                </span>
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button
+          variant="primary"
+          size="sm"
+          data-testid="integration-proposal-approve"
+          disabled={submitting}
+          onClick={() => void submit(true)}
+        >
+          <Check className="h-3.5 w-3.5" strokeWidth={1.9} />
+          <span>Attach Sub-Chat</span>
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          data-testid="integration-proposal-decline"
+          disabled={submitting}
+          onClick={() => void submit(false)}
+        >
+          Decline
+        </Button>
+        <span className="ml-auto font-mono text-[10.5px] text-[var(--ds-text-muted)]">
+          Enter · Esc
+        </span>
+      </div>
+    </section>
+  );
+}
+
 export function InterruptCard({
   request,
   onResolve,
@@ -950,6 +1290,30 @@ export function InterruptCard({
           request={request}
           onResolve={onResolve}
           onFocusTerminal={onFocusTerminal}
+        />
+      );
+    case "integration-thread-proposal":
+      if (effectiveRemote) {
+        return (
+          <section
+            data-testid="interrupt-card"
+            data-interrupt-kind="integration-thread-proposal"
+            className="rounded-[12px] bg-[var(--ds-bg-surface)] px-3.5 py-3 text-xs text-[var(--ds-text-secondary)]"
+          >
+            <p className="font-medium text-[var(--ds-text-primary)]">
+              Confirm attaching {request.displayName} on your host computer
+            </p>
+            <p className="mt-1 text-[11.5px] text-[var(--ds-text-muted)]">
+              Review and approve this integration sub-chat directly on your desktop to continue.
+            </p>
+          </section>
+        );
+      }
+      return (
+        <IntegrationThreadProposalCard
+          key={request.interruptId}
+          request={request}
+          onResolve={onResolve}
         />
       );
     default:

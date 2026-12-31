@@ -5022,3 +5022,341 @@ async fn tainted_parent_propagates_taint_flag_across_session_mailbox() {
     assert_eq!(claimed.len(), 1);
     assert!(claimed[0].is_tainted);
 }
+
+#[tokio::test]
+async fn attach_integration_thread_tool_validates_readiness_parks_on_interrupt_and_commits_edits() {
+    let (_dir, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Upstash Proposal".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Parent Chat".to_string()),
+        })
+        .unwrap();
+
+    let suite = Arc::new(
+        ToolSuite::new(
+            Vec::new(),
+            seri_tools::PermissionPolicy {
+                mode: seri_tools::PermissionMode::Turbo,
+                ..Default::default()
+            },
+            (*state.interrupts).clone(),
+        )
+        .unwrap(),
+    );
+    let base_request = StreamRequest {
+        provider_id: "local-mock".to_string(),
+        model_id: "mock-model".to_string(),
+        credential_kind: CredentialKind::Local,
+        base_url: "http://127.0.0.1:0/v1".to_string(),
+        api_key: None,
+        extra_headers: BTreeMap::new(),
+        system_prompt: None,
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: Some(1024),
+        temperature: None,
+        seed: None,
+        reasoning_effort: None,
+        capabilities: default_local_capabilities(),
+        reasoning_support: ReasoningSupport::None,
+        openrouter: None,
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
+        stall: StallConfig::default(),
+    };
+    let streamer = Arc::new(ProviderModelStreamer::new(
+        state.provider_client.clone(),
+        ProtocolAdapterKind::OpenAiChatCompat,
+    ));
+    let summarizer = Arc::new(ProviderSummaryGenerator::new(
+        state.provider_client.clone(),
+        ProtocolAdapterKind::OpenAiChatCompat,
+        base_request.clone(),
+    ));
+    let subagent_route_resolver = Arc::new(AppSubagentRouteResolver::new(
+        &state,
+        parent.id.clone(),
+        CancellationToken::new(),
+    )) as Arc<dyn SubagentRouteResolver>;
+    let router = AgentToolRouter {
+        app_state: state.clone(),
+        base: suite,
+        db: state.db.clone(),
+        interrupts: Arc::clone(&state.interrupts),
+        emit_event: Arc::new(|_| {}),
+        plan_mode: false,
+        read_only_mode: false,
+        is_integration_subthread: false,
+        scoped_integration_tools_only: false,
+        turn_origin: seri_tools::TurnOrigin::LocalDesktop,
+        skills: Vec::new(),
+        rule_injector: std::sync::Mutex::new(seri_extensions::RuleInjector::new(vec![]).unwrap()),
+        mcp: state.mcp.clone(),
+        mcp_tools: McpToolRegistry::default(),
+        connector_tools: seri_connectors::ProjectConnectorTools::default(),
+        mcp_allowed_by_policy: true,
+        allow_automation_tools: true,
+        subagent_registry: Arc::new(AgentRegistry::with_builtins()),
+        subagent_role_routes: RoleRouteTable::new(),
+        subagent_route_resolver,
+        subagent_parent_request: base_request,
+        subagent_parent_config: TurnConfig::default(),
+        subagent_streamer: streamer,
+        subagent_summarizer: summarizer,
+        parent_route: SessionRouteSnapshot {
+            provider_id: "anthropic".to_string(),
+            model_id: "claude-sonnet".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            credential_id: None,
+            reasoning_effort: None,
+        },
+        current_hop_depth: 0,
+        correlation_id: None,
+        spawns_this_turn: Arc::new(AtomicU32::new(0)),
+    };
+
+    let ctx = seri_core::ToolCallContext {
+        project_id: project.id.clone(),
+        session_id: parent.id.clone(),
+        tool_call_id: "call-attach-1".to_string(),
+        workspace_roots: Vec::new(),
+    };
+    let cancel = CancellationToken::new();
+
+    // 1. Disconnected Upstash fails closed with structured not_connected error and zero sessions.
+    let disconnected = router
+        .execute(
+            "attach_integration_thread",
+            &json!({ "connector_id": "upstash" }),
+            ctx.clone(),
+            cancel.clone(),
+        )
+        .await;
+    match disconnected {
+        seri_core::ToolExecutionOutcome::Error { message } => {
+            assert!(message.contains("not_connected"), "got: {message}");
+        }
+        other => panic!("expected not_connected error, got {other:?}"),
+    }
+    assert!(state
+        .db
+        .list_child_integration_threads(&parent.id)
+        .unwrap()
+        .is_empty());
+
+    // 2. Unpaired Telegram bridge fails closed with needs_pairing error.
+    state
+        .db
+        .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+            id: None,
+            connector_id: "telegram".to_string(),
+            label: "Bot".to_string(),
+            auth_kind: "bot_token".to_string(),
+            secret_id: "sec-tg".to_string(),
+            masked_hint: None,
+            external_identity_json: "{}".to_string(),
+            config_json: "{}".to_string(),
+            enabled: true,
+            status: "connected".to_string(),
+        })
+        .unwrap();
+    let unpaired = router
+        .execute(
+            "attach_integration_thread",
+            &json!({ "connector_id": "telegram" }),
+            ctx.clone(),
+            cancel.clone(),
+        )
+        .await;
+    match unpaired {
+        seri_core::ToolExecutionOutcome::Error { message } => {
+            assert!(message.contains("needs_pairing"), "got: {message}");
+        }
+        other => panic!("expected needs_pairing error, got {other:?}"),
+    }
+
+    // 3. Connect Upstash -> list_connected_integrations sees it ready & unbound to project.
+    let upstash_acct = state
+        .db
+        .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+            id: None,
+            connector_id: "upstash".to_string(),
+            label: "Upstash Prod".to_string(),
+            auth_kind: "mcp-oauth".to_string(),
+            secret_id: "sec-upstash".to_string(),
+            masked_hint: Some("prod".to_string()),
+            external_identity_json: "{}".to_string(),
+            config_json: "{}".to_string(),
+            enabled: true,
+            status: "connected".to_string(),
+        })
+        .unwrap();
+
+    let listed = router
+        .execute(
+            "list_connected_integrations",
+            &json!({}),
+            ctx.clone(),
+            cancel.clone(),
+        )
+        .await;
+    match listed {
+        seri_core::ToolExecutionOutcome::Ok { output, .. } => {
+            let parsed: Value = serde_json::from_str(&output).unwrap();
+            let upstash = parsed["connectedIntegrations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["connectorId"] == "upstash")
+                .expect("upstash listed");
+            assert_eq!(upstash["accounts"][0]["ready"], true);
+            assert_eq!(upstash["accounts"][0]["boundToProject"], false);
+        }
+        other => panic!("expected Ok list_connected_integrations, got {other:?}"),
+    }
+
+    // 4. Decline via InterruptGate -> returns Declined and creates zero child sessions.
+    let gate_decline = Arc::clone(&state.interrupts);
+    let sid_decline = parent.id.clone();
+    let decline_responder = tokio::spawn(async move {
+        for _ in 0..80 {
+            if let Some(seri_core::InterruptRequest::IntegrationThreadProposal(spec)) =
+                gate_decline.pending_request(&sid_decline).await
+            {
+                assert!(spec.read_only, "agent proposal must default read_only=true");
+                assert!(spec.will_enable_project_binding);
+                gate_decline
+                    .resolve(
+                        &sid_decline,
+                        &spec.interrupt_id,
+                        seri_core::InterruptResponse::IntegrationThreadDecision {
+                            approved: false,
+                            account_id: None,
+                            scope_label: None,
+                            scoped_tools_only: None,
+                            read_only: None,
+                            watch_interval_mins: None,
+                            external_chat_id: None,
+                            note: Some("not now".to_string()),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("expected IntegrationThreadProposal interrupt");
+    });
+    let declined = router
+        .execute(
+            "attach_integration_thread",
+            &json!({ "connector_id": "upstash", "scope_label": "Upstash Cache" }),
+            ctx.clone(),
+            cancel.clone(),
+        )
+        .await;
+    decline_responder.await.unwrap();
+    assert!(matches!(
+        declined,
+        seri_core::ToolExecutionOutcome::Denied {
+            kind: seri_core::DenialKind::Declined,
+            ..
+        }
+    ));
+    assert!(state
+        .db
+        .list_child_integration_threads(&parent.id)
+        .unwrap()
+        .is_empty());
+
+    // 5. Approve with user edits (label + read_only=false + watch=30m) -> attaches child cleanly!
+    let gate_approve = Arc::clone(&state.interrupts);
+    let sid_approve = parent.id.clone();
+    let acct_id = upstash_acct.id.clone();
+    let approve_responder = tokio::spawn(async move {
+        for _ in 0..80 {
+            if let Some(seri_core::InterruptRequest::IntegrationThreadProposal(spec)) =
+                gate_approve.pending_request(&sid_approve).await
+            {
+                assert_eq!(spec.connector_id, "upstash");
+                gate_approve
+                    .resolve(
+                        &sid_approve,
+                        &spec.interrupt_id,
+                        seri_core::InterruptResponse::IntegrationThreadDecision {
+                            approved: true,
+                            account_id: Some(acct_id),
+                            scope_label: Some("Upstash · Prod Redis".to_string()),
+                            scoped_tools_only: Some(true),
+                            read_only: Some(false),
+                            watch_interval_mins: Some(30),
+                            external_chat_id: None,
+                            note: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("expected IntegrationThreadProposal interrupt");
+    });
+    let attached = router
+        .execute(
+            "attach_integration_thread",
+            &json!({ "connector_id": "upstash", "scope_label": "Upstash" }),
+            ctx.clone(),
+            cancel.clone(),
+        )
+        .await;
+    approve_responder.await.unwrap();
+    let child_id = match attached {
+        seri_core::ToolExecutionOutcome::Ok { output, .. } => {
+            let parsed: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(parsed["connectorId"], "upstash");
+            assert_eq!(parsed["scopeLabel"], "Upstash · Prod Redis");
+            assert_eq!(parsed["readOnly"], false);
+            assert_eq!(parsed["scopedToolsOnly"], true);
+            assert_eq!(parsed["watchIntervalMins"], 30);
+            parsed["sessionId"].as_str().unwrap().to_string()
+        }
+        other => panic!("expected Ok attach outcome, got {other:?}"),
+    };
+
+    let children = state.db.list_child_integration_threads(&parent.id).unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].id, child_id);
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&child_id)
+        .unwrap()
+        .is_some());
+
+    // 6. Duplicate attach with same label is rejected without opening a second interrupt.
+    let dup = router
+        .execute(
+            "attach_integration_thread",
+            &json!({ "connector_id": "upstash", "scope_label": "Upstash · Prod Redis" }),
+            ctx,
+            cancel,
+        )
+        .await;
+    match dup {
+        seri_core::ToolExecutionOutcome::Error { message } => {
+            assert!(message.contains("already exists"), "got: {message}");
+        }
+        other => panic!("expected duplicate rejection, got {other:?}"),
+    }
+}

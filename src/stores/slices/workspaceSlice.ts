@@ -1297,6 +1297,25 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       applyNonDeltaTurnEvent(sessionId, event);
     },
 
+    handleSessionUpserted(session) {
+      set((state) => {
+        const existing = state.sessionsByProject[session.projectId] ?? [];
+        const nextList = existing.some((s) => s.id === session.id)
+          ? existing.map((s) => (s.id === session.id ? session : s))
+          : [session, ...existing];
+        return {
+          sessionsByProject: {
+            ...state.sessionsByProject,
+            [session.projectId]: nextList,
+          },
+          sessionsById: {
+            ...state.sessionsById,
+            [session.id]: session,
+          },
+        };
+      });
+    },
+
     handleSessionStateChanged(payload) {
       const { sessionId, projectId, agentState, unreadMailCount, updatedAtMs } = payload;
       const isForeground = foregroundActiveSessions.has(sessionId);

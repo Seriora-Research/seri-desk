@@ -1872,6 +1872,298 @@ pub(crate) fn effective_connector_thread_kind(
     }
 }
 
+pub(crate) fn parse_account_read_only(config_json: &str) -> bool {
+    serde_json::from_str::<Value>(config_json)
+        .ok()
+        .and_then(|v| {
+            v.get("read_only")
+                .or_else(|| v.get("readOnly"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectedBridgeTargetInfo {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectedIntegrationAccountSummary {
+    pub account_id: String,
+    pub label: String,
+    pub masked_hint: Option<String>,
+    pub status: String,
+    pub auth_kind: String,
+    pub effective_kind: IntegrationThreadKind,
+    pub ready: bool,
+    pub not_ready_reason: Option<String>,
+    pub account_read_only: bool,
+    pub bound_to_project: bool,
+    pub bridge_targets: Vec<ConnectedBridgeTargetInfo>,
+    pub implicit_private_owner: bool,
+    pub existing_bridge_parent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectedIntegrationSummary {
+    pub connector_id: String,
+    pub display_name: String,
+    pub category: String,
+    pub accounts: Vec<ConnectedIntegrationAccountSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectedCustomMcpSummary {
+    pub connector_id: String,
+    pub server_name: String,
+    pub transport: String,
+    pub approved: bool,
+    pub ready: bool,
+    pub not_ready_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AttachedChildIntegrationSummary {
+    pub session_id: String,
+    pub connector_id: String,
+    pub account_id: Option<String>,
+    pub scope_label: String,
+    pub kind: IntegrationThreadKind,
+    pub scoped_tools_only: bool,
+    pub read_only: bool,
+    pub watch_interval_mins: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectedIntegrationsReport {
+    pub project_id: String,
+    pub connected_integrations: Vec<ConnectedIntegrationSummary>,
+    pub custom_mcp_servers: Vec<ConnectedCustomMcpSummary>,
+    pub attached_children: Vec<AttachedChildIntegrationSummary>,
+}
+
+pub(crate) fn collect_bridge_targets_for_policy(
+    policy: &BridgeRoutingPolicy,
+) -> Vec<ConnectedBridgeTargetInfo> {
+    let mut targets = Vec::new();
+    if let Some(dm) = policy
+        .owner_dm_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        targets.push(ConnectedBridgeTargetInfo {
+            id: dm.to_string(),
+            label: format!("Owner DM ({dm})"),
+        });
+    }
+    for cid in &policy.allowed_channel_ids {
+        let trimmed = cid.trim();
+        if !trimmed.is_empty() && !targets.iter().any(|t| t.id == trimmed) {
+            targets.push(ConnectedBridgeTargetInfo {
+                id: trimmed.to_string(),
+                label: format!("Channel ({trimmed})"),
+            });
+        }
+    }
+    targets
+}
+
+pub(crate) fn list_connected_integrations_for_session(
+    state: &AppState,
+    project_id: &str,
+    parent_session_id: &str,
+) -> Result<ConnectedIntegrationsReport, String> {
+    let accounts = state
+        .db
+        .list_connector_accounts()
+        .map_err(|err| err.to_string())?;
+    let bindings = state
+        .db
+        .list_connector_bindings()
+        .map_err(|err| err.to_string())?;
+
+    let mut by_connector: BTreeMap<String, Vec<ConnectorAccountRecord>> = BTreeMap::new();
+    for acc in accounts {
+        if acc.enabled {
+            by_connector
+                .entry(acc.connector_id.clone())
+                .or_default()
+                .push(acc);
+        }
+    }
+
+    let mut connected_integrations = Vec::new();
+    for desc in state.connectors_registry.descriptors() {
+        let Some(conn_accounts) = by_connector.remove(&desc.id) else {
+            continue;
+        };
+        let mut account_views = Vec::with_capacity(conn_accounts.len());
+        for acc in conn_accounts {
+            let effective_kind = effective_connector_thread_kind(&desc, Some(&acc));
+            let account_read_only = parse_account_read_only(&acc.config_json);
+            let account_bindings: Vec<&ConnectorBindingRecord> =
+                bindings.iter().filter(|b| b.account_id == acc.id).collect();
+            let bound_to_project = account_bindings.iter().any(|b| {
+                b.enabled
+                    && b.project_id == project_id
+                    && matches!(
+                        (effective_kind, b.kind),
+                        (
+                            IntegrationThreadKind::McpThread,
+                            ConnectorBindingKind::Tools
+                        ) | (IntegrationThreadKind::Bridge, ConnectorBindingKind::Channel)
+                    )
+            });
+
+            let mut bridge_targets = Vec::new();
+            let mut implicit_private_owner = false;
+            let mut existing_bridge_parent_id = None;
+            if effective_kind == IntegrationThreadKind::Bridge {
+                if let Some(channel_binding) = account_bindings
+                    .iter()
+                    .find(|b| b.kind == ConnectorBindingKind::Channel)
+                {
+                    let policy =
+                        BridgeRoutingPolicy::from_json(&channel_binding.routing_policy_json);
+                    implicit_private_owner = policy.implicit_private_owner;
+                    bridge_targets = collect_bridge_targets_for_policy(&policy);
+                    existing_bridge_parent_id = policy
+                        .parent_sessions_by_project
+                        .get(project_id)
+                        .cloned()
+                        .or_else(|| {
+                            (channel_binding.project_id == project_id)
+                                .then(|| policy.parent_session_id.clone())
+                                .flatten()
+                        });
+                }
+            }
+
+            let status_lower = acc.status.trim().to_ascii_lowercase();
+            let (ready, not_ready_reason) = if status_lower != "connected" {
+                (
+                    false,
+                    Some(if status_lower.is_empty() {
+                        "disconnected".to_string()
+                    } else {
+                        status_lower
+                    }),
+                )
+            } else if effective_kind == IntegrationThreadKind::Bridge
+                && bridge_targets.is_empty()
+                && !implicit_private_owner
+            {
+                (false, Some("needs_pairing".to_string()))
+            } else {
+                (true, None)
+            };
+
+            account_views.push(ConnectedIntegrationAccountSummary {
+                account_id: acc.id,
+                label: acc.label,
+                masked_hint: acc.masked_hint,
+                status: acc.status,
+                auth_kind: acc.auth_kind,
+                effective_kind,
+                ready,
+                not_ready_reason,
+                account_read_only,
+                bound_to_project,
+                bridge_targets,
+                implicit_private_owner,
+                existing_bridge_parent_id,
+            });
+        }
+        connected_integrations.push(ConnectedIntegrationSummary {
+            connector_id: desc.id.clone(),
+            display_name: desc.display_name.clone(),
+            category: format!("{:?}", desc.category).to_ascii_lowercase(),
+            accounts: account_views,
+        });
+    }
+    connected_integrations.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+
+    let workspace_roots: Vec<std::path::PathBuf> = state
+        .db
+        .get_project(project_id)
+        .ok()
+        .flatten()
+        .map(|p| p.roots.into_iter().map(std::path::PathBuf::from).collect())
+        .unwrap_or_default();
+    let mut effective = state
+        .plugins
+        .resolve_effective_extensions(&state.db, project_id, &workspace_roots)
+        .unwrap_or_default();
+    crate::extensions::merge_user_mcp_servers(state, &mut effective.mcp_servers);
+
+    let mut custom_mcp_servers = Vec::with_capacity(effective.mcp_servers.len());
+    for spec in effective.mcp_servers {
+        let is_stdio = matches!(
+            spec.transport,
+            seri_extensions::McpTransportConfig::Stdio { .. }
+        );
+        let approved = seri_extensions::is_server_approved(&state.db, &spec).unwrap_or(false);
+        let ready = !is_stdio || approved;
+        custom_mcp_servers.push(ConnectedCustomMcpSummary {
+            connector_id: format!(
+                "{}{}",
+                seri_connectors::CUSTOM_MCP_CONNECTOR_PREFIX,
+                spec.name
+            ),
+            server_name: spec.name,
+            transport: if is_stdio {
+                "stdio".to_string()
+            } else {
+                "http".to_string()
+            },
+            approved,
+            ready,
+            not_ready_reason: (!ready).then(|| "needs_approval".to_string()),
+        });
+    }
+    custom_mcp_servers.sort_by(|a, b| a.server_name.cmp(&b.server_name));
+
+    let attached_children = state
+        .db
+        .list_child_integration_threads(parent_session_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|child| {
+            let meta = child.integration_thread?;
+            Some(AttachedChildIntegrationSummary {
+                session_id: child.id,
+                connector_id: meta.connector_id,
+                account_id: meta.account_id,
+                scope_label: if meta.scope_label.trim().is_empty() {
+                    child.title
+                } else {
+                    meta.scope_label
+                },
+                kind: meta.kind,
+                scoped_tools_only: meta.scoped_tools_only,
+                read_only: meta.read_only,
+                watch_interval_mins: meta.watch_interval_mins,
+            })
+        })
+        .collect();
+
+    Ok(ConnectedIntegrationsReport {
+        project_id: project_id.to_string(),
+        connected_integrations,
+        custom_mcp_servers,
+        attached_children,
+    })
+}
+
 pub async fn attach_integration_thread_impl(
     state: &AppState,
     input: AttachIntegrationThreadInput,
@@ -1949,6 +2241,7 @@ pub async fn attach_integration_thread_impl(
             })
             .map_err(|err| err.to_string())?;
         sync_integration_watch_schedule(state, &created);
+        state.emit_session_upserted(&created);
         return Ok(created);
     }
 
@@ -2116,6 +2409,7 @@ pub async fn attach_integration_thread_impl(
 
     sync_integration_watch_schedule(state, &created);
     state.reconcile_connectors().await;
+    state.emit_session_upserted(&created);
     Ok(created)
 }
 

@@ -1,9 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../App";
+import type { InterruptRequest_Deserialize } from "../../bindings/tauri";
 import { createPreviewClient } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 import { parseExternalMessage } from "../chat/sessionMail";
+import { InterruptCard } from "../interrupts/InterruptCard";
 
 afterEach(() => {
   cleanup();
@@ -910,5 +912,159 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
       false,
     );
     expect(store.getState().sessionsById[child.id]).toBeUndefined();
+  });
+
+  it("renders inline editable IntegrationThreadProposal card in chat, submits edited Upstash config, supports decline, and upserts child without stealing parent focus", async () => {
+    const client = createPreviewClient();
+    const project = await client.createProject({
+      name: "Proposal Workspace",
+      roots: ["/workspace/proposal"],
+    });
+    const parent = await client.createSession({
+      projectId: project.id,
+      title: "Prod Ops",
+    });
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+    await store.getState().selectProject(project.id);
+    await store.getState().selectSession(parent.id, project.id);
+
+    const onResolve = vi.fn().mockResolvedValue(undefined);
+    const upstashProposal: InterruptRequest_Deserialize = {
+      kind: "integration-thread-proposal",
+      interruptId: "int-upstash-1",
+      callId: "call-upstash-1",
+      connectorId: "upstash",
+      displayName: "Upstash",
+      threadKind: "mcp-thread",
+      availableAccounts: [
+        { id: "acct-staging", label: "Upstash Staging", maskedHint: "stg", accountReadOnly: true },
+        { id: "acct-prod", label: "Upstash Prod", maskedHint: "prod", accountReadOnly: false },
+      ],
+      selectedAccountId: "acct-prod",
+      scopeLabel: "Upstash",
+      scopedToolsOnly: true,
+      readOnly: true,
+      watchIntervalMins: null,
+      availableBridgeTargets: [],
+      selectedExternalChatId: null,
+      willEnableProjectBinding: true,
+      willRedirectBridgeParent: false,
+      initialTaskPreview: "Check prod Redis memory usage",
+    };
+
+    const { rerender } = render(<InterruptCard request={upstashProposal} onResolve={onResolve} />);
+
+    expect(screen.getByTestId("integration-thread-proposal-card")).toHaveTextContent(
+      "Attach Upstash sub-chat",
+    );
+    expect(screen.getByTestId("integration-proposal-binding-notice")).toHaveTextContent(
+      "Also enables Upstash tools for this project.",
+    );
+    expect(screen.getByTestId("integration-proposal-task-preview")).toHaveTextContent(
+      "Check prod Redis memory usage",
+    );
+    expect(screen.getByTestId("integration-proposal-readonly-toggle")).toBeChecked();
+
+    // Switching to read-only account locks the read-only toggle.
+    fireEvent.change(screen.getByTestId("integration-proposal-account-select"), {
+      target: { value: "acct-staging" },
+    });
+    expect(screen.getByTestId("integration-proposal-readonly-toggle")).toBeDisabled();
+
+    // Switch back to Prod, customize label, uncheck Read-only, set Watch to 30m, and approve.
+    fireEvent.change(screen.getByTestId("integration-proposal-account-select"), {
+      target: { value: "acct-prod" },
+    });
+    fireEvent.change(screen.getByTestId("integration-proposal-label-input"), {
+      target: { value: "Upstash · Prod Cache" },
+    });
+    fireEvent.click(screen.getByTestId("integration-proposal-readonly-toggle"));
+    fireEvent.change(screen.getByTestId("integration-proposal-watch-select"), {
+      target: { value: "30" },
+    });
+    expect(screen.getByTestId("integration-proposal-watch-notice")).toHaveTextContent("30m");
+
+    fireEvent.click(screen.getByTestId("integration-proposal-approve"));
+    await waitFor(() => {
+      expect(onResolve).toHaveBeenCalledWith("int-upstash-1", {
+        kind: "integration-thread-decision",
+        approved: true,
+        accountId: "acct-prod",
+        scopeLabel: "Upstash · Prod Cache",
+        scopedToolsOnly: true,
+        readOnly: false,
+        watchIntervalMins: 30,
+        externalChatId: null,
+        note: null,
+      });
+    });
+
+    // Bridge proposal renders paired target selector and supports Decline.
+    const bridgeProposal: InterruptRequest_Deserialize = {
+      kind: "integration-thread-proposal",
+      interruptId: "int-tg-2",
+      callId: "call-tg-2",
+      connectorId: "telegram",
+      displayName: "Telegram",
+      threadKind: "bridge",
+      availableAccounts: [
+        { id: "acct-tg", label: "My Bot", maskedHint: null, accountReadOnly: false },
+      ],
+      selectedAccountId: "acct-tg",
+      scopeLabel: "Telegram Alerts",
+      scopedToolsOnly: false,
+      readOnly: false,
+      watchIntervalMins: null,
+      availableBridgeTargets: [
+        { id: "dm-1", label: "Owner DM (dm-1)" },
+        { id: "chan-2", label: "Channel (chan-2)" },
+      ],
+      selectedExternalChatId: "dm-1",
+      willEnableProjectBinding: false,
+      willRedirectBridgeParent: true,
+      initialTaskPreview: null,
+    };
+
+    onResolve.mockClear();
+    rerender(<InterruptCard request={bridgeProposal} onResolve={onResolve} />);
+    expect(screen.getByTestId("integration-proposal-bridge-target-select")).toBeInTheDocument();
+    expect(screen.getByTestId("integration-proposal-redirect-notice")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("integration-proposal-decline"));
+    await waitFor(() => {
+      expect(onResolve).toHaveBeenCalledWith(
+        "int-tg-2",
+        expect.objectContaining({
+          kind: "integration-thread-decision",
+          approved: false,
+        }),
+      );
+    });
+
+    // Live seri:session-upserted event inserts child under parent WITHOUT stealing activeSessionId.
+    const createdChild = await client.attachIntegrationThread({
+      parentSessionId: parent.id,
+      connectorId: "upstash",
+      accountId: "acct-prod",
+      scopeLabel: "Upstash · Prod Cache",
+      scopedToolsOnly: true,
+      readOnly: false,
+      watchIntervalMins: 30,
+      modelProvider: null,
+      modelId: null,
+      credentialKind: null,
+      credentialId: null,
+      reasoningEffort: null,
+      externalChatId: null,
+      externalThreadId: null,
+    });
+    act(() => {
+      store.getState().handleSessionUpserted(createdChild);
+    });
+    expect(store.getState().activeSessionId).toBe(parent.id);
+    expect(store.getState().sessionsById[createdChild.id]?.parentSessionId).toBe(parent.id);
+    expect(
+      store.getState().sessionsByProject[project.id]?.some((s) => s.id === createdChild.id),
+    ).toBe(true);
   });
 });

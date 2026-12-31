@@ -15,17 +15,22 @@ pub const DEFAULT_MAX_CONCURRENT_AGENT_TURNS: usize = 4;
 pub const MAX_AGENT_HOPS: u32 = 4;
 pub const MAX_SPAWNS_PER_TURN: u32 = 3;
 pub const MAX_ACTIVE_AGENT_SESSIONS: usize = 12;
+pub const MAX_INTEGRATION_THREADS_PER_PARENT: usize = 8;
 
 pub const SPAWN_AGENT_SESSION_TOOL_NAME: &str = "spawn_agent_session";
 pub const SEND_SESSION_MESSAGE_TOOL_NAME: &str = "send_session_message";
 pub const LIST_PROJECT_SESSIONS_TOOL_NAME: &str = "list_project_sessions";
 pub const READ_SESSION_SUMMARY_TOOL_NAME: &str = "read_session_summary";
+pub const LIST_CONNECTED_INTEGRATIONS_TOOL_NAME: &str = "list_connected_integrations";
+pub const ATTACH_INTEGRATION_THREAD_TOOL_NAME: &str = "attach_integration_thread";
 
 pub const COORDINATOR_TOOL_NAMES: &[&str] = &[
     SPAWN_AGENT_SESSION_TOOL_NAME,
     SEND_SESSION_MESSAGE_TOOL_NAME,
     LIST_PROJECT_SESSIONS_TOOL_NAME,
     READ_SESSION_SUMMARY_TOOL_NAME,
+    LIST_CONNECTED_INTEGRATIONS_TOOL_NAME,
+    ATTACH_INTEGRATION_THREAD_TOOL_NAME,
 ];
 
 pub fn is_coordinator_tool(name: &str) -> bool {
@@ -35,7 +40,9 @@ pub fn is_coordinator_tool(name: &str) -> bool {
 pub fn is_coordinator_read_only_tool(name: &str) -> bool {
     matches!(
         name,
-        LIST_PROJECT_SESSIONS_TOOL_NAME | READ_SESSION_SUMMARY_TOOL_NAME
+        LIST_PROJECT_SESSIONS_TOOL_NAME
+            | READ_SESSION_SUMMARY_TOOL_NAME
+            | LIST_CONNECTED_INTEGRATIONS_TOOL_NAME
     )
 }
 
@@ -361,6 +368,61 @@ pub fn parse_read_session_summary_args(args: &Value) -> Result<ReadSessionSummar
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachIntegrationThreadArgs {
+    pub connector_id: String,
+    pub account_id: Option<String>,
+    pub scope_label: Option<String>,
+    pub scoped_tools_only: Option<bool>,
+    pub read_only: Option<bool>,
+    pub watch_interval_mins: Option<u32>,
+    pub external_chat_id: Option<String>,
+    pub initial_task: Option<String>,
+}
+
+pub fn parse_attach_integration_thread_args(
+    args: &Value,
+) -> Result<AttachIntegrationThreadArgs, String> {
+    let connector_id = args
+        .get("connector_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "attach_integration_thread requires a non-empty 'connector_id'".to_string())?
+        .to_string();
+    let opt_str = |key: &str| -> Option<String> {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    let watch_interval_mins = match args.get("watch_interval_mins") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let mins = v
+                .as_u64()
+                .ok_or_else(|| "watch_interval_mins must be a positive integer".to_string())?;
+            if !matches!(mins, 15 | 30 | 60 | 240) {
+                return Err(
+                    "watch_interval_mins must be one of 15, 30, 60, or 240 minutes".to_string(),
+                );
+            }
+            Some(mins as u32)
+        }
+    };
+    Ok(AttachIntegrationThreadArgs {
+        connector_id,
+        account_id: opt_str("account_id"),
+        scope_label: opt_str("scope_label"),
+        scoped_tools_only: args.get("scoped_tools_only").and_then(Value::as_bool),
+        read_only: args.get("read_only").and_then(Value::as_bool),
+        watch_interval_mins,
+        external_chat_id: opt_str("external_chat_id"),
+        initial_task: opt_str("initial_task"),
+    })
+}
+
 pub fn coordinator_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
@@ -489,6 +551,59 @@ pub fn coordinator_tool_definitions() -> Vec<ToolDefinition> {
                     }
                 },
                 "required": ["target"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: LIST_CONNECTED_INTEGRATIONS_TOOL_NAME.to_string(),
+            description: "Inspect already-connected integrations (Upstash, Linear, Sentry, GitHub, Slack, Telegram, etc.), approved Custom MCP servers, paired bridge targets, and child integration sub-threads already attached to this conversation. Always call this before proposing attach_integration_thread.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
+            name: ATTACH_INTEGRATION_THREAD_TOOL_NAME.to_string(),
+            description: "Propose attaching a focused child integration sub-chat to the current parent conversation for an ALREADY CONNECTED integration or approved Custom MCP server. ONLY call this when the user explicitly asks to create or attach a child integration chat — never proactively on casual mentions, and never fall back to spawn_agent_session for an integration. Always call list_connected_integrations first. Opens an inline editable confirmation card in the desktop chat.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "connector_id": {
+                        "type": "string",
+                        "description": "Built-in connector ID (e.g. 'upstash', 'linear', 'telegram') or Custom MCP ID ('mcp:<server_name>') from list_connected_integrations."
+                    },
+                    "account_id": {
+                        "type": "string",
+                        "description": "Connected account ID (required when multiple enabled accounts exist for this connector)."
+                    },
+                    "scope_label": {
+                        "type": "string",
+                        "description": "Short human-readable label for the child sub-chat (e.g. 'Upstash · Prod Redis', 'Sprint 14')."
+                    },
+                    "scoped_tools_only": {
+                        "type": "boolean",
+                        "description": "Restrict the child sub-chat to this integration's tools only (default true for MCP/tool integrations; ignored for bridges)."
+                    },
+                    "read_only": {
+                        "type": "boolean",
+                        "description": "Restrict the child sub-chat to read-only tools (default true for agent proposals unless the user explicitly requested write access; ignored for bridges)."
+                    },
+                    "watch_interval_mins": {
+                        "type": "integer",
+                        "enum": [15, 30, 60, 240],
+                        "description": "Optional periodic background Watch cadence in minutes (omit unless the user explicitly asked to monitor periodically)."
+                    },
+                    "external_chat_id": {
+                        "type": "string",
+                        "description": "Bridge-only: paired Owner DM or allowlisted channel ID from list_connected_integrations."
+                    },
+                    "initial_task": {
+                        "type": "string",
+                        "description": "Optional first lookup/task to run in the child sub-chat immediately after the user approves attachment."
+                    }
+                },
+                "required": ["connector_id"],
                 "additionalProperties": false
             }),
         },

@@ -8,6 +8,7 @@ import type {
   ScheduleRecord_Serialize,
   ScheduleRunRecord_Serialize,
   SessionQueueChangedPayload,
+  SessionSummary_Serialize,
   TerminalMeta_Serialize,
   UpdateProgressEvent,
   WakeLockChangedPayload,
@@ -312,6 +313,9 @@ export function App({ store = useAppStore }: AppProps) {
     const unlisteners = [
       sub<SessionStateChangedEvent>("session-state-changed", (payload) => {
         store.getState().handleSessionStateChanged(payload);
+      }),
+      sub<SessionSummary_Serialize>("seri:session-upserted", (payload) => {
+        store.getState().handleSessionUpserted(payload);
       }),
       sub<BackgroundTurnEvent>("background-turn-event", (payload) => {
         store.getState().handleBackgroundTurnEvent(payload);

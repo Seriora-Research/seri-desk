@@ -946,6 +946,7 @@ export interface AppActions {
   discardSessionWorktree: (sessionId: string) => Promise<SessionSummary_Serialize | null>;
   pruneOrphanWorktrees: () => Promise<number>;
   handleSessionStateChanged: (payload: SessionStateChangedEvent) => void;
+  handleSessionUpserted: (session: SessionSummary_Serialize) => void;
   handleBackgroundTurnEvent: (payload: BackgroundTurnEvent) => void;
   handleMailboxUpdated: (payload: MailboxUpdatedEvent) => void;
   handleSessionInterruptRequested: (payload: SessionInterruptEvent) => void;
@@ -1843,6 +1844,7 @@ export type WorkspaceSlice = Pick<
   | "pruneOrphanWorktrees"
   | "handleBackgroundTurnEvent"
   | "handleSessionStateChanged"
+  | "handleSessionUpserted"
   | "handleMailboxUpdated"
   | "handleSessionInterruptRequested"
   | "clearSessionLiveState"

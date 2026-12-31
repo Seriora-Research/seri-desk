@@ -56,6 +56,7 @@ pub const BG_PROCESSES_UPDATED_EVENT: &str = "seri:bg-processes-updated";
 pub const SESSION_QUEUE_CHANGED_EVENT: &str = "seri:session-queue-changed";
 pub const SCHEDULE_UPDATED_EVENT: &str = "seri:schedule-updated";
 pub const SCHEDULE_RUN_UPDATED_EVENT: &str = "seri:schedule-run-updated";
+pub const SESSION_UPSERTED_EVENT: &str = "seri:session-upserted";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 pub type ReflexTraceCache = Arc<Mutex<HashMap<String, (i64, Vec<ToolSequenceTrace>)>>>;
@@ -588,6 +589,10 @@ impl AppState {
                 emit(event_name, value);
             }
         }
+    }
+
+    pub fn emit_session_upserted(&self, session: &seri_storage::models::SessionSummary) {
+        self.emit_ui_event(SESSION_UPSERTED_EVENT, session);
     }
 
     pub async fn stop_browser_screencast_task(&self, session_id: &str) {
