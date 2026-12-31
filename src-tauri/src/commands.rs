@@ -2255,6 +2255,24 @@ pub async fn list_mcp_servers(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn list_session_mcp_app_views(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<crate::mcp_apps::McpAppViewSummary>, String> {
+    run_blocking(&state, move |state| {
+        crate::mcp_apps::list_session_mcp_app_views_impl(&state, &session_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_mcp_app_link(app: AppHandle, url: String) -> Result<String, String> {
+    crate::mcp_apps::open_mcp_app_link_impl(&app, &url)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn approve_mcp_stdio_server(
     state: State<'_, AppState>,
     project_id: String,

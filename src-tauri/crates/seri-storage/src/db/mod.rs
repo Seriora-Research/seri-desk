@@ -14,6 +14,7 @@ mod connectors;
 mod devices;
 mod extensions;
 mod mailbox;
+mod mcp_apps;
 mod migrations;
 mod persistent;
 mod projects;

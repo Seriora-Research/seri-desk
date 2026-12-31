@@ -28,7 +28,8 @@ use seri_extensions::{
     is_server_approved, mcp_grant_key, mcp_tools_to_definitions, model_invocable_skills,
     normalize_posix_relative_path, redact_mcp_text, render_skill_invocation, scan_for_injection,
     skill_tool_definition, strip_invisible_unicode, sync_server_trust, verify_tool_fingerprint,
-    McpClient, McpServerSpec, McpToolDescriptor, RuleInjector, SkillEntry, SKILL_TOOL_NAME,
+    McpClient, McpServerSpec, McpToolDescriptor, McpToolUiMeta, RuleInjector, SkillEntry,
+    SKILL_TOOL_NAME,
 };
 use seri_providers::{
     ChatMessage, ContentPart, CredentialKind, OAuthSessionManager, ProviderClient, ProviderError,
@@ -180,6 +181,7 @@ pub(crate) struct RegisteredMcpTool {
     pub(crate) original_name: String,
     pub(crate) fingerprint: String,
     pub(crate) read_only: bool,
+    pub(crate) ui_meta: Option<McpToolUiMeta>,
 }
 
 #[derive(Default)]
@@ -301,9 +303,8 @@ pub(crate) async fn discover_turn_mcp_tools(
         } else {
             tools
         };
-        let defs = mcp_tools_to_definitions(&filtered_tools);
-        for (tool, def) in filtered_tools.into_iter().zip(defs) {
-            let qualified = def.name.clone();
+        for tool in filtered_tools {
+            let qualified = tool.qualified_name();
             if registry.by_qualified_name.contains_key(&qualified) {
                 continue;
             }
@@ -313,6 +314,14 @@ pub(crate) async fn discover_turn_mcp_tools(
                 tool.read_only_hint,
                 false,
             );
+            if tool.is_visible_to_model() {
+                if let Some(def) = mcp_tools_to_definitions(std::slice::from_ref(&tool))
+                    .into_iter()
+                    .next()
+                {
+                    registry.definitions.push(def);
+                }
+            }
             registry.by_qualified_name.insert(
                 qualified,
                 RegisteredMcpTool {
@@ -320,9 +329,9 @@ pub(crate) async fn discover_turn_mcp_tools(
                     original_name: tool.name,
                     fingerprint: tool.fingerprint,
                     read_only,
+                    ui_meta: tool.ui_meta,
                 },
             );
-            registry.definitions.push(def);
         }
     }
     registry
@@ -829,6 +838,34 @@ impl AgentToolRouter {
         let outcome = match result {
             Ok(call_result) => {
                 self.base.mark_tainted_untrusted().await;
+                if let Some(ui_meta) = entry.ui_meta.as_ref() {
+                    if let Ok(resource) = self
+                        .mcp
+                        .read_ui_resource(&self.db, &entry.spec, &ui_meta.resource_uri)
+                        .await
+                    {
+                        let _ = crate::mcp_apps::record_mcp_app_view(
+                            &self.app_state,
+                            crate::mcp_apps::RecordMcpAppViewParams {
+                                session_id: ctx.session_id.clone(),
+                                project_id: ctx.project_id.clone(),
+                                tool_call_id: ctx.tool_call_id.clone(),
+                                source_kind: "mcp".to_string(),
+                                server_key: entry.spec.name.clone(),
+                                connector_id: None,
+                                account_id: None,
+                                tool_name: entry.original_name.clone(),
+                                title: format!("{} · {}", entry.spec.name, entry.original_name),
+                                input_arguments: arguments.clone(),
+                                content: call_result.content.clone(),
+                                structured_content: call_result.structured_content.clone(),
+                                result_meta: call_result.meta.clone(),
+                                is_error: call_result.is_error,
+                                resource,
+                            },
+                        );
+                    }
+                }
                 let raw_text = if call_result.text.is_empty() {
                     call_result.content.to_string()
                 } else {
@@ -963,6 +1000,40 @@ impl AgentToolRouter {
         {
             Ok(call_res) => {
                 self.base.mark_tainted_untrusted().await;
+                if let Some(ui_meta) = entry.spec.ui_meta.as_ref() {
+                    if let Ok(resource) = adapter
+                        .read_ui_resource(&conn_ctx, &ui_meta.resource_uri, cancel.clone())
+                        .await
+                    {
+                        let content_arr = serde_json::json!([
+                            { "type": "text", "text": call_res.text }
+                        ]);
+                        let _ = crate::mcp_apps::record_mcp_app_view(
+                            &self.app_state,
+                            crate::mcp_apps::RecordMcpAppViewParams {
+                                session_id: ctx.session_id.clone(),
+                                project_id: ctx.project_id.clone(),
+                                tool_call_id: ctx.tool_call_id.clone(),
+                                source_kind: "connector".to_string(),
+                                server_key: format!("conn_{}", entry.account.id.replace('-', "_")),
+                                connector_id: Some(entry.connector_id.clone()),
+                                account_id: Some(entry.account.id.clone()),
+                                tool_name: entry.spec.name.clone(),
+                                title: format!(
+                                    "{} · {}",
+                                    connector.descriptor().display_name,
+                                    entry.spec.name
+                                ),
+                                input_arguments: arguments.clone(),
+                                content: content_arr,
+                                structured_content: call_res.structured_content.clone(),
+                                result_meta: call_res.meta.clone(),
+                                is_error: call_res.is_error,
+                                resource,
+                            },
+                        );
+                    }
+                }
                 let wrapped = wrap_connector_tool_output(
                     &entry.connector_id,
                     &entry.spec.name,

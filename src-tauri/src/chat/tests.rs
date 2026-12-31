@@ -4649,7 +4649,15 @@ fn chat_message_to_view_omits_vision_images_on_tool_messages() {
             },
         ],
     };
-    let view = chat_message_to_view("sess-1", 2, "tool".to_string(), 1_700_000_000, msg, false);
+    let view = chat_message_to_view(
+        "sess-1",
+        2,
+        "tool".to_string(),
+        1_700_000_000,
+        msg,
+        false,
+        None,
+    );
     assert_eq!(view.parts.len(), 1);
     assert!(matches!(view.parts[0], MessagePartView::ToolResult { .. }));
 }

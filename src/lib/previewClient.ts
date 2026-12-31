@@ -50,6 +50,7 @@ import type {
   LspLanguage,
   LspStatusOverview_Serialize,
   MarkReadOutcome,
+  McpAppViewSummary_Serialize,
   McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
@@ -240,6 +241,8 @@ export interface PreviewSeed {
   ) => RestoreOutcome | Promise<RestoreOutcome>;
   onUndoLastCheckpoint?: (sessionId: string) => RestoreOutcome | Promise<RestoreOutcome>;
   onOpenPathInOs?: (path: string) => void | Promise<void>;
+  onOpenMcpAppLink?: (url: string) => void | Promise<void>;
+  mcpAppViewsBySession?: Record<string, McpAppViewSummary_Serialize[]>;
   onSaveLocalFileAs?: (
     projectId: string | null,
     source: string,
@@ -6053,6 +6056,13 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (!pluginsMap.delete(pluginId)) {
         throw new Error(`Plugin '${pluginId}' is not installed.`);
       }
+    },
+    async listSessionMcpAppViews(sessionId) {
+      return (seed.mcpAppViewsBySession?.[sessionId] ?? []).map((v) => ({ ...v }));
+    },
+    async openMcpAppLink(url) {
+      await seed.onOpenMcpAppLink?.(url);
+      return url;
     },
     async listMcpServers(projectId) {
       const userList = Array.from(userMcpServers.values()).map((s) => ({

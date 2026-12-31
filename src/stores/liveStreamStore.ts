@@ -1,5 +1,9 @@
 import { create, type StoreApi, type UseBoundStore } from "zustand";
-import type { AttachedImageView, ModeProgressEvent_Deserialize } from "../bindings/tauri";
+import type {
+  AttachedImageView,
+  McpAppViewSummary_Serialize,
+  ModeProgressEvent_Deserialize,
+} from "../bindings/tauri";
 import {
   type ActiveStreamState,
   createEmptyStreamState,
@@ -9,6 +13,7 @@ import {
 export interface LiveStreamState {
   streamingBySession: Record<string, ActiveStreamState>;
   toolEventsBySession: Record<string, ToolActivityItem[]>;
+  liveMcpAppsBySession: Record<string, McpAppViewSummary_Serialize[]>;
   arenaLiveProgress: ModeProgressEvent_Deserialize | null;
   arenaLiveProgressBySession: Record<string, ModeProgressEvent_Deserialize>;
   persistentLiveBySession: Record<string, ModeProgressEvent_Deserialize>;
@@ -31,6 +36,7 @@ export interface LiveStreamActions {
     sessionId: string,
     updater: (existing: ToolActivityItem[]) => ToolActivityItem[],
   ) => void;
+  recordLiveMcpAppView: (view: McpAppViewSummary_Serialize) => void;
   recordInjectedUserMessage: (
     sessionId: string,
     payload: { id: string; text: string; attachments: AttachedImageView[] },
@@ -54,6 +60,7 @@ export type LiveStreamStoreHook = UseBoundStore<StoreApi<LiveStreamStore>>;
 const INITIAL_LIVE_STREAM_STATE: LiveStreamState = {
   streamingBySession: {},
   toolEventsBySession: {},
+  liveMcpAppsBySession: {},
   arenaLiveProgress: null,
   arenaLiveProgressBySession: {},
   persistentLiveBySession: {},
@@ -68,6 +75,10 @@ export function createLiveStreamStore(): LiveStreamStoreHook {
       set((state) => ({
         toolEventsBySession: {
           ...state.toolEventsBySession,
+          [sessionId]: [],
+        },
+        liveMcpAppsBySession: {
+          ...state.liveMcpAppsBySession,
           [sessionId]: [],
         },
         streamingBySession: {
@@ -250,6 +261,21 @@ export function createLiveStreamStore(): LiveStreamStoreHook {
       });
     },
 
+    recordLiveMcpAppView(view) {
+      set((state) => {
+        const existing = state.liveMcpAppsBySession[view.sessionId] ?? [];
+        const idx = existing.findIndex((item) => item.toolCallId === view.toolCallId);
+        const next =
+          idx >= 0 ? existing.map((item, i) => (i === idx ? view : item)) : [...existing, view];
+        return {
+          liveMcpAppsBySession: {
+            ...state.liveMcpAppsBySession,
+            [view.sessionId]: next,
+          },
+        };
+      });
+    },
+
     clearSessionLiveState(sessionId, options) {
       const removeEntry = options?.removeEntry ?? false;
       const preserveErrorMessage = options?.preserveErrorMessage ?? null;
@@ -257,6 +283,7 @@ export function createLiveStreamStore(): LiveStreamStoreHook {
         if (removeEntry) {
           const { [sessionId]: _s, ...remainingStreams } = state.streamingBySession;
           const { [sessionId]: _te, ...remainingToolEvents } = state.toolEventsBySession;
+          const { [sessionId]: _ma, ...remainingMcpApps } = state.liveMcpAppsBySession;
           const { [sessionId]: removedArena, ...remainingArenaLive } =
             state.arenaLiveProgressBySession;
           const { [sessionId]: _p, ...remainingPersistentLive } = state.persistentLiveBySession;
@@ -268,6 +295,7 @@ export function createLiveStreamStore(): LiveStreamStoreHook {
           return {
             streamingBySession: remainingStreams,
             toolEventsBySession: remainingToolEvents,
+            liveMcpAppsBySession: remainingMcpApps,
             arenaLiveProgress: clearGlobalArena ? null : state.arenaLiveProgress,
             arenaLiveProgressBySession: remainingArenaLive,
             persistentLiveBySession: remainingPersistentLive,
@@ -279,6 +307,10 @@ export function createLiveStreamStore(): LiveStreamStoreHook {
         return {
           toolEventsBySession: {
             ...state.toolEventsBySession,
+            [sessionId]: [],
+          },
+          liveMcpAppsBySession: {
+            ...state.liveMcpAppsBySession,
             [sessionId]: [],
           },
           streamingBySession: {
@@ -303,6 +335,7 @@ export function createLiveStreamStore(): LiveStreamStoreHook {
       set({
         streamingBySession: {},
         toolEventsBySession: {},
+        liveMcpAppsBySession: {},
         arenaLiveProgress: null,
         arenaLiveProgressBySession: {},
         persistentLiveBySession: {},

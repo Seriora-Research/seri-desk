@@ -16,12 +16,14 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AttachedImageView,
   ChatMessageView_Serialize,
+  McpAppViewSummary_Serialize,
   MessagePartView_Serialize,
 } from "../../bindings/tauri";
 import { ArtifactPreviewModal } from "../../components/ArtifactPreviewModal";
 import { RelativeTime } from "../../lib/relativeTime";
 import { useAppSelector } from "../../stores/appStore";
 import { ConnectorIcon, formatIntegrationDisplayName } from "../connectors/ConnectorIcon";
+import { McpAppHostFrame } from "../mcp-apps/McpAppHostFrame";
 import {
   type ActiveStreamState,
   formatAccountRoutePill,
@@ -690,6 +692,7 @@ export const MessageBubble = memo(function MessageBubble({
         outputPreview: result ? (result.content.split("\n")[0] ?? result.content) : null,
         outputContent: result?.content ?? null,
         diff: result?.diff ?? null,
+        mcpApp: result?.mcpApp ?? null,
         denialKind: null,
         denialReason: isDenied ? (result?.content ?? null) : null,
       };
@@ -704,6 +707,7 @@ export const MessageBubble = memo(function MessageBubble({
         outputPreview: orphan.content.split("\n")[0] ?? orphan.content,
         outputContent: orphan.content,
         diff: orphan.diff ?? null,
+        mcpApp: orphan.mcpApp ?? null,
         denialKind: null,
         denialReason: null,
       });
@@ -906,6 +910,13 @@ export const MessageBubble = memo(function MessageBubble({
       ) : (
         turnMeta && <ReasoningDisclosure reasoning={turnMeta.reasoning} />
       )}
+      {computedToolActivities
+        .filter((item): item is ToolActivityItem & { mcpApp: McpAppViewSummary_Serialize } =>
+          Boolean(item.mcpApp),
+        )
+        .map((item) => (
+          <McpAppHostFrame key={item.mcpApp.id} view={item.mcpApp} />
+        ))}
       {displayAssistantText.length > 0 && <MarkdownContent content={displayAssistantText} />}
       <ImageAttachments images={resolvedImages} />
       <TurnFooter
@@ -1010,11 +1021,13 @@ const LiveTurnWorkDisclosure = memo(function LiveTurnWorkDisclosure({
 export const StreamingAssistantBubble = memo(function StreamingAssistantBubble({
   stream,
   toolEvents = [],
+  liveMcpApps = [],
   onOpenFile,
   onContentGrowth,
 }: {
   stream: ActiveStreamState;
   toolEvents?: readonly ToolActivityItem[];
+  liveMcpApps?: readonly McpAppViewSummary_Serialize[];
   onOpenFile?: (path: string) => void;
   onContentGrowth?: () => void;
 }) {
@@ -1048,6 +1061,9 @@ export const StreamingAssistantBubble = memo(function StreamingAssistantBubble({
           <ReasoningDisclosure reasoning={stream.reasoning} streaming={stream.turnActive} />
         )
       )}
+      {liveMcpApps.map((appView) => (
+        <McpAppHostFrame key={appView.id} view={appView} />
+      ))}
       {smoothedText.length > 0 ? (
         <MarkdownContent content={smoothedText} streaming={stream.turnActive} />
       ) : (
