@@ -17,6 +17,7 @@ pub enum ConnectorCategory {
     Knowledge,
     DevOps,
     Productivity,
+    Finance,
     Business,
     Design,
     Research,
