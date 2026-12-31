@@ -1042,7 +1042,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       todos: (todosBySession.get(sessionId) ?? []).map((t) => ({ ...t })),
       compactWindowStart: windowStart,
       estimatedWindowTokens: estimatePreviewTokens(sessionMessages, windowStart),
-      permissionMode: sessionPermissionModes.get(sessionId) ?? null,
+      permissionMode: resolveEffectiveSessionMode(sessionId),
     };
   };
 
@@ -1453,6 +1453,18 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   for (const [pid, pol] of Object.entries(seed.projectPermissionPolicies ?? {})) {
     projectPermissionPolicies.set(pid, clonePolicy(pol));
   }
+  const resolveEffectiveSessionMode = (sid: string): PermissionMode | null => {
+    const trimmed = sid.trim();
+    if (trimmed.length === 0) return null;
+    const direct = sessionPermissionModes.get(trimmed);
+    if (direct) return direct;
+    const session = sessions.get(trimmed);
+    if (session?.integrationThread?.kind === "bridge" && session.parentSessionId) {
+      return sessionPermissionModes.get(session.parentSessionId) ?? null;
+    }
+    return null;
+  };
+
   const sessionPermissionModes = new Map<string, PermissionMode>();
 
   const checkpointsBySession = new Map<string, CheckpointRecord[]>();
@@ -4856,8 +4868,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       return clonePolicy(globalPermissionPolicy);
     },
     async getSessionPermissionMode(sessionId) {
-      const sid = sessionId.trim();
-      return sid.length > 0 ? (sessionPermissionModes.get(sid) ?? null) : null;
+      return resolveEffectiveSessionMode(sessionId);
     },
     async setSessionPermissionMode(sessionId, mode) {
       const sid = sessionId.trim();
@@ -8291,6 +8302,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         allowedChannelIds?: string[];
         implicitPrivateOwner?: boolean;
         remoteApprovalsEnabled?: boolean;
+        respectChatPermissions?: boolean;
       } = {};
       if (existing) {
         try {
@@ -8325,6 +8337,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           allowedChannelIds: nextChannels,
           implicitPrivateOwner: Boolean(prevPolicy.implicitPrivateOwner),
           remoteApprovalsEnabled: prevPolicy.remoteApprovalsEnabled !== false,
+          respectChatPermissions: prevPolicy.respectChatPermissions !== false,
         }),
         createdAtMs: existing?.createdAtMs ?? now,
         updatedAtMs: now,

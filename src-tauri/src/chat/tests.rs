@@ -4151,6 +4151,7 @@ async fn bridge_attach_creates_real_session_link_and_preserves_other_project_par
         require_mention_in_channels: false,
         implicit_private_owner: false,
         remote_approvals_enabled: true,
+        respect_chat_permissions: true,
         parent_session_id: None,
         parent_sessions_by_project: std::collections::BTreeMap::new(),
     };

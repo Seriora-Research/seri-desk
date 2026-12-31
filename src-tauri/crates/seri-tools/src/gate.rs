@@ -53,6 +53,7 @@ pub enum TurnOrigin {
     LocalDesktop,
     ExternalConnector {
         connector_id: String,
+        respect_chat_permissions: bool,
     },
     Scheduled,
 }
@@ -60,6 +61,16 @@ pub enum TurnOrigin {
 impl TurnOrigin {
     pub fn is_external_connector(&self) -> bool {
         matches!(self, Self::ExternalConnector { .. })
+    }
+
+    pub fn is_strict_external_connector(&self) -> bool {
+        matches!(
+            self,
+            Self::ExternalConnector {
+                respect_chat_permissions: false,
+                ..
+            }
+        )
     }
 
     pub fn is_scheduled(&self) -> bool {
@@ -116,7 +127,7 @@ impl GateContext {
     }
 
     pub fn is_untrusted_constrained(&self) -> bool {
-        self.tainted_untrusted || self.turn_origin.is_external_connector()
+        self.tainted_untrusted || self.turn_origin.is_strict_external_connector()
     }
 
     pub fn record_human_approval(
@@ -752,7 +763,7 @@ fn evaluate_tool_call_with_kind(
 
     // Step 7: Policy & Mode evaluation with TurnOrigin / TurnTaint ceilings.
     let summary = summarize_call(tool_name, args_json, is_outside);
-    let external_origin = ctx.turn_origin.is_external_connector();
+    let external_origin = ctx.turn_origin.is_strict_external_connector();
     let scheduled_origin = ctx.turn_origin.is_scheduled();
     let untrusted_origin = external_origin || scheduled_origin;
     let tainted = ctx.tainted_untrusted;
@@ -1701,6 +1712,7 @@ mod tests {
         let ctx = GateContext::new(vec![workspace.path().to_path_buf()], policy).with_turn_origin(
             TurnOrigin::ExternalConnector {
                 connector_id: "telegram".to_string(),
+                respect_chat_permissions: false,
             },
         );
 
@@ -1926,6 +1938,7 @@ mod tests {
         let ext_ctx = GateContext::new(vec![workspace.path().to_path_buf()], ext_policy)
             .with_turn_origin(TurnOrigin::ExternalConnector {
                 connector_id: "telegram".to_string(),
+                respect_chat_permissions: false,
             });
         assert!(matches!(
             evaluate_connector_tool_call(&ext_ctx, conn_key, false, &json!({}), None),
@@ -2054,13 +2067,14 @@ mod tests {
             }
         ));
 
-        // External connector turns clamp Turbo back to Ask.
-        let ext_ctx = GateContext::new(vec![workspace.path().to_path_buf()], policy)
+        // Strict external connector turns clamp Turbo back to Ask.
+        let strict_ext_ctx = GateContext::new(vec![workspace.path().to_path_buf()], policy.clone())
             .with_turn_origin(TurnOrigin::ExternalConnector {
                 connector_id: "whatsapp".to_string(),
+                respect_chat_permissions: false,
             });
         assert!(matches!(
-            evaluate_tool_call(&ext_ctx, "shell", &json!({ "command": "ls" }), None),
+            evaluate_tool_call(&strict_ext_ctx, "shell", &json!({ "command": "ls" }), None),
             GateVerdict::NeedsApproval {
                 category: PermissionCategory::Shell,
                 ..
@@ -2068,7 +2082,7 @@ mod tests {
         ));
         assert!(matches!(
             evaluate_connector_tool_call(
-                &ext_ctx,
+                &strict_ext_ctx,
                 "conn_cloudflare_execute@abc123",
                 false,
                 &json!({}),
@@ -2077,6 +2091,120 @@ mod tests {
             GateVerdict::NeedsApproval {
                 category: PermissionCategory::ConnectorWrite,
                 allow_project_grant: false,
+                ..
+            }
+        ));
+
+        // Paired-owner bridges configured to respect chat permissions honor Turbo (including
+        // outside-project access and browser_open/web_fetch) while keeping non-bypassable rails.
+        let mut trusted_ext_ctx = GateContext::new(vec![workspace.path().to_path_buf()], policy)
+            .with_turn_origin(TurnOrigin::ExternalConnector {
+                connector_id: "discord".to_string(),
+                respect_chat_permissions: true,
+            });
+        trusted_ext_ctx.mark_tainted_untrusted();
+        assert_eq!(
+            evaluate_tool_call(
+                &trusted_ext_ctx,
+                "browser_open",
+                &json!({ "url": "https://www.google.com/search?q=temperatura" }),
+                None,
+            ),
+            GateVerdict::Allow
+        );
+        assert_eq!(
+            evaluate_tool_call(
+                &trusted_ext_ctx,
+                "read_file",
+                &json!({ "path": outside_file.to_string_lossy() }),
+                None,
+            ),
+            GateVerdict::Allow
+        );
+        assert_eq!(
+            evaluate_tool_call(
+                &trusted_ext_ctx,
+                "write_file",
+                &json!({ "path": outside_file.to_string_lossy() }),
+                None,
+            ),
+            GateVerdict::Allow
+        );
+        assert_eq!(
+            evaluate_tool_call(
+                &trusted_ext_ctx,
+                "shell",
+                &json!({ "command": "cargo test" }),
+                None,
+            ),
+            GateVerdict::Allow
+        );
+        assert!(matches!(
+            evaluate_tool_call(
+                &trusted_ext_ctx,
+                "shell",
+                &json!({ "command": "rm -rf /" }),
+                None,
+            ),
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+        assert!(matches!(
+            evaluate_tool_call(
+                &trusted_ext_ctx,
+                "browser_open",
+                &json!({ "url": "http://169.254.169.254/latest/meta-data/" }),
+                None,
+            ),
+            GateVerdict::Deny {
+                kind: DenialKind::Containment,
+                ..
+            }
+        ));
+        assert!(matches!(
+            evaluate_tool_call(
+                &trusted_ext_ctx,
+                "read_file",
+                &json!({ "path": workspace.path().join(".env").to_string_lossy() }),
+                None,
+            ),
+            GateVerdict::Deny {
+                kind: DenialKind::Blocked,
+                ..
+            }
+        ));
+
+        // Paired-owner bridges in Auto mode honor category Allow rules and still tighten on taint.
+        let mut auto_bridge_policy = auto_policy();
+        auto_bridge_policy.web_fetch = CategoryAction::Allow;
+        let mut auto_ext_ctx =
+            GateContext::new(vec![workspace.path().to_path_buf()], auto_bridge_policy)
+                .with_turn_origin(TurnOrigin::ExternalConnector {
+                    connector_id: "discord".to_string(),
+                    respect_chat_permissions: true,
+                });
+        assert_eq!(
+            evaluate_tool_call(
+                &auto_ext_ctx,
+                "browser_open",
+                &json!({ "url": "https://example.com" }),
+                None,
+            ),
+            GateVerdict::Allow
+        );
+        auto_ext_ctx.mark_tainted_untrusted();
+        assert!(matches!(
+            evaluate_tool_call(
+                &auto_ext_ctx,
+                "browser_open",
+                &json!({ "url": "https://example.com/next" }),
+                None,
+            ),
+            GateVerdict::NeedsApproval {
+                category: PermissionCategory::WebFetch,
+                allow_project_grant: true,
                 ..
             }
         ));

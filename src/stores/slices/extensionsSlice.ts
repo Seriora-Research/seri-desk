@@ -556,8 +556,16 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
         state.projectPermissionPolicyByProject[state.activeProjectId] ??
         state.globalPermissionPolicy
       ).mode;
-      const override = mode === null || mode === settingsMode ? null : mode;
       const sessionId = state.activeSessionId;
+      const activeSession = sessionId ? (state.sessionsById[sessionId] ?? null) : null;
+      const bridgeParentId =
+        activeSession?.integrationThread?.kind === "bridge"
+          ? (activeSession.parentSessionId ?? null)
+          : null;
+      const inheritedMode =
+        (bridgeParentId ? state.sessionPermissionModeBySession[bridgeParentId] : null) ??
+        settingsMode;
+      const override = mode === null || (!bridgeParentId && mode === inheritedMode) ? null : mode;
 
       if (!sessionId) {
         set({ draftPermissionMode: override });
@@ -574,12 +582,33 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       }));
       try {
         const saved = await client.setSessionPermissionMode(sessionId, override);
-        set((curr) => ({
-          sessionPermissionModeBySession: {
+        const childBridgeIds = Object.values(get().sessionsById)
+          .filter((s) => s.parentSessionId === sessionId && s.integrationThread?.kind === "bridge")
+          .map((s) => s.id);
+        const childUpdates = await Promise.all(
+          childBridgeIds.map(async (childId) => {
+            try {
+              const childMode = await client.getSessionPermissionMode(childId);
+              return [childId, childMode] as const;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        set((curr) => {
+          const nextMap = {
             ...curr.sessionPermissionModeBySession,
             [sessionId]: saved,
-          },
-        }));
+          };
+          for (const entry of childUpdates) {
+            if (entry) {
+              nextMap[entry[0]] = entry[1];
+            }
+          }
+          return {
+            sessionPermissionModeBySession: nextMap,
+          };
+        });
         return saved ?? settingsMode;
       } catch (err) {
         set((curr) => ({

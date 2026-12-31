@@ -1169,8 +1169,34 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
             .iter()
             .filter_map(|m| m.from_session_id.as_deref())
             .filter_map(|sid| state.db.get_session(sid).ok().flatten())
-            .find_map(|s| s.integration_thread.map(|it| it.connector_id))
-            .map(|connector_id| seri_tools::TurnOrigin::ExternalConnector { connector_id })
+            .find_map(|s| s.integration_thread)
+            .map(|it| {
+                let respect_chat_permissions = it.kind
+                    == seri_storage::models::IntegrationThreadKind::Bridge
+                    && it
+                        .account_id
+                        .as_deref()
+                        .and_then(|account_id| {
+                            state
+                                .db
+                                .list_connector_bindings_for_account(account_id)
+                                .ok()
+                        })
+                        .and_then(|bindings| {
+                            bindings.into_iter().find(|b| {
+                                b.kind == seri_storage::models::ConnectorBindingKind::Channel
+                            })
+                        })
+                        .map(|b| {
+                            seri_connectors::BridgeRoutingPolicy::from_json(&b.routing_policy_json)
+                                .respect_chat_permissions
+                        })
+                        .unwrap_or(false);
+                seri_tools::TurnOrigin::ExternalConnector {
+                    connector_id: it.connector_id,
+                    respect_chat_permissions,
+                }
+            })
             .unwrap_or_default();
 
         let bg_state = state.clone();
