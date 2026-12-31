@@ -54,7 +54,8 @@ pub use hooks::{
     HOOK_VETO_EXIT_CODE, MAX_HOOK_TIMEOUT_MS, MIN_HOOK_TIMEOUT_MS,
 };
 pub use injection_scan::{
-    scan_for_injection, strip_invisible_unicode, InjectionCategory, InjectionHit,
+    load_sanitized_agents_md, scan_context_file_for_injection, scan_for_injection,
+    strip_invisible_unicode, InjectionCategory, InjectionHit,
 };
 pub use mcp::{
     approve_mcp_server, approve_stdio_server, cache_server_catalog, canonical_json_string,

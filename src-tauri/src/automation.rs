@@ -5,19 +5,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, claim_due_schedules,
     create_validated_schedule, current_local_date, current_local_timezone_offset,
-    detect_git_branch, detect_user_home_dir, load_agents_md, mark_run_firing, pause_schedule,
+    detect_git_branch, detect_user_home_dir, escape_xml_attr, mark_run_firing, pause_schedule,
     prune_old_runs, record_run_outcome, recover_and_skip_missed_schedules,
-    recover_on_tick_if_wake_jump, resume_schedule, run_turn_with_guard, trigger_schedule_now,
-    update_validated_schedule, ClaimedScheduleRun, ConversationArchive, DoneReason, InterruptGate,
-    MaxDuration, NoopToolExecutor, PromptMode, PromptTiers, ProviderModelStreamer,
-    ProviderSummaryGenerator, RunFailureKind, RunOutcome, RunTelemetry, RuntimePromptContext,
-    ScheduledToolExecutor, ToolExecutor, TurnConfig, TurnContext, DEFAULT_WAKE_JUMP_THRESHOLD_MS,
+    recover_on_tick_if_wake_jump, resume_schedule, run_turn_with_guard, sanitize_untrusted_text,
+    trigger_schedule_now, update_validated_schedule, ClaimedScheduleRun, ConversationArchive,
+    DoneReason, InterruptGate, MaxDuration, NoopToolExecutor, PromptMode, PromptTiers,
+    ProviderModelStreamer, ProviderSummaryGenerator, RunFailureKind, RunOutcome, RunTelemetry,
+    RuntimePromptContext, ScheduledToolExecutor, ToolExecutor, TurnConfig, TurnContext,
+    DEFAULT_WAKE_JUMP_THRESHOLD_MS,
 };
 use seri_extensions::{
-    connector_action_target_path, discover_hook_dirs, normalize_dir_key, redact_mcp_text,
-    render_always_rules_tier, scan_for_injection, strip_invisible_unicode, verify_tool_fingerprint,
-    HookRunner, HooksTrustManager, HooksTrustStatusView, StagedConnectorActionPayload,
-    CONNECTOR_ACTION_TTL_MS,
+    connector_action_target_path, discover_hook_dirs, load_sanitized_agents_md, normalize_dir_key,
+    redact_mcp_text, render_always_rules_tier, scan_for_injection, strip_invisible_unicode,
+    verify_tool_fingerprint, HookRunner, HooksTrustManager, HooksTrustStatusView,
+    StagedConnectorActionPayload, CONNECTOR_ACTION_TTL_MS,
 };
 use seri_providers::{
     CatalogService, ChatMessage, ContentPart, CredentialKind, MessageRole, ProviderRegistry,
@@ -1162,9 +1163,11 @@ impl ToolExecutor for ScheduledConnectorToolExecutor {
                                 hit.reason
                             ),
                         };
+                        let safe_body = sanitize_untrusted_text(&redacted);
                         let wrapped = format!(
-                            "<mcp_tool_output server=\"{}\" tool=\"{}\" untrusted=\"true\">\n{}{}\n</mcp_tool_output>",
-                            entry.spec.name, entry.original_name, advisory, redacted
+                            "{advisory}<mcp_tool_output server=\"{}\" tool=\"{}\" untrusted=\"true\">\n{safe_body}\n</mcp_tool_output>",
+                            escape_xml_attr(&entry.spec.name),
+                            escape_xml_attr(&entry.original_name)
                         );
                         if call_res.is_error {
                             seri_core::ToolExecutionOutcome::Error { message: wrapped }
@@ -2002,7 +2005,7 @@ async fn run_scheduled_turn_inner(
         .unwrap_or_default();
     crate::extensions::merge_user_mcp_servers(state, &mut effective_extensions.mcp_servers);
 
-    let agents_md = load_agents_md(&workspace_roots);
+    let agents_md = load_sanitized_agents_md(&workspace_roots);
     let always_rules_tier = render_always_rules_tier(&effective_extensions.rules);
     let session_context = [
         agents_md.as_deref().unwrap_or_default().trim(),

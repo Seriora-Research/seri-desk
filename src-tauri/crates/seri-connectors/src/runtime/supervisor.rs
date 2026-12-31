@@ -1451,7 +1451,8 @@ async fn handle_inbound_message(
 
     let _ = session.send_typing(&target).await;
 
-    // Prompt hygiene: strip invisible Unicode, scan for injection, wrap in spotlighted envelope.
+    // Prompt hygiene: strip invisible Unicode, scan for injection, sanitize control tags/tokens,
+    // escape XML attributes, and wrap in spotlighted envelope.
     let clean_text = strip_invisible_unicode(&message_body);
     let advisory = match scan_for_injection(&clean_text) {
         Ok(()) => String::new(),
@@ -1460,13 +1461,13 @@ async fn handle_inbound_message(
             hit.reason
         ),
     };
+    let safe_body = seri_core::sanitize_untrusted_text(&clean_text);
     let sender_label = env.sender_display_name.as_deref().unwrap_or(&env.sender_id);
     let wrapped_prompt = format!(
-        "{advisory}<external_message connector=\"{}\" chat=\"{}\" sender=\"{}\" untrusted=\"true\">\n{}\n</external_message>",
-        env.connector_id,
-        env.external_chat_id,
-        sender_label,
-        clean_text.replace("</external_message>", "<\\/external_message>")
+        "{advisory}<external_message connector=\"{}\" chat=\"{}\" sender=\"{}\" untrusted=\"true\">\n{safe_body}\n</external_message>",
+        seri_core::escape_xml_attr(&env.connector_id),
+        seri_core::escape_xml_attr(&env.external_chat_id),
+        seri_core::escape_xml_attr(sender_label)
     );
 
     let turn_cancel = parent_cancel.child_token();

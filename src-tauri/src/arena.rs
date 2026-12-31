@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use seri_core::{
     build_stable_tier, build_system_prompt, build_volatile_tier, current_local_date,
-    current_local_timezone_offset, detect_git_branch, load_agents_md, run_ephemeral_loop,
-    AcpPromptBlock, AcpSessionNewParams, AcpSessionUpdate, ConversationArchive, DoneReason,
-    ExecutionModeRegistry, ExecutionModeSpec, IsolationLevel, ModeLaneState, ModeLaneStatus,
-    ModeProgressEvent, ModelStreamer, PromptMode, PromptTiers, ProviderModelStreamer,
-    ProviderSummaryGenerator, RuntimePromptContext, SummaryGenerator, SummaryRequest,
-    TrajectoryTurnMeta, TurnConfig, TurnContext, TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
+    current_local_timezone_offset, detect_git_branch, run_ephemeral_loop, AcpPromptBlock,
+    AcpSessionNewParams, AcpSessionUpdate, ConversationArchive, DoneReason, ExecutionModeRegistry,
+    ExecutionModeSpec, IsolationLevel, ModeLaneState, ModeLaneStatus, ModeProgressEvent,
+    ModelStreamer, PromptMode, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
+    RuntimePromptContext, SummaryGenerator, SummaryRequest, TrajectoryTurnMeta, TurnConfig,
+    TurnContext, TurnEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
 };
+use seri_extensions::load_sanitized_agents_md;
 use seri_providers::{
     classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, MessageRole,
     StallConfig, StreamRequest, TokenUsage, TurnExecutionOptions,
@@ -2150,7 +2151,7 @@ fn build_arena_system_prompt(
     workspace_roots: &[PathBuf],
     isolation: IsolationLevel,
 ) -> String {
-    let agents_md = load_agents_md(workspace_roots);
+    let agents_md = load_sanitized_agents_md(workspace_roots);
     let git_branch = detect_git_branch(workspace_roots);
     let local_date = current_local_date();
     let local_tz = current_local_timezone_offset();
