@@ -412,32 +412,61 @@ pub async fn prune_orphan_worktrees(state: State<'_, AppState>) -> Result<u32, S
     run_blocking(&state, move |state| prune_orphan_worktrees_impl(&state)).await
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    state.turns.cancel_session(&id);
-    state.message_queue.clear_session(&id);
-    state.interrupts.cancel_session(&id).await;
-    state.set_compaction_hold(&id, None);
-    state.stop_browser_screencast_task(&id).await;
-    state.browser.close_session(&id).await;
-    state.terminals.close_for_session(&id).await;
-    run_blocking(&state, move |state| {
-        cleanup_session_worktree_best_effort(&state, &id);
-        delete_session_permission_mode(&state.db, &id);
-        if state
-            .db
-            .delete_session(&id)
-            .map_err(|err| err.to_string())?
-        {
-            state
-                .artifacts
-                .delete_session_artifacts(&id)
-                .map_err(|err| err.to_string())?;
+pub(crate) async fn delete_session_impl(state: &AppState, id: &str) -> Result<(), String> {
+    let target_id = id.trim().to_string();
+    let child_ids = {
+        let app_state = state.clone();
+        let tid = target_id.clone();
+        tokio::task::spawn_blocking(move || {
+            app_state
+                .db
+                .list_all_child_integration_thread_ids(&tid)
+                .map_err(|err| err.to_string())
+        })
+        .await
+        .map_err(|err| format!("Background task failed: {err}"))??
+    };
+
+    let mut sessions_to_delete = child_ids;
+    sessions_to_delete.push(target_id);
+
+    for sid in &sessions_to_delete {
+        state.turns.cancel_session(sid);
+        state.message_queue.clear_session(sid);
+        state.interrupts.cancel_session(sid).await;
+        state.set_compaction_hold(sid, None);
+        state.stop_browser_screencast_task(sid).await;
+        state.browser.close_session(sid).await;
+        state.terminals.close_for_session(sid).await;
+    }
+
+    let app_state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        for sid in &sessions_to_delete {
+            cleanup_session_worktree_best_effort(&app_state, sid);
+            delete_session_permission_mode(&app_state.db, sid);
+            let _ = app_state.db.delete_schedules_for_target_session(sid);
+            if app_state
+                .db
+                .delete_session(sid)
+                .map_err(|err| err.to_string())?
+            {
+                app_state
+                    .artifacts
+                    .delete_session_artifacts(sid)
+                    .map_err(|err| err.to_string())?;
+            }
         }
         Ok(())
     })
     .await
+    .map_err(|err| format!("Background task failed: {err}"))?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    delete_session_impl(&state, &id).await
 }
 
 #[tauri::command]

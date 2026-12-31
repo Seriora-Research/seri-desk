@@ -20,14 +20,14 @@ use seri_storage::Database;
 use tauri::AppHandle;
 
 use crate::chat::{
-    attach_session_image_impl, cancel_turn_impl, cleanup_session_worktree_best_effort,
-    compact_session_impl, create_agent_session_impl, enqueue_chat_message_impl, fork_session_impl,
-    generate_session_title_impl, list_checkpoints_impl, list_queued_messages_impl,
-    list_session_mail_activity_impl, list_session_mail_impl, load_session_transcript_impl,
-    pop_next_queued_message_impl, remove_queued_message_impl, resolve_interrupt_impl,
-    send_chat_message_impl, send_queued_message_early_impl, send_session_mail_impl,
-    update_queued_message_impl, update_session_title_impl, CreateAgentSessionRequest,
-    EnqueueChatMessageInput, GenerateSessionTitleInput, SendChatInput, SendSessionMailRequest,
+    attach_session_image_impl, cancel_turn_impl, compact_session_impl, create_agent_session_impl,
+    enqueue_chat_message_impl, fork_session_impl, generate_session_title_impl,
+    list_checkpoints_impl, list_queued_messages_impl, list_session_mail_activity_impl,
+    list_session_mail_impl, load_session_transcript_impl, pop_next_queued_message_impl,
+    remove_queued_message_impl, resolve_interrupt_impl, send_chat_message_impl,
+    send_queued_message_early_impl, send_session_mail_impl, update_queued_message_impl,
+    update_session_title_impl, CreateAgentSessionRequest, EnqueueChatMessageInput,
+    GenerateSessionTitleInput, SendChatInput, SendSessionMailRequest,
 };
 use crate::commands::{
     app_info, get_model_visibility_impl, list_catalog_models_impl, UpdateSessionRouteInput,
@@ -45,9 +45,7 @@ use crate::extensions::{
     list_plugins_impl, list_session_plans_impl, reject_review_proposal_impl,
     save_memory_content_impl,
 };
-use crate::permissions::{
-    delete_session_permission_mode, get_permission_policy_impl, get_session_permission_mode_impl,
-};
+use crate::permissions::{get_permission_policy_impl, get_session_permission_mode_impl};
 use crate::recovery::get_recovery_state_impl;
 use crate::settings::{get_subagent_role_routes_impl, get_web_search_config_impl};
 use crate::state::AppState;
@@ -333,23 +331,7 @@ async fn dispatch_remote_rpc(
         }
         "delete_session" => {
             let id: String = req_field(&params, "id")?;
-            state.turns.cancel_session(&id);
-            state.message_queue.clear_session(&id);
-            state.interrupts.cancel_session(&id).await;
-            state.set_compaction_hold(&id, None);
-            state.stop_browser_screencast_task(&id).await;
-            state.browser.close_session(&id).await;
-            blocking(&state, move |s| {
-                cleanup_session_worktree_best_effort(&s, &id);
-                delete_session_permission_mode(&s.db, &id);
-                if s.db.delete_session(&id).map_err(|err| err.to_string())? {
-                    s.artifacts
-                        .delete_session_artifacts(&id)
-                        .map_err(|err| err.to_string())?;
-                }
-                Ok(())
-            })
-            .await?;
+            crate::commands::delete_session_impl(&state, &id).await?;
             Ok(Value::Null)
         }
         "load_session_transcript" => {

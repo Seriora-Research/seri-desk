@@ -866,4 +866,49 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     expect(within(modal).getByTestId("attach-connector-option-linear")).toBeInTheDocument();
     expect(within(modal).getByTestId("attach-connector-option-sentry")).toBeInTheDocument();
   });
+
+  it("removes attached child integration sub-threads from store when parent session is deleted", async () => {
+    const client = createPreviewClient();
+    const project = await client.createProject({
+      name: "Cascade UI Workspace",
+      roots: ["/workspace/cascade"],
+    });
+    const parent = await client.createSession({
+      projectId: project.id,
+      title: "Parent With Child",
+    });
+    const child = await client.attachIntegrationThread({
+      parentSessionId: parent.id,
+      connectorId: "linear",
+      accountId: null,
+      scopeLabel: "Linear Child",
+      scopedToolsOnly: true,
+      readOnly: true,
+      watchIntervalMins: null,
+      modelProvider: null,
+      modelId: null,
+      credentialKind: null,
+      credentialId: null,
+      reasoningEffort: null,
+      externalChatId: null,
+      externalThreadId: null,
+    });
+
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+    await store.getState().selectProject(project.id);
+    expect(store.getState().sessionsByProject[project.id]?.some((s) => s.id === child.id)).toBe(
+      true,
+    );
+
+    const deleted = await store.getState().deleteSession(parent.id);
+    expect(deleted).toBe(true);
+    expect(store.getState().sessionsByProject[project.id]?.some((s) => s.id === parent.id)).toBe(
+      false,
+    );
+    expect(store.getState().sessionsByProject[project.id]?.some((s) => s.id === child.id)).toBe(
+      false,
+    );
+    expect(store.getState().sessionsById[child.id]).toBeUndefined();
+  });
 });

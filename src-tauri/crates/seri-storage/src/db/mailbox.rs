@@ -426,8 +426,8 @@ impl Database {
             "INSERT INTO session_mailbox (
                 id, project_id, from_session_id, to_session_id, kind,
                 hop_depth, correlation_id, body, context_refs_json,
-                status, created_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'unread', ?10)",
+                is_tainted, status, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'unread', ?11)",
         )?
         .execute(params![
             id,
@@ -439,6 +439,7 @@ impl Database {
             correlation_id,
             redacted_body,
             refs_json,
+            i64::from(input.is_tainted),
             now,
         ])?;
 
@@ -447,7 +448,7 @@ impl Database {
                 "SELECT m.id, m.project_id, m.from_session_id, sf.agent_name, sf.title,
                         m.to_session_id, st.agent_name, st.title,
                         m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
-                        m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
+                        m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms, m.is_tainted
                  FROM session_mailbox m
                  LEFT JOIN sessions sf ON sf.id = m.from_session_id
                  LEFT JOIN sessions st ON st.id = m.to_session_id
@@ -470,7 +471,7 @@ impl Database {
             "SELECT m.id, m.project_id, m.from_session_id, sf.agent_name, sf.title,
                     m.to_session_id, st.agent_name, st.title,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
-                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
+                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms, m.is_tainted
              FROM session_mailbox m
              LEFT JOIN sessions sf ON sf.id = m.from_session_id
              LEFT JOIN sessions st ON st.id = m.to_session_id
@@ -501,15 +502,15 @@ impl Database {
             "SELECT m.id, m.project_id, m.from_session_id, sf.agent_name, sf.title,
                     m.to_session_id, st.agent_name, st.title,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
-                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
+                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms, m.is_tainted
              FROM (
                  SELECT row_ord, id, project_id, from_session_id, to_session_id, kind,
                         hop_depth, correlation_id, body, context_refs_json,
-                        status, created_at_ms, delivered_at_ms, processed_at_ms
+                        status, created_at_ms, delivered_at_ms, processed_at_ms, is_tainted
                  FROM (
                      SELECT rowid AS row_ord, id, project_id, from_session_id, to_session_id, kind,
                             hop_depth, correlation_id, body, context_refs_json,
-                            status, created_at_ms, delivered_at_ms, processed_at_ms
+                            status, created_at_ms, delivered_at_ms, processed_at_ms, is_tainted
                      FROM session_mailbox
                      WHERE to_session_id = ?1
                      ORDER BY created_at_ms ASC, rowid ASC
@@ -518,11 +519,11 @@ impl Database {
                  UNION ALL
                  SELECT row_ord, id, project_id, from_session_id, to_session_id, kind,
                         hop_depth, correlation_id, body, context_refs_json,
-                        status, created_at_ms, delivered_at_ms, processed_at_ms
+                        status, created_at_ms, delivered_at_ms, processed_at_ms, is_tainted
                  FROM (
                      SELECT rowid AS row_ord, id, project_id, from_session_id, to_session_id, kind,
                             hop_depth, correlation_id, body, context_refs_json,
-                            status, created_at_ms, delivered_at_ms, processed_at_ms
+                            status, created_at_ms, delivered_at_ms, processed_at_ms, is_tainted
                      FROM session_mailbox
                      WHERE from_session_id = ?1 AND to_session_id != ?1
                      ORDER BY created_at_ms ASC, rowid ASC
@@ -568,7 +569,7 @@ impl Database {
             "SELECT m.id, m.project_id, m.from_session_id, sf.agent_name, sf.title,
                     m.to_session_id, st.agent_name, st.title,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
-                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
+                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms, m.is_tainted
              FROM session_mailbox m
              LEFT JOIN sessions sf ON sf.id = m.from_session_id
              LEFT JOIN sessions st ON st.id = m.to_session_id
@@ -641,7 +642,7 @@ impl Database {
             "SELECT m.id, m.project_id, m.from_session_id, sf.agent_name, sf.title,
                     m.to_session_id, st.agent_name, st.title,
                     m.kind, m.hop_depth, m.correlation_id, m.body, m.context_refs_json,
-                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms
+                    m.status, m.created_at_ms, m.delivered_at_ms, m.processed_at_ms, m.is_tainted
              FROM session_mailbox m
              LEFT JOIN sessions sf ON sf.id = m.from_session_id
              LEFT JOIN sessions st ON st.id = m.to_session_id
@@ -670,6 +671,8 @@ fn map_session_mail_row(row: &Row<'_>) -> rusqlite::Result<SessionMailRecord> {
     let status =
         MailboxMessageStatus::from_db_str(&status_raw).unwrap_or(MailboxMessageStatus::Unread);
 
+    let is_tainted: i64 = row.get(17)?;
+
     Ok(SessionMailRecord {
         id: row.get(0)?,
         project_id: row.get(1)?,
@@ -684,6 +687,7 @@ fn map_session_mail_row(row: &Row<'_>) -> rusqlite::Result<SessionMailRecord> {
         correlation_id: row.get(10)?,
         body: row.get(11)?,
         context_refs,
+        is_tainted: is_tainted != 0,
         status,
         created_at_ms: row.get(14)?,
         delivered_at_ms: row.get(15)?,

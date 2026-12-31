@@ -3454,6 +3454,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         correlationId: nextId("corr"),
         body: input.body.trim(),
         contextRefs: input.contextRefs ?? [],
+        isTainted: false,
         status: "unread",
         createdAtMs: now,
         deliveredAtMs: null,
@@ -3541,16 +3542,24 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       return 0;
     },
     async deleteSession(id) {
-      activeTurnControllers.get(id)?.abort();
-      activeTurnControllers.delete(id);
-      activeTurnEventForwarders.delete(id);
-      queuedMessagesBySession.delete(id);
-      compactWindowStarts.delete(id);
-      sessionPermissionModes.delete(id);
-      sessions.delete(id);
-      for (const key of Array.from(attachedImages.keys())) {
-        if (key.startsWith(`${id}::`)) {
-          attachedImages.delete(key);
+      const idsToDelete = [
+        ...Array.from(sessions.values())
+          .filter((s) => s.integrationThread != null && s.parentSessionId === id)
+          .map((s) => s.id),
+        id,
+      ];
+      for (const sid of idsToDelete) {
+        activeTurnControllers.get(sid)?.abort();
+        activeTurnControllers.delete(sid);
+        activeTurnEventForwarders.delete(sid);
+        queuedMessagesBySession.delete(sid);
+        compactWindowStarts.delete(sid);
+        sessionPermissionModes.delete(sid);
+        sessions.delete(sid);
+        for (const key of Array.from(attachedImages.keys())) {
+          if (key.startsWith(`${sid}::`)) {
+            attachedImages.delete(key);
+          }
         }
       }
       for (let idx = messages.length - 1; idx >= 0; idx -= 1) {

@@ -155,30 +155,51 @@ pub fn delete_session_permission_mode(db: &Database, session_id: &str) {
     }
 }
 
+fn permission_mode_rank(mode: PermissionMode) -> u8 {
+    match mode {
+        PermissionMode::ReadOnly => 0,
+        PermissionMode::Ask => 1,
+        PermissionMode::Auto => 2,
+        PermissionMode::Turbo => 3,
+    }
+}
+
+fn more_restrictive_permission_mode(a: PermissionMode, b: PermissionMode) -> PermissionMode {
+    if permission_mode_rank(a) <= permission_mode_rank(b) {
+        a
+    } else {
+        b
+    }
+}
+
 pub fn load_effective_session_permission_mode(
     db: &Database,
     session_id: &str,
 ) -> Result<Option<PermissionMode>, String> {
-    if let Some(mode) = load_session_permission_mode(db, session_id)? {
-        return Ok(Some(mode));
-    }
-    if let Ok(Some(session)) = db.get_session(session_id) {
-        if session
-            .integration_thread
-            .as_ref()
-            .is_some_and(|meta| meta.kind == IntegrationThreadKind::Bridge)
-        {
-            if let Some(parent_id) = session
-                .parent_session_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-            {
-                return load_session_permission_mode(db, parent_id);
-            }
+    let explicit = load_session_permission_mode(db, session_id)?;
+    let Ok(Some(session)) = db.get_session(session_id) else {
+        return Ok(explicit);
+    };
+    let Some(meta) = session.integration_thread.as_ref() else {
+        return Ok(explicit);
+    };
+    let parent_mode = session
+        .parent_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|parent_id| load_session_permission_mode(db, parent_id))
+        .transpose()?
+        .flatten();
+
+    match (explicit, parent_mode, meta.kind) {
+        (Some(child), Some(parent), IntegrationThreadKind::McpThread) => {
+            Ok(Some(more_restrictive_permission_mode(child, parent)))
         }
+        (Some(child), _, _) => Ok(Some(child)),
+        (None, Some(parent), _) => Ok(Some(parent)),
+        (None, None, _) => Ok(None),
     }
-    Ok(None)
 }
 
 pub fn resolve_effective_policy_for_session(
@@ -187,8 +208,27 @@ pub fn resolve_effective_policy_for_session(
     session_id: &str,
 ) -> Result<PermissionPolicy, String> {
     let mut policy = resolve_effective_policy(db, project_id)?;
+    let project_default_mode = policy.mode;
     if let Some(session_mode) = load_effective_session_permission_mode(db, session_id)? {
         policy.mode = session_mode;
+    }
+    if let Ok(Some(session)) = db.get_session(session_id) {
+        if session
+            .integration_thread
+            .as_ref()
+            .is_some_and(|meta| meta.kind == IntegrationThreadKind::McpThread)
+        {
+            if let Some(parent_id) = session
+                .parent_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            {
+                let parent_effective_mode =
+                    load_session_permission_mode(db, parent_id)?.unwrap_or(project_default_mode);
+                policy.mode = more_restrictive_permission_mode(policy.mode, parent_effective_mode);
+            }
+        }
     }
     Ok(policy)
 }
@@ -441,6 +481,88 @@ mod tests {
                 .unwrap()
                 .mode,
             PermissionMode::Ask
+        );
+    }
+
+    #[test]
+    fn mcp_thread_inherits_parent_permission_mode_and_never_escalates_above_parent() {
+        let (_dir, state) = test_state();
+        let project = state
+            .db
+            .create_project(seri_storage::models::CreateProjectInput {
+                name: "Mcp Perm Test".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        update_permission_policy_impl(
+            &state,
+            Some(&project.id),
+            PermissionPolicy {
+                mode: PermissionMode::Auto,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let parent = state
+            .db
+            .create_session(seri_storage::models::CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Parent".to_string()),
+            })
+            .unwrap();
+        let mcp_child = state
+            .db
+            .create_integration_thread_session(seri_storage::models::CreateIntegrationThreadInput {
+                project_id: project.id.clone(),
+                parent_session_id: Some(parent.id.clone()),
+                title: Some("Upstash".to_string()),
+                connector_id: "upstash".to_string(),
+                account_id: None,
+                kind: IntegrationThreadKind::McpThread,
+                scope_label: "Upstash".to_string(),
+                scoped_tools_only: true,
+                read_only: false,
+                watch_interval_mins: None,
+                model_provider: None,
+                model_id: None,
+                credential_kind: None,
+                credential_id: None,
+                reasoning_effort: None,
+            })
+            .unwrap();
+
+        // Parent in Ask overrides project Auto; child inherits Ask.
+        set_session_permission_mode_impl(&state, &parent.id, Some(PermissionMode::Ask)).unwrap();
+        assert_eq!(
+            get_session_permission_mode_impl(&state, &mcp_child.id).unwrap(),
+            Some(PermissionMode::Ask)
+        );
+        assert_eq!(
+            resolve_effective_policy_for_session(&state.db, &project.id, &mcp_child.id)
+                .unwrap()
+                .mode,
+            PermissionMode::Ask
+        );
+
+        // Even if child explicitly requests Turbo, it is clamped to parent Ask.
+        set_session_permission_mode_impl(&state, &mcp_child.id, Some(PermissionMode::Turbo))
+            .unwrap();
+        assert_eq!(
+            resolve_effective_policy_for_session(&state.db, &project.id, &mcp_child.id)
+                .unwrap()
+                .mode,
+            PermissionMode::Ask
+        );
+
+        // Stricter child override (ReadOnly) is honored under parent Ask.
+        set_session_permission_mode_impl(&state, &mcp_child.id, Some(PermissionMode::ReadOnly))
+            .unwrap();
+        assert_eq!(
+            resolve_effective_policy_for_session(&state.db, &project.id, &mcp_child.id)
+                .unwrap()
+                .mode,
+            PermissionMode::ReadOnly
         );
     }
 }

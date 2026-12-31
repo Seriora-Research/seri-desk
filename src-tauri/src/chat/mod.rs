@@ -334,6 +334,7 @@ pub(crate) struct TurnOriginMeta {
     pub is_background_mailbox: bool,
     pub is_recovery_continuation: bool,
     pub tool_turn_origin: seri_tools::TurnOrigin,
+    pub start_tainted_untrusted: bool,
 }
 
 struct ActiveTurnJournalGuard {
@@ -1018,6 +1019,9 @@ where
             .set_turn_origin(origin.tool_turn_origin.clone())
             .await;
     }
+    if origin.start_tainted_untrusted {
+        tool_suite.mark_tainted_untrusted().await;
+    }
 
     let streamer = Arc::new(HydratingModelStreamer::new(
         ProviderModelStreamer::new(state.provider_client.clone(), target.adapter),
@@ -1159,6 +1163,12 @@ where
         .await
     };
 
+    let is_integration_subthread = session.integration_thread.is_some();
+    let scoped_integration_tools_only = session.integration_thread.as_ref().is_some_and(|meta| {
+        meta.kind == seri_storage::models::IntegrationThreadKind::McpThread
+            && meta.scoped_tools_only
+    });
+
     let agent_router = AgentToolRouter {
         app_state: state.clone(),
         base: tool_suite,
@@ -1167,6 +1177,9 @@ where
         emit_event: router_emit,
         plan_mode: input.plan_mode,
         read_only_mode: turn_read_only,
+        is_integration_subthread,
+        scoped_integration_tools_only,
+        turn_origin: origin.tool_turn_origin.clone(),
         skills: effective_extensions.skills,
         rule_injector: StdMutex::new(rule_injector),
         mcp: state.mcp.clone(),
@@ -1176,7 +1189,7 @@ where
         allow_automation_tools: !matches!(
             origin.tool_turn_origin,
             seri_tools::TurnOrigin::Scheduled
-        ),
+        ) && !is_integration_subthread,
         subagent_registry: Arc::new(subagent_registry),
         subagent_role_routes,
         subagent_route_resolver,
