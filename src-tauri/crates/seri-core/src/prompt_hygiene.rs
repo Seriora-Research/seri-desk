@@ -90,6 +90,7 @@ const HARNESS_CONTROL_TAGS: &[&str] = &[
     "connector_tool_output",
     "external_content",
     "external_message",
+    "mcp_app_context",
     "mcp_tool_output",
     "mid_turn_user_message",
     "project-rules",

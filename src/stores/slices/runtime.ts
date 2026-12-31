@@ -498,6 +498,7 @@ export function createStoreSliceContext(
             browserSplitOpen: isActiveSession ? true : state.browserSplitOpen,
             splitSessionId: isActiveSession ? null : state.splitSessionId,
             activeCodeFilePath: isActiveSession ? null : state.activeCodeFilePath,
+            activeMcpAppView: isActiveSession ? null : state.activeMcpAppView,
           };
         }
         return {
@@ -934,6 +935,10 @@ export function createStoreSliceContext(
         activeMainView: "chat",
         activeProjectId: targetProjectId,
         activeSessionId: sessionId,
+        activeMcpAppView:
+          state.activeMcpAppView && state.activeMcpAppView.sessionId === sessionId
+            ? state.activeMcpAppView
+            : null,
         checkpointsOpen: false,
         error: null,
       };

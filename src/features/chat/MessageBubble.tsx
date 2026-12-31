@@ -24,6 +24,7 @@ import { RelativeTime } from "../../lib/relativeTime";
 import { useAppSelector } from "../../stores/appStore";
 import { ConnectorIcon, formatIntegrationDisplayName } from "../connectors/ConnectorIcon";
 import { McpAppHostFrame } from "../mcp-apps/McpAppHostFrame";
+import { useMcpAppBridge } from "../mcp-apps/useMcpAppBridge";
 import {
   type ActiveStreamState,
   formatAccountRoutePill,
@@ -50,6 +51,15 @@ import {
 } from "./sessionMail";
 import { TurnWorkDisclosure } from "./ToolActivityCard";
 import { useSmoothedStreamText } from "./useSmoothedStreamText";
+
+const ConnectedMcpAppFrame = memo(function ConnectedMcpAppFrame({
+  view,
+}: {
+  view: McpAppViewSummary_Serialize;
+}) {
+  const bridge = useMcpAppBridge(view);
+  return <McpAppHostFrame view={view} {...bridge} />;
+});
 
 function SessionMailReplyHeader({ reply }: { reply: ParsedSessionMailReply }) {
   const activeProjectId = useAppSelector((s) => s.activeProjectId);
@@ -915,7 +925,7 @@ export const MessageBubble = memo(function MessageBubble({
           Boolean(item.mcpApp),
         )
         .map((item) => (
-          <McpAppHostFrame key={item.mcpApp.id} view={item.mcpApp} />
+          <ConnectedMcpAppFrame key={item.mcpApp.id} view={item.mcpApp} />
         ))}
       {displayAssistantText.length > 0 && <MarkdownContent content={displayAssistantText} />}
       <ImageAttachments images={resolvedImages} />
@@ -1062,7 +1072,7 @@ export const StreamingAssistantBubble = memo(function StreamingAssistantBubble({
         )
       )}
       {liveMcpApps.map((appView) => (
-        <McpAppHostFrame key={appView.id} view={appView} />
+        <ConnectedMcpAppFrame key={appView.id} view={appView} />
       ))}
       {smoothedText.length > 0 ? (
         <MarkdownContent content={smoothedText} streaming={stream.turnActive} />

@@ -164,6 +164,7 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
           splitSessionId: null,
           activeCodeFilePath: null,
           terminalSplitOpen: false,
+          activeMcpAppView: null,
           browserSplitDismissedBySession: nextDismissed,
         };
       });
@@ -797,6 +798,33 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
 
     async openMcpAppLink(url) {
       return client.openMcpAppLink(url);
+    },
+
+    openMcpAppSplit(view) {
+      set({
+        activeMainView: "chat",
+        activeMcpAppView: view,
+        browserSplitOpen: false,
+        activeCodeFilePath: null,
+        terminalSplitOpen: false,
+        splitSessionId: null,
+      });
+    },
+
+    closeMcpAppSplit() {
+      set({ activeMcpAppView: null });
+    },
+
+    async callMcpAppTool(viewId, toolName, argumentsJson) {
+      return client.callMcpAppTool(viewId, toolName, argumentsJson);
+    },
+
+    async updateMcpAppModelContext(viewId, contentText) {
+      await client.updateMcpAppModelContext(viewId, contentText);
+    },
+
+    async sanitizeMcpAppMessage(viewId, text) {
+      return client.sanitizeMcpAppMessage(viewId, text);
     },
 
     async saveUserMcpServer(projectId, input) {

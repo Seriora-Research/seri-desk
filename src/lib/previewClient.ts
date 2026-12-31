@@ -50,6 +50,7 @@ import type {
   LspLanguage,
   LspStatusOverview_Serialize,
   MarkReadOutcome,
+  McpAppToolCallResponse_Serialize,
   McpAppViewSummary_Serialize,
   McpRegistryServerEntry,
   McpServerStatusView,
@@ -242,6 +243,13 @@ export interface PreviewSeed {
   onUndoLastCheckpoint?: (sessionId: string) => RestoreOutcome | Promise<RestoreOutcome>;
   onOpenPathInOs?: (path: string) => void | Promise<void>;
   onOpenMcpAppLink?: (url: string) => void | Promise<void>;
+  onCallMcpAppTool?: (
+    viewId: string,
+    toolName: string,
+    argumentsJson: string,
+  ) => McpAppToolCallResponse_Serialize | Promise<McpAppToolCallResponse_Serialize>;
+  onUpdateMcpAppModelContext?: (viewId: string, contentText: string) => void | Promise<void>;
+  onSanitizeMcpAppMessage?: (viewId: string, text: string) => string | Promise<string>;
   mcpAppViewsBySession?: Record<string, McpAppViewSummary_Serialize[]>;
   onSaveLocalFileAs?: (
     projectId: string | null,
@@ -6063,6 +6071,26 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async openMcpAppLink(url) {
       await seed.onOpenMcpAppLink?.(url);
       return url;
+    },
+    async callMcpAppTool(viewId, toolName, argumentsJson) {
+      if (seed.onCallMcpAppTool) {
+        return seed.onCallMcpAppTool(viewId, toolName, argumentsJson);
+      }
+      return {
+        content: [{ type: "text", text: `Preview tool call: ${toolName}` }],
+        structuredContent: null,
+        _meta: null,
+        isError: false,
+      };
+    },
+    async updateMcpAppModelContext(viewId, contentText) {
+      await seed.onUpdateMcpAppModelContext?.(viewId, contentText);
+    },
+    async sanitizeMcpAppMessage(viewId, text) {
+      if (seed.onSanitizeMcpAppMessage) {
+        return seed.onSanitizeMcpAppMessage(viewId, text);
+      }
+      return text;
     },
     async listMcpServers(projectId) {
       const userList = Array.from(userMcpServers.values()).map((s) => ({

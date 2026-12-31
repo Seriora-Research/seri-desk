@@ -109,6 +109,9 @@ export const commands = {
 	listMcpServers: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView_Serialize[]>("list_mcp_servers", { projectId }, options),
 	listSessionMcpAppViews: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpAppViewSummary_Serialize[]>("list_session_mcp_app_views", { sessionId }, options),
 	openMcpAppLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("open_mcp_app_link", { url }, options),
+	callMcpAppTool: (viewId: string, toolName: string, argumentsJson: string, options?: InvokeOptions) => __TAURI_INVOKE<McpAppToolCallResponse_Serialize>("call_mcp_app_tool", { viewId, toolName, argumentsJson }, options),
+	updateMcpAppModelContext: (viewId: string, contentText: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_mcp_app_model_context", { viewId, contentText }, options),
+	sanitizeMcpAppMessage: (viewId: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("sanitize_mcp_app_message", { viewId, text }, options),
 	approveMcpStdioServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("approve_mcp_stdio_server", { projectId, serverName }, options),
 	refreshMcpServerTools: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpToolDescriptor_Serialize[]>("refresh_mcp_server_tools", { projectId, serverName }, options),
 	saveUserMcpServer: (input: SaveUserMcpServerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView_Serialize>("save_user_mcp_server", { input }, options),
@@ -2178,6 +2181,22 @@ export type MarkReadOutcome = {
 	sessionsCleared: number,
 	mailCleared: number,
 	integrationThreadsCleared: number,
+};
+
+export type McpAppToolCallResponse = McpAppToolCallResponse_Serialize | McpAppToolCallResponse_Deserialize;
+
+export type McpAppToolCallResponse_Deserialize = {
+	content: unknown,
+	structuredContent?: unknown | null,
+	_meta?: unknown | null,
+	isError: boolean,
+};
+
+export type McpAppToolCallResponse_Serialize = {
+	content: unknown,
+	structuredContent: unknown | null,
+	_meta: unknown | null,
+	isError: boolean,
 };
 
 export type McpAppViewSummary = McpAppViewSummary_Serialize | McpAppViewSummary_Deserialize;
