@@ -24,6 +24,7 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
     expect(within(view).getByTestId("integrations-shelf-bridges")).toBeInTheDocument();
     expect(within(view).getByTestId("integrations-shelf-dev")).toBeInTheDocument();
     expect(within(view).getByTestId("integrations-shelf-productivity")).toBeInTheDocument();
+    expect(within(view).getByTestId("integrations-shelf-finance")).toBeInTheDocument();
     expect(within(view).getByTestId("integrations-shelf-business")).toBeInTheDocument();
     expect(within(view).getByTestId("integrations-shelf-design")).toBeInTheDocument();
     expect(within(view).getByTestId("integrations-shelf-research")).toBeInTheDocument();
@@ -40,6 +41,10 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
     expect(within(view).getByTestId("connector-card-vercel")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-cloudflare")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-stripe")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-lapyme")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-mercadopago")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-wise")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-tiendanube")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-figma")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-canva")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-context7")).toBeInTheDocument();
@@ -352,21 +357,24 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
     fireEvent.click(await screen.findByTestId("sidebar-integrations-btn"));
     const view = await screen.findByTestId("integrations-view");
 
-    // Open Productivity & Knowledge (12 items) via shelf Open button -> shows 8 initially + "+ 4 more".
+    // Open Productivity & Knowledge (22 items) via shelf Open button -> shows 8 initially + "+ 8 more (14 left)".
     fireEvent.click(await within(view).findByTestId("shelf-open-productivity"));
     expect(within(view).getByTestId("integrations-shelf-productivity")).toBeInTheDocument();
     expect(within(view).queryByTestId("integrations-shelf-dev")).not.toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-asana")).toBeInTheDocument();
     expect(within(view).queryByTestId("connector-card-box")).not.toBeInTheDocument();
-    expect(within(view).getByTestId("shelf-more-btn-productivity")).toHaveTextContent("+ 4 more");
+    expect(within(view).getByTestId("shelf-more-btn-productivity")).toHaveTextContent(
+      "+ 8 more (14 left)",
+    );
 
-    // Clicking "+ 4 more" reveals remaining items inside the opened category.
+    // Clicking "+ 8 more" reveals remaining items inside the opened category.
     fireEvent.click(within(view).getByTestId("shelf-more-btn-productivity"));
     expect(within(view).getByTestId("connector-card-granola")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-dropbox")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-box")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-pandadoc")).toBeInTheDocument();
 
-    // Clear category filter and search across all 65 integrations by keyword/alias via top input.
+    // Clear category filter and search across all 125 integrations by keyword/alias via top input.
     fireEvent.click(within(view).getByTestId("integrations-clear-filter-btn"));
     const searchInput = within(view).getByTestId("connector-catalog-search");
     fireEvent.change(searchInput, { target: { value: "postgres" } });
@@ -381,12 +389,24 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
     expect(within(view).queryByTestId("connector-card-github")).not.toBeInTheDocument();
     expect(within(view).queryByTestId("connector-card-stripe")).not.toBeInTheDocument();
 
-    // Search by business keyword ("payments") finds Stripe, PayPal, and Square.
+    // Search by business/finance keyword ("payments") finds Stripe, Mercado Pago, PayPal, Square, and Mollie.
     fireEvent.change(searchInput, { target: { value: "payments" } });
     expect(within(view).getByTestId("connector-card-stripe")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-mercadopago")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-paypal")).toBeInTheDocument();
     expect(within(view).getByTestId("connector-card-square")).toBeInTheDocument();
     expect(within(view).queryByTestId("connector-card-neon")).not.toBeInTheDocument();
+
+    // Search by Spanish LATAM finance/invoicing keyword ("afip") finds La Pyme.
+    fireEvent.change(searchInput, { target: { value: "afip" } });
+    expect(within(view).getByTestId("connector-card-lapyme")).toBeInTheDocument();
+    expect(within(view).queryByTestId("connector-card-github")).not.toBeInTheDocument();
+
+    // Search by Spanish sales keyword ("ventas") surfaces Tiendanube, HubSpot, Pipedrive, and La Pyme.
+    fireEvent.change(searchInput, { target: { value: "ventas" } });
+    expect(within(view).getByTestId("connector-card-tiendanube")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-hubspot")).toBeInTheDocument();
+    expect(within(view).getByTestId("connector-card-lapyme")).toBeInTheDocument();
 
     // Search DeepWiki and connect with 1-click zero-auth Public MCP flow.
     fireEvent.change(searchInput, { target: { value: "deepwiki" } });
