@@ -1000,7 +1000,7 @@ function IntegrationThreadProposalCard({
     <section
       data-testid="integration-thread-proposal-card"
       aria-label={`Attach ${request.displayName} sub-chat`}
-      className="ds-border w-full rounded-[12px] border-l-2 border-l-[var(--ds-accent)] bg-[var(--ds-bg-elevated)] px-4 py-3"
+      className="ds-border-medium w-full rounded-[12px] bg-[var(--ds-bg-elevated)] p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -1041,7 +1041,7 @@ function IntegrationThreadProposalCard({
             onChange={(e) => setScopeLabel(e.target.value)}
             placeholder={request.displayName}
             disabled={submitting}
-            className="h-7 flex-1 rounded-[6px] border border-[var(--ds-border)] bg-[var(--ds-bg-surface)] px-2 text-[12px] text-[var(--ds-text-primary)]"
+            className="ds-border h-7 flex-1 rounded-[6px] border-0 bg-[var(--ds-bg-surface)] px-2 text-[12px] text-[var(--ds-text-primary)]"
           />
         </div>
 
@@ -1066,7 +1066,7 @@ function IntegrationThreadProposalCard({
                   setReadOnly(true);
                 }
               }}
-              className="ds-focus-ring h-7 flex-1 rounded-[6px] border border-[var(--ds-border)] bg-[var(--ds-bg-surface)] px-2 text-[12px] text-[var(--ds-text-primary)]"
+              className="ds-border ds-focus-ring h-7 flex-1 rounded-[6px] border-0 bg-[var(--ds-bg-surface)] px-2 text-[12px] text-[var(--ds-text-primary)]"
             >
               {request.availableAccounts.map((acct) => (
                 <option key={acct.id} value={acct.id}>
@@ -1094,7 +1094,7 @@ function IntegrationThreadProposalCard({
                 value={externalChatId}
                 disabled={submitting}
                 onChange={(e) => setExternalChatId(e.target.value)}
-                className="ds-focus-ring h-7 flex-1 rounded-[6px] border border-[var(--ds-border)] bg-[var(--ds-bg-surface)] px-2 text-[12px] text-[var(--ds-text-primary)]"
+                className="ds-border ds-focus-ring h-7 flex-1 rounded-[6px] border-0 bg-[var(--ds-bg-surface)] px-2 text-[12px] text-[var(--ds-text-primary)]"
               >
                 {request.availableBridgeTargets.map((target) => (
                   <option key={target.id} value={target.id}>
@@ -1155,7 +1155,7 @@ function IntegrationThreadProposalCard({
                   const val = e.target.value;
                   setWatchIntervalMins(val ? Number(val) : null);
                 }}
-                className="ds-focus-ring h-6 rounded-[6px] border border-[var(--ds-border)] bg-[var(--ds-bg-surface)] px-1.5 text-[11.5px] text-[var(--ds-text-primary)]"
+                className="ds-border ds-focus-ring h-6 rounded-[6px] border-0 bg-[var(--ds-bg-surface)] px-1.5 text-[11.5px] text-[var(--ds-text-primary)]"
               >
                 {WATCH_PROPOSAL_OPTIONS.map((opt) => (
                   <option key={opt.value || "off"} value={opt.value}>
