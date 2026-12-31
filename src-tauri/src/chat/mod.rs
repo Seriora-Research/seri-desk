@@ -40,8 +40,8 @@ use specta_typescript::Number;
 use tokio_util::sync::CancellationToken;
 
 use crate::permissions::{
-    load_session_permission_mode, resolve_effective_policy, resolve_effective_policy_for_session,
-    save_project_policy_override,
+    load_effective_session_permission_mode, resolve_effective_policy,
+    resolve_effective_policy_for_session, save_project_policy_override,
 };
 use crate::settings::{load_subagent_role_route_table, resolve_web_search_config};
 use crate::state::{
@@ -259,7 +259,7 @@ pub(crate) fn load_session_transcript_impl(
         })
         .collect();
 
-    let permission_mode = load_session_permission_mode(&state.db, session_id)
+    let permission_mode = load_effective_session_permission_mode(&state.db, session_id)
         .ok()
         .flatten();
     Ok(SessionTranscriptView {
@@ -313,7 +313,7 @@ pub(super) fn build_transcript_view_from_archive(
         })
         .collect();
 
-    let permission_mode = load_session_permission_mode(&state.db, session_id)
+    let permission_mode = load_effective_session_permission_mode(&state.db, session_id)
         .ok()
         .flatten();
     Ok(SessionTranscriptView {

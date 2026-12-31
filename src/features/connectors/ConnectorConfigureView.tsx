@@ -39,6 +39,7 @@ interface ParsedBridgePolicy {
   allowedChannelIds: string[];
   implicitPrivateOwner: boolean;
   remoteApprovalsEnabled: boolean;
+  respectChatPermissions: boolean;
   parentSessionId: string | null;
   extraFields: Record<string, unknown>;
 }
@@ -49,6 +50,7 @@ const KNOWN_POLICY_KEYS = new Set([
   "allowedChannelIds",
   "implicitPrivateOwner",
   "remoteApprovalsEnabled",
+  "respectChatPermissions",
   "parentSessionId",
 ]);
 
@@ -60,6 +62,7 @@ function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
       allowedChannelIds: [],
       implicitPrivateOwner: false,
       remoteApprovalsEnabled: true,
+      respectChatPermissions: true,
       parentSessionId: null,
       extraFields: {},
     };
@@ -84,6 +87,7 @@ function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
         : [],
       implicitPrivateOwner: Boolean(parsed.implicitPrivateOwner),
       remoteApprovalsEnabled: parsed.remoteApprovalsEnabled !== false,
+      respectChatPermissions: parsed.respectChatPermissions !== false,
       parentSessionId:
         typeof parsed.parentSessionId === "string" && parsed.parentSessionId.trim().length > 0
           ? parsed.parentSessionId
@@ -97,6 +101,7 @@ function parseBridgePolicy(raw: string | undefined): ParsedBridgePolicy {
       allowedChannelIds: [],
       implicitPrivateOwner: false,
       remoteApprovalsEnabled: true,
+      respectChatPermissions: true,
       parentSessionId: null,
       extraFields: {},
     };
@@ -610,6 +615,32 @@ export function ConnectorConfigureView({
               </label>
             )}
           </div>
+
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2">
+            <div>
+              <div className="flex items-center gap-1 text-[12px] font-medium text-[var(--ds-text-primary)]">
+                <ShieldCheck className="h-3.5 w-3.5 text-[var(--ds-text-secondary)]" />
+                Follow chat permissions
+              </div>
+              <div className="text-[11px] text-[var(--ds-text-muted)]">
+                Use the conversation&apos;s Ask, Auto, or Turbo mode and rules. Turn off to always
+                prompt (Allow once).
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              data-testid="connector-respect-chat-permissions-toggle"
+              checked={bridgePolicy.respectChatPermissions}
+              onChange={(e) => {
+                const next = {
+                  ...bridgePolicy,
+                  respectChatPermissions: e.target.checked,
+                };
+                void saveChannelBindingPolicy(bridgeProjectId, next);
+              }}
+              className="h-4 w-4 accent-[var(--ds-accent)]"
+            />
+          </label>
 
           <div className="space-y-2 rounded-[8px] bg-[var(--ds-bg-recessed)] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">

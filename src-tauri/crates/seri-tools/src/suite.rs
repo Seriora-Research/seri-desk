@@ -3016,7 +3016,7 @@ impl ToolSuite {
                 let (untrusted_blocked, mode) = {
                     let g = self.gate_context.lock().await;
                     (
-                        g.turn_origin.is_external_connector()
+                        g.turn_origin.is_strict_external_connector()
                             || g.turn_origin.is_scheduled()
                             || g.tainted_untrusted,
                         g.policy.mode,

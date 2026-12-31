@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use seri_storage::models::IntegrationThreadKind;
 use seri_storage::Database;
 use seri_tools::{can_grant_project_tool, CategoryAction, PermissionMode, PermissionPolicy};
 
@@ -154,13 +155,39 @@ pub fn delete_session_permission_mode(db: &Database, session_id: &str) {
     }
 }
 
+pub fn load_effective_session_permission_mode(
+    db: &Database,
+    session_id: &str,
+) -> Result<Option<PermissionMode>, String> {
+    if let Some(mode) = load_session_permission_mode(db, session_id)? {
+        return Ok(Some(mode));
+    }
+    if let Ok(Some(session)) = db.get_session(session_id) {
+        if session
+            .integration_thread
+            .as_ref()
+            .is_some_and(|meta| meta.kind == IntegrationThreadKind::Bridge)
+        {
+            if let Some(parent_id) = session
+                .parent_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            {
+                return load_session_permission_mode(db, parent_id);
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn resolve_effective_policy_for_session(
     db: &Database,
     project_id: &str,
     session_id: &str,
 ) -> Result<PermissionPolicy, String> {
     let mut policy = resolve_effective_policy(db, project_id)?;
-    if let Some(session_mode) = load_session_permission_mode(db, session_id)? {
+    if let Some(session_mode) = load_effective_session_permission_mode(db, session_id)? {
         policy.mode = session_mode;
     }
     Ok(policy)
@@ -170,7 +197,7 @@ pub(crate) fn get_session_permission_mode_impl(
     state: &AppState,
     session_id: &str,
 ) -> Result<Option<PermissionMode>, String> {
-    load_session_permission_mode(&state.db, session_id)
+    load_effective_session_permission_mode(&state.db, session_id)
 }
 
 pub(crate) fn set_session_permission_mode_impl(
@@ -353,6 +380,67 @@ mod tests {
                 .unwrap()
                 .mode,
             PermissionMode::Auto
+        );
+    }
+
+    #[test]
+    fn bridge_subthread_inherits_parent_session_permission_mode_and_supports_own_override() {
+        let (_dir, state) = test_state();
+        let project = state
+            .db
+            .create_project(seri_storage::models::CreateProjectInput {
+                name: "Bridge Perm Test".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let parent = state
+            .db
+            .create_session(seri_storage::models::CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Saludo inicial".to_string()),
+            })
+            .unwrap();
+        let bridge_child = state
+            .db
+            .create_integration_thread_session(seri_storage::models::CreateIntegrationThreadInput {
+                project_id: project.id.clone(),
+                parent_session_id: Some(parent.id.clone()),
+                title: Some("Discord".to_string()),
+                connector_id: "discord".to_string(),
+                account_id: None,
+                kind: IntegrationThreadKind::Bridge,
+                scope_label: "lio".to_string(),
+                scoped_tools_only: false,
+                read_only: false,
+                watch_interval_mins: None,
+                model_provider: None,
+                model_id: None,
+                credential_kind: None,
+                credential_id: None,
+                reasoning_effort: None,
+            })
+            .unwrap();
+
+        set_session_permission_mode_impl(&state, &parent.id, Some(PermissionMode::Turbo)).unwrap();
+        assert_eq!(
+            get_session_permission_mode_impl(&state, &bridge_child.id).unwrap(),
+            Some(PermissionMode::Turbo)
+        );
+        assert_eq!(
+            resolve_effective_policy_for_session(&state.db, &project.id, &bridge_child.id)
+                .unwrap()
+                .mode,
+            PermissionMode::Turbo
+        );
+
+        // Explicit child override takes precedence over parent mode.
+        set_session_permission_mode_impl(&state, &bridge_child.id, Some(PermissionMode::Ask))
+            .unwrap();
+        assert_eq!(
+            resolve_effective_policy_for_session(&state.db, &project.id, &bridge_child.id)
+                .unwrap()
+                .mode,
+            PermissionMode::Ask
         );
     }
 }

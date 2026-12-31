@@ -464,5 +464,23 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
         store.getState().sessionsById[releases.id]?.integrationThread?.linkedExternalChatId,
       ).toBe("1494115830268952618");
     });
+
+    // Follow chat permissions defaults ON and toggles cleanly in the channel routing policy.
+    const followToggle = within(bridgeSection).getByTestId(
+      "connector-respect-chat-permissions-toggle",
+    ) as HTMLInputElement;
+    expect(followToggle.checked).toBe(true);
+    fireEvent.click(followToggle);
+    await waitFor(() => {
+      const binding = store
+        .getState()
+        .connectorBindings.find((b) => b.accountId === discordAccount?.id && b.kind === "channel");
+      expect(binding).toBeDefined();
+      const parsed = JSON.parse(binding?.routingPolicyJson ?? "{}") as {
+        respectChatPermissions?: boolean;
+      };
+      expect(parsed.respectChatPermissions).toBe(false);
+    });
+    expect(followToggle.checked).toBe(false);
   });
 });

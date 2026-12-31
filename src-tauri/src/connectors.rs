@@ -177,6 +177,7 @@ impl TurnDispatchBridge for AppTurnDispatchBridge {
                 is_recovery_continuation: false,
                 tool_turn_origin: seri_tools::TurnOrigin::ExternalConnector {
                     connector_id: req.connector_id,
+                    respect_chat_permissions: req.respect_chat_permissions,
                 },
             };
 
