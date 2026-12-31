@@ -461,6 +461,7 @@ impl ToolAdapter for SlackConnector {
                     }),
                     read_only: true,
                     fingerprint: blake3::hash(b"slack:list_channels:v1").to_hex().to_string(),
+                    ui_meta: None,
                 },
                 ConnectorToolSpec {
                     name: "read_thread".to_string(),
@@ -476,6 +477,7 @@ impl ToolAdapter for SlackConnector {
                     }),
                     read_only: true,
                     fingerprint: blake3::hash(b"slack:read_thread:v1").to_hex().to_string(),
+                    ui_meta: None,
                 },
                 ConnectorToolSpec {
                     name: "post_message".to_string(),
@@ -493,6 +495,7 @@ impl ToolAdapter for SlackConnector {
                     }),
                     read_only: false,
                     fingerprint: blake3::hash(b"slack:post_message:v1").to_hex().to_string(),
+                    ui_meta: None,
                 },
             ])
         })
@@ -548,14 +551,14 @@ impl ToolAdapter for SlackConnector {
                             format!("- `{id}` #{name}")
                         })
                         .collect();
-                    Ok(ConnectorToolResult {
-                        text: if lines.is_empty() {
+                    Ok(ConnectorToolResult::plain(
+                        if lines.is_empty() {
                             "No accessible Slack channels found.".to_string()
                         } else {
                             lines.join("\n")
                         },
-                        is_error: false,
-                    })
+                        false,
+                    ))
                 }
                 "read_thread" => {
                     let channel = arguments
@@ -611,14 +614,14 @@ impl ToolAdapter for SlackConnector {
                             format!("[{ts}] <{user}>: {text}")
                         })
                         .collect();
-                    Ok(ConnectorToolResult {
-                        text: if lines.is_empty() {
+                    Ok(ConnectorToolResult::plain(
+                        if lines.is_empty() {
                             "No messages found.".to_string()
                         } else {
                             lines.join("\n")
                         },
-                        is_error: false,
-                    })
+                        false,
+                    ))
                 }
                 "post_message" => {
                     let text = arguments
@@ -677,13 +680,13 @@ impl ToolAdapter for SlackConnector {
                         cancel,
                     )
                     .await?;
-                    Ok(ConnectorToolResult {
-                        text: format!(
+                    Ok(ConnectorToolResult::plain(
+                        format!(
                             "Posted Slack message {} to {channel}.",
                             receipt.external_message_id
                         ),
-                        is_error: false,
-                    })
+                        false,
+                    ))
                 }
                 _ => Err(ConnectorError::NotFound(format!(
                     "Unknown Slack tool '{tool_name}'"

@@ -6465,6 +6465,7 @@ dependencies = [
 name = "seri-extensions"
 version = "0.10.1"
 dependencies = [
+ "base64 0.22.1",
  "flate2",
  "futures-util",
  "globset",

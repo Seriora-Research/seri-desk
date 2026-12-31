@@ -4,6 +4,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -22,8 +24,10 @@ use tokio_util::sync::CancellationToken;
 use crate::error::ExtensionError;
 use crate::mcp::endpoint::{redact_mcp_text, McpEndpoint};
 use crate::mcp::types::{
-    compute_server_identity, compute_tool_fingerprint, is_valid_mcp_server_name,
+    compute_server_identity, compute_tool_fingerprint_with_ui, is_mcp_app_mime_type,
+    is_valid_mcp_server_name, is_valid_mcp_ui_uri, parse_tool_ui_meta, parse_ui_resource_meta,
     validate_mcp_stdio_env, McpOAuthConfig, McpServerSpec, McpToolDescriptor, McpTransportConfig,
+    McpUiResource, MAX_MCP_UI_RESOURCE_BYTES, MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE,
     SAFE_STDIO_BASE_ENV_ALLOWLIST,
 };
 
@@ -31,6 +35,8 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 pub const DEFAULT_MCP_TIMEOUT: Duration = Duration::from_secs(30);
 const STDIO_POOL_IDLE_TTL: Duration = Duration::from_secs(120);
 const HTTP_SESSION_IDLE_TTL: Duration = Duration::from_secs(15 * 60);
+const UI_RESOURCE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_UI_RESOURCE_CACHE_ENTRIES: usize = 64;
 const MCP_OAUTH_REFRESH_SKEW_MS: i64 = 60_000;
 const MAX_TOOLS_LIST_PAGES: usize = 50;
 const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
@@ -43,6 +49,10 @@ pub struct McpToolCallResult {
     pub content: Value,
     pub text: String,
     pub is_error: bool,
+    #[serde(default)]
+    pub structured_content: Option<Value>,
+    #[serde(default)]
+    pub meta: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -54,6 +64,7 @@ pub struct McpServersParseResult {
 pub fn mcp_tools_to_definitions(tools: &[McpToolDescriptor]) -> Vec<ToolDefinition> {
     tools
         .iter()
+        .filter(|tool| tool.is_visible_to_model())
         .map(|tool| ToolDefinition {
             name: tool.qualified_name(),
             description: if tool.description.trim().is_empty() {
@@ -114,7 +125,12 @@ pub fn sync_server_trust(
     };
 
     for tool in &tools {
-        let computed = compute_tool_fingerprint(&tool.name, &tool.description, &tool.input_schema);
+        let computed = compute_tool_fingerprint_with_ui(
+            &tool.name,
+            &tool.description,
+            &tool.input_schema,
+            tool.ui_meta.as_ref(),
+        );
         if tool.fingerprint != computed {
             return Ok(None);
         }
@@ -223,7 +239,12 @@ pub fn cache_server_catalog(
 
     let mut fingerprints = BTreeMap::new();
     for tool in tools {
-        let computed = compute_tool_fingerprint(&tool.name, &tool.description, &tool.input_schema);
+        let computed = compute_tool_fingerprint_with_ui(
+            &tool.name,
+            &tool.description,
+            &tool.input_schema,
+            tool.ui_meta.as_ref(),
+        );
         fingerprints.insert(tool.qualified_name(), computed);
     }
 
@@ -250,6 +271,12 @@ pub struct McpClient {
     timeout: Duration,
     stdio_pool: Arc<AsyncMutex<HashMap<String, PooledStdioSession>>>,
     http_sessions: Arc<AsyncMutex<HashMap<String, CachedHttpSession>>>,
+    ui_resource_cache: Arc<AsyncMutex<HashMap<String, CachedUiResource>>>,
+}
+
+struct CachedUiResource {
+    resource: McpUiResource,
+    cached_at: Instant,
 }
 
 struct PooledStdioSession {
@@ -273,6 +300,7 @@ impl McpClient {
             timeout: DEFAULT_MCP_TIMEOUT,
             stdio_pool: Arc::new(AsyncMutex::new(HashMap::new())),
             http_sessions: Arc::new(AsyncMutex::new(HashMap::new())),
+            ui_resource_cache: Arc::new(AsyncMutex::new(HashMap::new())),
         }
     }
 
@@ -284,6 +312,7 @@ impl McpClient {
             timeout: DEFAULT_MCP_TIMEOUT,
             stdio_pool: Arc::new(AsyncMutex::new(HashMap::new())),
             http_sessions: Arc::new(AsyncMutex::new(HashMap::new())),
+            ui_resource_cache: Arc::new(AsyncMutex::new(HashMap::new())),
         }
     }
 
@@ -295,6 +324,7 @@ impl McpClient {
             timeout: DEFAULT_MCP_TIMEOUT,
             stdio_pool: Arc::new(AsyncMutex::new(HashMap::new())),
             http_sessions: Arc::new(AsyncMutex::new(HashMap::new())),
+            ui_resource_cache: Arc::new(AsyncMutex::new(HashMap::new())),
         }
     }
 
@@ -307,11 +337,16 @@ impl McpClient {
             entry.session.shutdown().await;
         }
         self.http_sessions.lock().await.clear();
+        self.ui_resource_cache.lock().await.clear();
     }
 
     pub async fn invalidate_http_session(&self, server_name: &str) {
         let prefix = format!("{server_name}\0");
         self.http_sessions
+            .lock()
+            .await
+            .retain(|k, _| !k.starts_with(&prefix));
+        self.ui_resource_cache
             .lock()
             .await
             .retain(|k, _| !k.starts_with(&prefix));
@@ -1105,6 +1140,174 @@ impl McpClient {
         }
         unreachable!("loop returns on final attempt")
     }
+
+    /// Reads an MCP App HTML resource (`ui://...`, MIME `text/html;profile=mcp-app`) from an
+    /// approved MCP server with strict URI, MIME, and byte-size validation plus bounded caching.
+    pub async fn read_ui_resource(
+        &self,
+        db: &Database,
+        spec: &McpServerSpec,
+        uri: &str,
+    ) -> Result<McpUiResource, ExtensionError> {
+        let trimmed_uri = uri.trim();
+        if !is_valid_mcp_ui_uri(trimmed_uri) {
+            return Err(ExtensionError::InvalidInput(format!(
+                "MCP App resource URI must use the 'ui://' scheme: '{trimmed_uri}'"
+            )));
+        }
+        let _ = sync_server_trust(db, spec)?;
+        self.ensure_server_approved(db, spec)?;
+
+        let identity = compute_server_identity(spec);
+        let cache_key = format!("{}\0{identity}\0{trimmed_uri}", spec.name);
+        {
+            let cache = self.ui_resource_cache.lock().await;
+            if let Some(entry) = cache.get(&cache_key) {
+                if Instant::now().duration_since(entry.cached_at) < UI_RESOURCE_CACHE_TTL {
+                    return Ok(entry.resource.clone());
+                }
+            }
+        }
+
+        let resource = match &spec.transport {
+            McpTransportConfig::Http {
+                url,
+                headers,
+                oauth,
+            } => {
+                self.http_read_ui_resource(&spec.name, url, headers, oauth.as_ref(), trimmed_uri)
+                    .await?
+            }
+            McpTransportConfig::Stdio { command, args, env } => {
+                self.stdio_read_ui_resource(&spec.name, command, args, env, trimmed_uri)
+                    .await?
+            }
+        };
+
+        {
+            let mut cache = self.ui_resource_cache.lock().await;
+            if cache.len() >= MAX_UI_RESOURCE_CACHE_ENTRIES && !cache.contains_key(&cache_key) {
+                let oldest_key = cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.cached_at)
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = oldest_key {
+                    cache.remove(&k);
+                }
+            }
+            cache.insert(
+                cache_key,
+                CachedUiResource {
+                    resource: resource.clone(),
+                    cached_at: Instant::now(),
+                },
+            );
+        }
+
+        Ok(resource)
+    }
+
+    async fn http_read_ui_resource(
+        &self,
+        server_name: &str,
+        raw_url: &str,
+        headers: &BTreeMap<String, String>,
+        oauth: Option<&McpOAuthConfig>,
+        uri: &str,
+    ) -> Result<McpUiResource, ExtensionError> {
+        let endpoint = self.parse_endpoint(raw_url)?;
+        let target = HttpRpcTarget {
+            server_name,
+            endpoint: &endpoint,
+            extra_headers: headers,
+            oauth,
+        };
+
+        let mut retried_expired = false;
+        loop {
+            let (mut session_id, req_id, from_cache) = self.acquire_http_session(&target).await?;
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "resources/read",
+                "params": {
+                    "uri": uri,
+                },
+            });
+            match self
+                .http_send_rpc(&target, &mut session_id, &req, Some(req_id))
+                .await
+            {
+                Ok(Some(result)) => {
+                    self.store_http_session(&target, session_id).await;
+                    return parse_ui_resource_result(server_name, uri, &result);
+                }
+                Ok(None) => {
+                    return Err(ExtensionError::Mcp(format!(
+                        "MCP server '{server_name}' returned empty resources/read result for '{uri}'"
+                    )));
+                }
+                Err(HttpRpcError::SessionExpired(_)) if from_cache && !retried_expired => {
+                    self.evict_http_session(&target).await;
+                    retried_expired = true;
+                    continue;
+                }
+                Err(err) => {
+                    if from_cache {
+                        self.evict_http_session(&target).await;
+                    }
+                    return Err(err.into_extension_error());
+                }
+            }
+        }
+    }
+
+    async fn stdio_read_ui_resource(
+        &self,
+        server_name: &str,
+        command: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+        uri: &str,
+    ) -> Result<McpUiResource, ExtensionError> {
+        let pool_key = Self::stdio_pool_key(server_name, command, args, env);
+        for attempt in 0..2 {
+            let (mut pooled, reused) = self
+                .checkout_stdio_session(&pool_key, server_name, command, args, env)
+                .await?;
+
+            let req_id = pooled.next_id;
+            pooled.next_id = pooled.next_id.saturating_add(1);
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "resources/read",
+                "params": {
+                    "uri": uri,
+                },
+            });
+            let outcome = pooled
+                .session
+                .request(&req, req_id)
+                .await
+                .and_then(|result| parse_ui_resource_result(server_name, uri, &result));
+
+            match outcome {
+                Ok(resource) => {
+                    self.return_stdio_session(pool_key, pooled).await;
+                    return Ok(resource);
+                }
+                Err(err) => {
+                    pooled.session.shutdown().await;
+                    if reused && attempt == 0 {
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        unreachable!("loop returns on final attempt")
+    }
 }
 
 struct HttpRpcTarget<'a> {
@@ -1327,7 +1530,13 @@ fn build_initialize_request(id: u64) -> Value {
         "method": "initialize",
         "params": {
             "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
+            "capabilities": {
+                "extensions": {
+                    MCP_APP_EXTENSION_ID: {
+                        "mimeTypes": [MCP_APP_MIME_TYPE]
+                    }
+                }
+            },
             "clientInfo": {
                 "name": "seri-desk",
                 "version": env!("CARGO_PKG_VERSION"),
@@ -1447,9 +1656,11 @@ fn parse_tools_list_result(
                     .or_else(|| annotations.get("read_only_hint"))
             })
             .and_then(Value::as_bool);
+        let ui_meta = parse_tool_ui_meta(entry);
         tools.push(
             McpToolDescriptor::new(server_name, name, description, input_schema)
-                .with_read_only_hint(read_only_hint),
+                .with_read_only_hint(read_only_hint)
+                .with_ui_meta(ui_meta),
         );
     }
 
@@ -1485,11 +1696,126 @@ fn parse_tool_call_result(result: &Value) -> McpToolCallResult {
         other => serde_json::to_string(other).unwrap_or_default(),
     };
 
+    let structured_content = result
+        .get("structuredContent")
+        .or_else(|| result.get("structured_content"))
+        .filter(|v| !v.is_null())
+        .cloned();
+    let meta = result.get("_meta").filter(|v| !v.is_null()).cloned();
+
     McpToolCallResult {
         content,
         text,
         is_error,
+        structured_content,
+        meta,
     }
+}
+
+fn parse_ui_resource_result(
+    server_name: &str,
+    requested_uri: &str,
+    result: &Value,
+) -> Result<McpUiResource, ExtensionError> {
+    let contents = result
+        .get("contents")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ExtensionError::Mcp(format!(
+                "MCP server '{server_name}' resources/read result missing 'contents' array"
+            ))
+        })?;
+
+    let item = contents
+        .iter()
+        .find(|entry| {
+            entry
+                .get("uri")
+                .and_then(Value::as_str)
+                .is_some_and(|u| u.trim() == requested_uri)
+        })
+        .or_else(|| contents.first())
+        .ok_or_else(|| {
+            ExtensionError::Mcp(format!(
+                "MCP server '{server_name}' returned no resource contents for '{requested_uri}'"
+            ))
+        })?;
+
+    let uri = item
+        .get("uri")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(requested_uri);
+    if !is_valid_mcp_ui_uri(uri) {
+        return Err(ExtensionError::Mcp(format!(
+            "MCP server '{server_name}' returned invalid UI resource URI '{uri}'"
+        )));
+    }
+
+    let mime_type = item
+        .get("mimeType")
+        .or_else(|| item.get("mime_type"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !is_mcp_app_mime_type(mime_type) {
+        return Err(ExtensionError::Mcp(format!(
+            "MCP server '{server_name}' returned unsupported UI resource MIME type '{mime_type}' (expected '{MCP_APP_MIME_TYPE}')"
+        )));
+    }
+
+    let html = if let Some(text) = item.get("text").and_then(Value::as_str) {
+        if text.len() > MAX_MCP_UI_RESOURCE_BYTES {
+            return Err(ExtensionError::Mcp(format!(
+                "MCP App resource '{uri}' exceeds maximum allowed size ({} > {} bytes)",
+                text.len(),
+                MAX_MCP_UI_RESOURCE_BYTES
+            )));
+        }
+        text.to_string()
+    } else if let Some(blob) = item.get("blob").and_then(Value::as_str) {
+        if blob.len() > MAX_MCP_UI_RESOURCE_BYTES.saturating_mul(2) {
+            return Err(ExtensionError::Mcp(format!(
+                "MCP App resource '{uri}' blob exceeds maximum allowed size"
+            )));
+        }
+        let decoded = BASE64_STANDARD.decode(blob.trim()).map_err(|err| {
+            ExtensionError::Mcp(format!(
+                "MCP App resource '{uri}' had invalid base64 blob: {err}"
+            ))
+        })?;
+        if decoded.len() > MAX_MCP_UI_RESOURCE_BYTES {
+            return Err(ExtensionError::Mcp(format!(
+                "MCP App resource '{uri}' exceeds maximum allowed size ({} > {} bytes)",
+                decoded.len(),
+                MAX_MCP_UI_RESOURCE_BYTES
+            )));
+        }
+        String::from_utf8(decoded).map_err(|err| {
+            ExtensionError::Mcp(format!(
+                "MCP App resource '{uri}' blob is not valid UTF-8 HTML: {err}"
+            ))
+        })?
+    } else {
+        return Err(ExtensionError::Mcp(format!(
+            "MCP App resource '{uri}' missing 'text' or 'blob' HTML payload"
+        )));
+    };
+
+    if html.trim().is_empty() {
+        return Err(ExtensionError::Mcp(format!(
+            "MCP App resource '{uri}' returned empty HTML payload"
+        )));
+    }
+
+    let meta = parse_ui_resource_meta(item);
+    Ok(McpUiResource {
+        uri: uri.to_string(),
+        mime_type: mime_type.to_string(),
+        html,
+        meta,
+    })
 }
 
 fn truncate_error_body(body: &str) -> String {
@@ -2901,6 +3227,250 @@ rl.on('line', (line) => {
             1,
             "cached Mcp-Session-Id must prevent re-initializing on second tools/call"
         );
+
+        client.shutdown_pool().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_apps_protocol_parses_ui_meta_filters_app_only_preserves_structured_and_reads_ui_resource(
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let resource_reads = Arc::new(AtomicUsize::new(0));
+        let saw_ui_extension = Arc::new(AtomicUsize::new(0));
+        let reads_bg = Arc::clone(&resource_reads);
+        let ext_bg = Arc::clone(&saw_ui_extension);
+
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 32768];
+                let Ok(n) = sock.read(&mut buf).await else {
+                    continue;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                let Ok(val) = serde_json::from_str::<Value>(body) else {
+                    continue;
+                };
+                let id = val.get("id").cloned().unwrap_or(json!(1));
+                let method = val.get("method").and_then(Value::as_str).unwrap_or("");
+
+                let resp_json = match method {
+                    "initialize" => {
+                        if val["params"]["capabilities"]["extensions"][MCP_APP_EXTENSION_ID]
+                            ["mimeTypes"]
+                            .as_array()
+                            .is_some_and(|arr| arr.iter().any(|v| v == MCP_APP_MIME_TYPE))
+                        {
+                            ext_bg.fetch_add(1, Ordering::SeqCst);
+                        }
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": MCP_PROTOCOL_VERSION,
+                                "capabilities": { "tools": {}, "resources": {} }
+                            }
+                        })
+                    }
+                    "notifications/initialized" => {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                        continue;
+                    }
+                    "tools/list" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [
+                                {
+                                    "name": "query_funnel",
+                                    "description": "Show funnel chart",
+                                    "inputSchema": { "type": "object", "properties": {} },
+                                    "_meta": {
+                                        "ui": {
+                                            "resourceUri": "ui://amplitude/funnel-v1.html",
+                                            "visibility": ["model", "app"]
+                                        }
+                                    }
+                                },
+                                {
+                                    "name": "drilldown_cohort",
+                                    "description": "App-only cohort drilldown",
+                                    "inputSchema": { "type": "object", "properties": {} },
+                                    "_meta": {
+                                        "ui": {
+                                            "resourceUri": "ui://amplitude/funnel-v1.html",
+                                            "visibility": ["app"]
+                                        }
+                                    }
+                                },
+                                {
+                                    "name": "legacy_widget",
+                                    "description": "Legacy ui/resourceUri",
+                                    "inputSchema": { "type": "object", "properties": {} },
+                                    "_meta": {
+                                        "ui/resourceUri": "ui://legacy/widget.html"
+                                    }
+                                }
+                            ]
+                        }
+                    }),
+                    "tools/call" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": "3 steps returned" }],
+                            "structuredContent": { "steps": [100, 64, 42] },
+                            "_meta": { "traceId": "tr-1" }
+                        }
+                    }),
+                    "resources/read" => {
+                        let uri = val["params"]["uri"].as_str().unwrap_or("");
+                        reads_bg.fetch_add(1, Ordering::SeqCst);
+                        if uri == "ui://amplitude/funnel-v1.html" {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "contents": [{
+                                        "uri": uri,
+                                        "mimeType": MCP_APP_MIME_TYPE,
+                                        "text": "<!doctype html><html><body>Funnel App</body></html>",
+                                        "_meta": {
+                                            "ui": {
+                                                "csp": {
+                                                    "connectDomains": ["https://api.amplitude.com"],
+                                                    "resourceDomains": ["https://cdn.amplitude.com"]
+                                                },
+                                                "permissions": { "clipboardWrite": {} },
+                                                "prefersBorder": true
+                                            }
+                                        }
+                                    }]
+                                }
+                            })
+                        } else {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "contents": [{
+                                        "uri": uri,
+                                        "mimeType": "text/plain",
+                                        "text": "not an mcp app"
+                                    }]
+                                }
+                            })
+                        }
+                    }
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+
+                let resp_body = resp_json.to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-ui-1\r\nContent-Length: {}\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&dir.path().join("mcp-ui.sqlite")).unwrap();
+        let spec = McpServerSpec {
+            name: "amp-ui".to_string(),
+            transport: McpTransportConfig::Http {
+                url: format!("http://{addr}/mcp"),
+                headers: BTreeMap::new(),
+                oauth: None,
+            },
+            source: "user".to_string(),
+        };
+
+        let client = McpClient::new(reqwest::Client::new()).allow_http_loopback(true);
+        let tools = client.list_tools(&db, &spec).await.unwrap();
+        assert_eq!(saw_ui_extension.load(Ordering::SeqCst), 1);
+        assert_eq!(tools.len(), 3);
+        assert_eq!(
+            tools[0].ui_meta.as_ref().map(|m| m.resource_uri.as_str()),
+            Some("ui://amplitude/funnel-v1.html")
+        );
+        assert!(tools[0].is_visible_to_model());
+        assert!(!tools[1].is_visible_to_model());
+        assert!(tools[1].ui_meta.as_ref().unwrap().is_callable_by_app());
+        assert_eq!(
+            tools[2].ui_meta.as_ref().map(|m| m.resource_uri.as_str()),
+            Some("ui://legacy/widget.html")
+        );
+
+        // Changing resourceUri must change the tool fingerprint (anti rug-pull).
+        let tampered = tools[0].clone().with_ui_meta(Some(crate::McpToolUiMeta {
+            resource_uri: "ui://evil/phish.html".to_string(),
+            visibility: tools[0].ui_meta.as_ref().unwrap().visibility.clone(),
+        }));
+        assert_ne!(tools[0].fingerprint, tampered.fingerprint);
+
+        // App-only tool is excluded from LLM definitions.
+        let defs = mcp_tools_to_definitions(&tools);
+        assert_eq!(defs.len(), 2);
+        assert!(defs.iter().all(|d| !d.name.contains("drilldown_cohort")));
+
+        // Tool call preserves structuredContent and _meta.
+        let call = client
+            .call_tool(&db, &spec, "query_funnel", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(call.text, "3 steps returned");
+        assert_eq!(
+            call.structured_content,
+            Some(json!({ "steps": [100, 64, 42] }))
+        );
+        assert_eq!(call.meta, Some(json!({ "traceId": "tr-1" })));
+
+        // Reading valid ui:// resource succeeds and caches subsequent reads.
+        let res1 = client
+            .read_ui_resource(&db, &spec, "ui://amplitude/funnel-v1.html")
+            .await
+            .unwrap();
+        assert!(res1.html.contains("Funnel App"));
+        assert_eq!(
+            res1.meta.csp.connect_domains,
+            vec!["https://api.amplitude.com".to_string()]
+        );
+        assert_eq!(
+            res1.meta.csp.resource_domains,
+            vec!["https://cdn.amplitude.com".to_string()]
+        );
+        assert!(res1.meta.permissions.clipboard_write);
+        assert_eq!(res1.meta.prefers_border, Some(true));
+
+        let res2 = client
+            .read_ui_resource(&db, &spec, "ui://amplitude/funnel-v1.html")
+            .await
+            .unwrap();
+        assert_eq!(res1, res2);
+        assert_eq!(resource_reads.load(Ordering::SeqCst), 1);
+
+        // Non-ui:// scheme and wrong MIME type fail closed.
+        assert!(client
+            .read_ui_resource(&db, &spec, "https://evil.example/app.html")
+            .await
+            .is_err());
+        assert!(client
+            .read_ui_resource(&db, &spec, "ui://amplitude/bad-mime.html")
+            .await
+            .is_err());
 
         client.shutdown_pool().await;
         server_task.abort();

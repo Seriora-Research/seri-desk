@@ -286,6 +286,7 @@ impl ToolAdapter for WhatsAppConnector {
                 fingerprint: blake3::hash(b"whatsapp:send_message:v1")
                     .to_hex()
                     .to_string(),
+                ui_meta: None,
             }])
         })
     }
@@ -356,13 +357,13 @@ impl ToolAdapter for WhatsAppConnector {
                 cancel,
             )
             .await?;
-            Ok(ConnectorToolResult {
-                text: format!(
+            Ok(ConnectorToolResult::plain(
+                format!(
                     "Sent WhatsApp message {} to {to}.",
                     receipt.external_message_id
                 ),
-                is_error: false,
-            })
+                false,
+            ))
         })
     }
 }

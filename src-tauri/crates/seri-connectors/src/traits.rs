@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_core::InterruptRequest;
-use seri_extensions::McpClient;
+use seri_extensions::{McpClient, McpToolUiMeta, McpUiResource};
 use seri_providers::OAuthSessionManager;
 use seri_storage::models::ConnectorAccountRecord;
 use seri_storage::secrets::SecretStore;
@@ -46,12 +46,35 @@ pub struct ConnectorToolSpec {
     pub input_schema: Value,
     pub read_only: bool,
     pub fingerprint: String,
+    #[serde(default)]
+    pub ui_meta: Option<McpToolUiMeta>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl ConnectorToolSpec {
+    pub fn is_visible_to_model(&self) -> bool {
+        self.ui_meta
+            .as_ref()
+            .is_none_or(McpToolUiMeta::is_visible_to_model)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConnectorToolResult {
     pub text: String,
     pub is_error: bool,
+    pub structured_content: Option<Value>,
+    pub meta: Option<Value>,
+}
+
+impl ConnectorToolResult {
+    pub fn plain(text: impl Into<String>, is_error: bool) -> Self {
+        Self {
+            text: text.into(),
+            is_error,
+            structured_content: None,
+            meta: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +241,19 @@ pub trait ToolAdapter: Send + Sync {
         arguments: Value,
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<ConnectorToolResult, ConnectorError>>;
+
+    fn read_ui_resource<'a>(
+        &'a self,
+        _ctx: &'a ConnectorContext,
+        _uri: &'a str,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<McpUiResource, ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::Unsupported(
+                "This connector does not serve MCP App UI resources.",
+            ))
+        })
+    }
 }
 
 /// Bidirectional conversational channel adapter wrapped by `ChatBridgeSupervisor`.
