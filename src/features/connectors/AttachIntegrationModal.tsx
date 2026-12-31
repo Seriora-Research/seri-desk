@@ -46,6 +46,20 @@ function formatMcpSubtitle(server: McpServerStatusView): string {
   return server.displayTarget ? `${transport} · ${server.displayTarget}` : transport;
 }
 
+function isEffectiveBridgeConnector(
+  desc: ConnectorDescriptor_Serialize | null | undefined,
+  account: { authKind: string } | null | undefined,
+): boolean {
+  if (!desc) return false;
+  if (account) {
+    const matchedMode = desc.authModes.find((mode) => mode.id === account.authKind);
+    if (matchedMode) {
+      return matchedMode.unlockedCapabilities.chatChannel;
+    }
+  }
+  return desc.capabilities.chatChannel;
+}
+
 export function AttachIntegrationModal() {
   const parentSessionId = useAppSelector((s) => s.attachIntegrationModalParentId);
   const parentSession = useAppSelector((s) =>
@@ -209,7 +223,8 @@ export function AttachIntegrationModal() {
       } else {
         setScopeLabel(DEFAULT_SCOPE_SUGGESTIONS[defaultTargetId] ?? "");
         const desc = descriptors.find((d) => d.id === defaultTargetId);
-        setScopedToolsOnly(!(desc?.capabilities.chatChannel ?? false));
+        const defaultAcct = desc ? (accountsByConnector.get(desc.id)?.[0] ?? null) : null;
+        setScopedToolsOnly(!isEffectiveBridgeConnector(desc, defaultAcct));
       }
       setReadOnly(false);
       setWatchIntervalMins(null);
@@ -227,10 +242,11 @@ export function AttachIntegrationModal() {
       } else {
         setScopeLabel(DEFAULT_SCOPE_SUGGESTIONS[defaultTargetId] ?? "");
         const desc = descriptors.find((d) => d.id === defaultTargetId);
-        setScopedToolsOnly(!(desc?.capabilities.chatChannel ?? false));
+        const defaultAcct = desc ? (accountsByConnector.get(desc.id)?.[0] ?? null) : null;
+        setScopedToolsOnly(!isEffectiveBridgeConnector(desc, defaultAcct));
       }
     }
-  }, [defaultTargetId, descriptors, parentSessionId, userPicked]);
+  }, [accountsByConnector, defaultTargetId, descriptors, parentSessionId, userPicked]);
 
   if (!parentSessionId) {
     return null;
@@ -245,7 +261,7 @@ export function AttachIntegrationModal() {
     : (descriptors.find((d) => d.id === pickedId) ?? descriptors[0] ?? null);
   const pickedAccounts = pickedDesc ? (accountsByConnector.get(pickedDesc.id) ?? []) : [];
   const pickedAccount = pickedAccounts[0] ?? null;
-  const isBridge = Boolean(pickedDesc?.capabilities.chatChannel);
+  const isBridge = isEffectiveBridgeConnector(pickedDesc, pickedAccount);
   const pickedDisplayName = pickedMcpServer?.name ?? pickedDesc?.displayName ?? "";
 
   const bridgeTargetOptions: Array<{ id: string; label: string }> = [];
@@ -286,7 +302,8 @@ export function AttachIntegrationModal() {
     setUserPicked(true);
     setPickedId(desc.id);
     setScopeLabel(DEFAULT_SCOPE_SUGGESTIONS[desc.id] ?? desc.displayName);
-    setScopedToolsOnly(!desc.capabilities.chatChannel);
+    const selectedAcct = accountsByConnector.get(desc.id)?.[0] ?? null;
+    setScopedToolsOnly(!isEffectiveBridgeConnector(desc, selectedAcct));
     setExternalChatId("");
     if (desc.capabilities.chatChannel) {
       setReadOnly(false);

@@ -1019,6 +1019,9 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
         emit_event: Arc::new(|_| {}),
         plan_mode: true,
         read_only_mode: true,
+        is_integration_subthread: false,
+        scoped_integration_tools_only: false,
+        turn_origin: seri_tools::TurnOrigin::LocalDesktop,
         skills: Vec::new(),
         rule_injector: StdMutex::new(RuleInjector::new(Vec::new()).unwrap()),
         mcp: mcp_client.clone(),
@@ -1075,6 +1078,9 @@ async fn mcp_http_tools_are_discovered_exposed_and_invoked_end_to_end_in_turn() 
         emit_event: Arc::new(|_| {}),
         plan_mode: false,
         read_only_mode: false,
+        is_integration_subthread: false,
+        scoped_integration_tools_only: false,
+        turn_origin: seri_tools::TurnOrigin::LocalDesktop,
         skills: Vec::new(),
         rule_injector: StdMutex::new(RuleInjector::new(Vec::new()).unwrap()),
         mcp: mcp_client,
@@ -2522,6 +2528,7 @@ async fn coordinator_spawns_agent_session_wakes_via_mailbox_and_enforces_guardra
         0,
         Some("corr-1"),
         &spawns,
+        false,
     );
     let spawned_id = match spawn_outcome {
         seri_core::ToolExecutionOutcome::Ok { output, .. } => {
@@ -2594,6 +2601,7 @@ async fn coordinator_spawns_agent_session_wakes_via_mailbox_and_enforces_guardra
         }),
         0,
         None,
+        false,
     );
     assert!(matches!(
         injection_outcome,
@@ -2611,6 +2619,7 @@ async fn coordinator_spawns_agent_session_wakes_via_mailbox_and_enforces_guardra
         }),
         seri_core::MAX_AGENT_HOPS,
         Some("corr-1"),
+        false,
     );
     match paused_outcome {
         seri_core::ToolExecutionOutcome::Ok { output, .. } => {
@@ -3596,6 +3605,7 @@ async fn integration_sub_thread_parent_awareness_and_mailbox_isolation() {
         &json!({ "target": sibling.id, "body": "Lateral movement attempt" }),
         0,
         None,
+        false,
     );
     assert!(
         matches!(blocked, seri_core::ToolExecutionOutcome::Error { ref message } if message.contains("parent conversation")),
@@ -3609,6 +3619,7 @@ async fn integration_sub_thread_parent_awareness_and_mailbox_isolation() {
         &json!({ "target": parent.id, "body": "Status note for parent", "wake": true }),
         0,
         None,
+        false,
     );
     match to_parent {
         seri_core::ToolExecutionOutcome::Ok { output, .. } => {
@@ -4442,6 +4453,7 @@ async fn mcp_child_watch_syncs_real_schedule_and_parent_delegates_by_scope_label
         }),
         0,
         None,
+        false,
     );
     match delegated {
         seri_core::ToolExecutionOutcome::Ok { output, .. } => {
@@ -4640,4 +4652,373 @@ fn chat_message_to_view_omits_vision_images_on_tool_messages() {
     let view = chat_message_to_view("sess-1", 2, "tool".to_string(), 1_700_000_000, msg, false);
     assert_eq!(view.parts.len(), 1);
     assert!(matches!(view.parts[0], MessagePartView::ToolResult { .. }));
+}
+
+#[tokio::test]
+async fn slack_mcp_oauth_attaches_as_mcp_thread_and_socket_mode_as_bridge() {
+    let (_dir, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Slack Mode Test".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Parent".to_string()),
+        })
+        .unwrap();
+
+    let mcp_acct = state
+        .db
+        .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+            id: None,
+            connector_id: "slack".to_string(),
+            label: "Slack MCP".to_string(),
+            auth_kind: "mcp-oauth".to_string(),
+            secret_id: "sec-slack-mcp".to_string(),
+            masked_hint: None,
+            external_identity_json: "{}".to_string(),
+            config_json: "{}".to_string(),
+            enabled: true,
+            status: "connected".to_string(),
+        })
+        .unwrap();
+
+    let mcp_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "slack".to_string(),
+            account_id: Some(mcp_acct.id.clone()),
+            scope_label: Some("Slack Search".to_string()),
+            scoped_tools_only: None,
+            read_only: true,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let mcp_meta = mcp_child.integration_thread.as_ref().unwrap();
+    assert_eq!(
+        mcp_meta.kind,
+        seri_storage::models::IntegrationThreadKind::McpThread
+    );
+    assert!(mcp_meta.scoped_tools_only);
+
+    let socket_acct = state
+        .db
+        .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+            id: None,
+            connector_id: "slack".to_string(),
+            label: "Slack Bot".to_string(),
+            auth_kind: "socket-mode".to_string(),
+            secret_id: "sec-slack-bot".to_string(),
+            masked_hint: None,
+            external_identity_json: "{}".to_string(),
+            config_json: "{}".to_string(),
+            enabled: true,
+            status: "connected".to_string(),
+        })
+        .unwrap();
+
+    let bridge_child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "slack".to_string(),
+            account_id: Some(socket_acct.id.clone()),
+            scope_label: Some("Slack Bridge".to_string()),
+            scoped_tools_only: None,
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let bridge_meta = bridge_child.integration_thread.as_ref().unwrap();
+    assert_eq!(
+        bridge_meta.kind,
+        seri_storage::models::IntegrationThreadKind::Bridge
+    );
+    assert!(!bridge_meta.scoped_tools_only);
+}
+
+#[tokio::test]
+async fn delete_session_cascades_attached_integration_children_and_watch_schedules() {
+    let (_dir, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Cascade Delete".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Parent".to_string()),
+        })
+        .unwrap();
+    let child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "upstash".to_string(),
+            account_id: None,
+            scope_label: Some("Upstash Watch".to_string()),
+            scoped_tools_only: Some(true),
+            read_only: true,
+            watch_interval_mins: Some(30),
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .is_some());
+
+    crate::commands::delete_session_impl(&state, &parent.id)
+        .await
+        .unwrap();
+
+    assert!(state.db.get_session(&parent.id).unwrap().is_none());
+    assert!(state.db.get_session(&child.id).unwrap().is_none());
+    assert!(state
+        .db
+        .get_schedule_by_target_session(&child.id)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn scoped_integration_router_blocks_local_tools_spawn_and_automations() {
+    let (_dir, state) = test_state();
+    let suite = Arc::new(
+        ToolSuite::new(
+            Vec::new(),
+            seri_tools::PermissionPolicy::default(),
+            (*state.interrupts).clone(),
+        )
+        .unwrap(),
+    );
+    let base_request = StreamRequest {
+        provider_id: "local-mock".to_string(),
+        model_id: "mock-model".to_string(),
+        credential_kind: CredentialKind::Local,
+        base_url: "http://127.0.0.1:0/v1".to_string(),
+        api_key: None,
+        extra_headers: BTreeMap::new(),
+        system_prompt: None,
+        messages: Vec::new(),
+        tools: Vec::new(),
+        max_output_tokens: Some(1024),
+        temperature: None,
+        seed: None,
+        reasoning_effort: None,
+        capabilities: default_local_capabilities(),
+        reasoning_support: ReasoningSupport::None,
+        openrouter: None,
+        service_tier: None,
+        ollama_num_ctx: None,
+        openrouter_sort: None,
+        stall: StallConfig::default(),
+    };
+    let streamer = Arc::new(ProviderModelStreamer::new(
+        state.provider_client.clone(),
+        ProtocolAdapterKind::OpenAiChatCompat,
+    ));
+    let summarizer = Arc::new(ProviderSummaryGenerator::new(
+        state.provider_client.clone(),
+        ProtocolAdapterKind::OpenAiChatCompat,
+        base_request.clone(),
+    ));
+    let subagent_route_resolver = Arc::new(AppSubagentRouteResolver::new(
+        &state,
+        "child-1".to_string(),
+        CancellationToken::new(),
+    )) as Arc<dyn SubagentRouteResolver>;
+    let router = AgentToolRouter {
+        app_state: state.clone(),
+        base: suite,
+        db: state.db.clone(),
+        interrupts: Arc::clone(&state.interrupts),
+        emit_event: Arc::new(|_| {}),
+        plan_mode: false,
+        read_only_mode: false,
+        is_integration_subthread: true,
+        scoped_integration_tools_only: true,
+        turn_origin: seri_tools::TurnOrigin::LocalDesktop,
+        skills: Vec::new(),
+        rule_injector: std::sync::Mutex::new(seri_extensions::RuleInjector::new(vec![]).unwrap()),
+        mcp: state.mcp.clone(),
+        mcp_tools: McpToolRegistry::default(),
+        connector_tools: seri_connectors::ProjectConnectorTools::default(),
+        mcp_allowed_by_policy: true,
+        allow_automation_tools: false,
+        subagent_registry: Arc::new(AgentRegistry::with_builtins()),
+        subagent_role_routes: RoleRouteTable::new(),
+        subagent_route_resolver,
+        subagent_parent_request: base_request,
+        subagent_parent_config: TurnConfig::default(),
+        subagent_streamer: streamer,
+        subagent_summarizer: summarizer,
+        parent_route: SessionRouteSnapshot {
+            provider_id: "anthropic".to_string(),
+            model_id: "claude-sonnet".to_string(),
+            credential_kind: CredentialKind::ApiKey,
+            credential_id: None,
+            reasoning_effort: None,
+        },
+        current_hop_depth: 0,
+        correlation_id: None,
+        spawns_this_turn: Arc::new(AtomicU32::new(0)),
+    };
+
+    let def_names: Vec<String> = router.definitions().into_iter().map(|d| d.name).collect();
+    assert!(!def_names.iter().any(|n| n == "shell"));
+    assert!(!def_names.iter().any(|n| n == "read_file"));
+    assert!(!def_names.iter().any(|n| n == "write_file"));
+    assert!(!def_names.iter().any(|n| n == "spawn_agent_session"));
+    assert!(!def_names.iter().any(|n| n == "create_automation"));
+    assert!(!def_names.iter().any(|n| n == "dispatch_subagents"));
+    assert!(def_names.iter().any(|n| n == "send_session_message"));
+
+    let ctx = seri_core::ToolCallContext {
+        project_id: "general".to_string(),
+        session_id: "child-1".to_string(),
+        tool_call_id: "call-1".to_string(),
+        workspace_roots: Vec::new(),
+    };
+    let cancel = CancellationToken::new();
+
+    for blocked in [
+        "shell",
+        "read_file",
+        "write_file",
+        "spawn_agent_session",
+        "create_automation",
+        "dispatch_subagents",
+    ] {
+        let outcome = router
+            .execute(blocked, &serde_json::json!({}), ctx.clone(), cancel.clone())
+            .await;
+        assert!(
+            matches!(
+                outcome,
+                seri_core::ToolExecutionOutcome::Denied {
+                    kind: seri_core::DenialKind::Blocked,
+                    ..
+                }
+            ),
+            "expected {blocked} to be blocked, got {outcome:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tainted_parent_propagates_taint_flag_across_session_mailbox() {
+    let (_dir, state) = test_state();
+    let project = state
+        .db
+        .create_project(seri_storage::models::CreateProjectInput {
+            name: "Taint Mail".to_string(),
+            roots: Vec::new(),
+        })
+        .unwrap();
+    let parent = state
+        .db
+        .create_session(seri_storage::models::CreateSessionInput {
+            project_id: project.id.clone(),
+            title: Some("Parent".to_string()),
+        })
+        .unwrap();
+    let child = crate::connectors::attach_integration_thread_impl(
+        &state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: parent.id.clone(),
+            connector_id: "upstash".to_string(),
+            account_id: None,
+            scope_label: Some("Upstash".to_string()),
+            scoped_tools_only: Some(true),
+            read_only: false,
+            watch_interval_mins: None,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: None,
+            external_thread_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let suite = Arc::new(
+        ToolSuite::new(
+            Vec::new(),
+            seri_tools::PermissionPolicy::default(),
+            (*state.interrupts).clone(),
+        )
+        .unwrap(),
+    );
+    suite.mark_tainted_untrusted().await;
+    assert!(suite.is_tainted_untrusted().await);
+
+    let ctx = seri_core::ToolCallContext {
+        project_id: project.id.clone(),
+        session_id: parent.id.clone(),
+        tool_call_id: "call-mail".to_string(),
+        workspace_roots: Vec::new(),
+    };
+    let outcome = coordinator::execute_send_session_message(
+        &state,
+        &ctx,
+        &serde_json::json!({
+            "target": child.id,
+            "body": "Inspect Upstash keys",
+            "kind": "task",
+            "wake": false
+        }),
+        0,
+        None,
+        suite.is_tainted_untrusted().await,
+    );
+    assert!(matches!(
+        outcome,
+        seri_core::ToolExecutionOutcome::Ok { .. }
+    ));
+
+    let claimed = state.db.claim_unread_mail(&child.id).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert!(claimed[0].is_tainted);
 }

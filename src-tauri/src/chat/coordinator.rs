@@ -436,6 +436,7 @@ pub(crate) fn create_agent_session_impl(
                 correlation_id: Some(Uuid::new_v4().to_string()),
                 body: task.to_string(),
                 context_refs: Vec::new(),
+                is_tainted: false,
             })
             .map_err(|err| err.to_string())?;
         state.emit_mailbox_updated(
@@ -535,6 +536,7 @@ pub(crate) fn send_session_mail_impl(
             correlation_id: Some(Uuid::new_v4().to_string()),
             body: req.body,
             context_refs: req.context_refs,
+            is_tainted: false,
         })
         .map_err(|err| err.to_string())?;
 
@@ -615,6 +617,7 @@ pub(crate) fn update_session_agent_config_impl(
         .map_err(|err| err.to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_spawn_agent_session(
     state: &AppState,
     ctx: &ToolCallContext,
@@ -623,6 +626,7 @@ pub(super) fn execute_spawn_agent_session(
     current_hop_depth: u32,
     correlation_id: Option<&str>,
     spawns_this_turn: &Arc<AtomicU32>,
+    sender_tainted: bool,
 ) -> ToolExecutionOutcome {
     let args = match parse_spawn_agent_session_args(arguments) {
         Ok(parsed) => parsed,
@@ -731,6 +735,7 @@ pub(super) fn execute_spawn_agent_session(
             correlation_id: Some(corr),
             body: task,
             context_refs: Vec::new(),
+            is_tainted: sender_tainted,
         }) {
             return ToolExecutionOutcome::Error {
                 message: format!(
@@ -777,6 +782,7 @@ pub(super) fn execute_send_session_message(
     arguments: &Value,
     current_hop_depth: u32,
     correlation_id: Option<&str>,
+    sender_tainted: bool,
 ) -> ToolExecutionOutcome {
     let args = match parse_send_session_message_args(arguments) {
         Ok(parsed) => parsed,
@@ -845,6 +851,7 @@ pub(super) fn execute_send_session_message(
         correlation_id: Some(corr),
         body: args.body,
         context_refs: args.context_refs,
+        is_tainted: sender_tainted,
     }) {
         Ok(record) => record,
         Err(err) => {
@@ -1199,6 +1206,7 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
             })
             .unwrap_or_default();
 
+        let mail_tainted = claimed.iter().any(|m| m.is_tainted);
         let bg_state = state.clone();
         let bg_session_id = session_id.clone();
         let bg_project_id = session.project_id.clone();
@@ -1211,6 +1219,7 @@ async fn run_mailbox_worker(state: AppState, session_id: String) {
                 is_background_mailbox: true,
                 is_recovery_continuation: false,
                 tool_turn_origin: propagated_origin,
+                start_tainted_untrusted: mail_tainted,
             },
             move |event| {
                 bg_state.emit_background_turn_event(&bg_session_id, &bg_project_id, event);

@@ -549,36 +549,63 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       set({ error: null });
       try {
         await client.deleteSession(id);
-        foregroundActiveSessions.delete(id);
-        cleanupSessionSideEffects(id);
-        clearSessionDraftInternal(id);
+        const childIntegrationIds = Object.values(get().sessionsByProject)
+          .flat()
+          .filter((session) => session.integrationThread != null && session.parentSessionId === id)
+          .map((session) => session.id);
+        const removedIds = new Set<string>([id, ...childIntegrationIds]);
+        for (const removedId of removedIds) {
+          foregroundActiveSessions.delete(removedId);
+          cleanupSessionSideEffects(removedId);
+          clearSessionDraftInternal(removedId);
+        }
         let nextActiveId: string | null = null;
         set((state) => {
           const updatedByProject: Record<string, SessionSummary[]> = {};
           for (const [projectId, list] of Object.entries(state.sessionsByProject)) {
-            updatedByProject[projectId] = list.filter((session) => session.id !== id);
+            updatedByProject[projectId] = list.filter((session) => !removedIds.has(session.id));
           }
           const activeList = updatedByProject[state.activeProjectId] ?? [];
           nextActiveId =
-            state.activeSessionId === id ? (activeList[0]?.id ?? null) : state.activeSessionId;
+            state.activeSessionId && removedIds.has(state.activeSessionId)
+              ? (activeList[0]?.id ?? null)
+              : state.activeSessionId;
 
-          const evicted = evictSessionData(state, id);
+          let evictedState: AppState = state;
+          let evictedPatch: Partial<AppState> = {};
           const nextSessionModes = { ...state.sessionPermissionModeBySession };
-          delete nextSessionModes[id];
+          let nextStreaming = state.activeStreamingSessionIds;
+          for (const removedId of removedIds) {
+            const patch = evictSessionData(evictedState, removedId);
+            evictedState = { ...evictedState, ...patch };
+            evictedPatch = { ...evictedPatch, ...patch };
+            delete nextSessionModes[removedId];
+            nextStreaming = setFlagInRecord(nextStreaming, removedId, false);
+          }
 
           return {
-            ...evicted,
+            ...evictedPatch,
             sessionPermissionModeBySession: nextSessionModes,
             sessionsByProject: updatedByProject,
+            sessionsById: buildSessionsById(updatedByProject),
             activeSessionId: nextActiveId,
-            splitSessionId: state.splitSessionId === id ? null : state.splitSessionId,
-            activeStreamingSessionIds: setFlagInRecord(state.activeStreamingSessionIds, id, false),
+            splitSessionId:
+              state.splitSessionId && removedIds.has(state.splitSessionId)
+                ? null
+                : state.splitSessionId,
+            activeStreamingSessionIds: nextStreaming,
             arenaRunningSessionId:
-              state.arenaRunningSessionId === id ? null : state.arenaRunningSessionId,
+              state.arenaRunningSessionId && removedIds.has(state.arenaRunningSessionId)
+                ? null
+                : state.arenaRunningSessionId,
             arenaCancellingSessionId:
-              state.arenaCancellingSessionId === id ? null : state.arenaCancellingSessionId,
+              state.arenaCancellingSessionId && removedIds.has(state.arenaCancellingSessionId)
+                ? null
+                : state.arenaCancellingSessionId,
             composerDraftRequest:
-              state.composerDraftRequest?.sessionId === id ? null : state.composerDraftRequest,
+              state.composerDraftRequest && removedIds.has(state.composerDraftRequest.sessionId)
+                ? null
+                : state.composerDraftRequest,
           };
         });
         if (nextActiveId) {

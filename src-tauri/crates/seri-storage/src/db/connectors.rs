@@ -744,6 +744,22 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    pub fn list_all_child_integration_thread_ids(
+        &self,
+        parent_session_id: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT s.id
+             FROM sessions s
+             INNER JOIN session_integration_threads sit ON sit.session_id = s.id
+             WHERE s.parent_session_id = ?1
+             ORDER BY s.created_at_ms ASC",
+        )?;
+        let rows = stmt.query_map(params![parent_session_id], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn find_unlinked_bridge_session(
         &self,
         account_id: &str,

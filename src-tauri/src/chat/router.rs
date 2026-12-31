@@ -632,6 +632,9 @@ pub(super) struct AgentToolRouter {
     pub(super) emit_event: Arc<dyn Fn(TurnEvent) + Send + Sync>,
     pub(super) plan_mode: bool,
     pub(super) read_only_mode: bool,
+    pub(super) is_integration_subthread: bool,
+    pub(super) scoped_integration_tools_only: bool,
+    pub(super) turn_origin: seri_tools::TurnOrigin,
     pub(super) skills: Vec<SkillEntry>,
     pub(super) rule_injector: StdMutex<RuleInjector>,
     pub(super) mcp: McpClient,
@@ -1033,14 +1036,25 @@ impl AgentToolRouter {
 
 impl ToolExecutor for AgentToolRouter {
     fn definitions(&self) -> Vec<ToolDefinition> {
-        let mut defs = self.base.definitions();
+        let mut defs = if self.scoped_integration_tools_only {
+            Vec::new()
+        } else {
+            self.base.definitions()
+        };
         defs.push(ask_user_tool_definition());
         defs.push(todo_tool_definition());
-        if let Some(skill_def) = skill_tool_definition(&self.skills) {
-            defs.push(skill_def);
+        if !self.scoped_integration_tools_only {
+            if let Some(skill_def) = skill_tool_definition(&self.skills) {
+                defs.push(skill_def);
+            }
         }
-        defs.extend(coordinator_tool_definitions());
-        if self.allow_automation_tools {
+        defs.extend(coordinator_tool_definitions().into_iter().filter(|def| {
+            !(self.is_integration_subthread && def.name == SPAWN_AGENT_SESSION_TOOL_NAME)
+        }));
+        if self.allow_automation_tools
+            && !self.is_integration_subthread
+            && !self.scoped_integration_tools_only
+        {
             defs.extend(automation_tool_definitions());
         }
         if self.plan_mode || self.read_only_mode {
@@ -1077,7 +1091,9 @@ impl ToolExecutor for AgentToolRouter {
                     && !name.starts_with("browser_")
             })
         } else {
-            defs.push(dispatch_subagents_tool_definition(&self.subagent_registry));
+            if !self.scoped_integration_tools_only {
+                defs.push(dispatch_subagents_tool_definition(&self.subagent_registry));
+            }
             if self.mcp_allowed_by_policy {
                 defs.extend(self.mcp_tools.definitions.iter().cloned());
             }
@@ -1160,8 +1176,28 @@ impl ToolExecutor for AgentToolRouter {
                     },
                 }
             }),
-            SKILL_TOOL_NAME => Box::pin(async move { self.execute_skill(arguments) }),
+            SKILL_TOOL_NAME => Box::pin(async move {
+                if self.scoped_integration_tools_only {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "skill is disabled in scoped integration sub-thread mode."
+                            .to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+                self.execute_skill(arguments)
+            }),
             SPAWN_AGENT_SESSION_TOOL_NAME => Box::pin(async move {
+                if self.is_integration_subthread {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "spawn_agent_session is disabled inside integration sub-threads."
+                            .to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
                 if self.plan_mode || self.read_only_mode {
                     let reason = if self.plan_mode {
                         "spawn_agent_session is disabled while Plan Mode is active."
@@ -1175,6 +1211,8 @@ impl ToolExecutor for AgentToolRouter {
                         withhold_arguments: false,
                     };
                 }
+                let sender_tainted = self.base.is_tainted_untrusted().await
+                    || self.turn_origin != seri_tools::TurnOrigin::LocalDesktop;
                 execute_spawn_agent_session(
                     &self.app_state,
                     &ctx,
@@ -1183,6 +1221,7 @@ impl ToolExecutor for AgentToolRouter {
                     self.current_hop_depth,
                     self.correlation_id.as_deref(),
                     &self.spawns_this_turn,
+                    sender_tainted,
                 )
             }),
             SEND_SESSION_MESSAGE_TOOL_NAME => Box::pin(async move {
@@ -1199,12 +1238,16 @@ impl ToolExecutor for AgentToolRouter {
                         withhold_arguments: false,
                     };
                 }
+                let sender_tainted = self.base.is_tainted_untrusted().await
+                    || self.turn_origin != seri_tools::TurnOrigin::LocalDesktop
+                    || self.is_integration_subthread;
                 execute_send_session_message(
                     &self.app_state,
                     &ctx,
                     arguments,
                     self.current_hop_depth,
                     self.correlation_id.as_deref(),
+                    sender_tainted,
                 )
             }),
             LIST_PROJECT_SESSIONS_TOOL_NAME => {
@@ -1216,6 +1259,16 @@ impl ToolExecutor for AgentToolRouter {
                 )
             }
             DISPATCH_SUBAGENTS_TOOL_NAME => Box::pin(async move {
+                if self.scoped_integration_tools_only {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason:
+                            "Subagent dispatch is disabled in scoped integration sub-thread mode."
+                                .to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
                 if self.plan_mode || self.read_only_mode {
                     let reason = if self.plan_mode {
                         "Subagent dispatch is disabled in Plan Mode."
@@ -1253,7 +1306,22 @@ impl ToolExecutor for AgentToolRouter {
                 }
             }),
             other => {
-                if self.allow_automation_tools && is_automation_chat_tool(other) {
+                if is_automation_chat_tool(other) {
+                    if !self.allow_automation_tools
+                        || self.is_integration_subthread
+                        || self.scoped_integration_tools_only
+                    {
+                        return Box::pin(async move {
+                            ToolExecutionOutcome::Denied {
+                                kind: DenialKind::Blocked,
+                                reason: format!(
+                                    "Automation tool \"{other}\" is disabled in this session."
+                                ),
+                                is_destructive: false,
+                                withhold_arguments: false,
+                            }
+                        });
+                    }
                     if (self.plan_mode || self.read_only_mode)
                         && !is_automation_chat_read_only_tool(other)
                     {
@@ -1294,6 +1362,18 @@ impl ToolExecutor for AgentToolRouter {
                 }
                 if self.connector_tools.by_name.contains_key(other) {
                     return Box::pin(self.execute_connector_tool(other, arguments, ctx, cancel));
+                }
+                if self.scoped_integration_tools_only {
+                    return Box::pin(async move {
+                        ToolExecutionOutcome::Denied {
+                            kind: DenialKind::Blocked,
+                            reason: format!(
+                                "Local tool \"{other}\" is disabled in scoped integration sub-thread mode (scoped_tools_only)."
+                            ),
+                            is_destructive: false,
+                            withhold_arguments: false,
+                        }
+                    });
                 }
                 if (self.plan_mode || self.read_only_mode)
                     && ((!self.base.is_read_only(other)

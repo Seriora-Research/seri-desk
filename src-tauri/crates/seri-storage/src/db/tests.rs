@@ -2387,6 +2387,7 @@ fn migration_v10_agent_sessions_and_mailbox_enforce_isolation_and_redaction() {
         correlation_id: Some("corr-1".to_string()),
         body: "Should fail".to_string(),
         context_refs: Vec::new(),
+        is_tainted: false,
     });
     assert!(cross.is_err());
 
@@ -2405,9 +2406,11 @@ fn migration_v10_agent_sessions_and_mailbox_enforce_isolation_and_redaction() {
                 label: "spec".to_string(),
                 target: "docs/00-architecture.md".to_string(),
             }],
+            is_tainted: true,
         })
         .unwrap();
     assert!(!sent.body.contains("sk-ant-api03-"));
+    assert!(sent.is_tainted);
     assert_eq!(sent.from_agent_name.as_deref(), Some("lead"));
     assert_eq!(db.count_unread_mail(&researcher.id).unwrap(), 1);
     let found = db
@@ -2419,6 +2422,7 @@ fn migration_v10_agent_sessions_and_mailbox_enforce_isolation_and_redaction() {
     // Atomic claim transitions unread -> delivered once.
     let claimed = db.claim_unread_mail(&researcher.id).unwrap();
     assert_eq!(claimed.len(), 1);
+    assert!(claimed[0].is_tainted);
     assert_eq!(claimed[0].status, MailboxMessageStatus::Delivered);
     assert_eq!(db.count_unread_mail(&researcher.id).unwrap(), 0);
     assert!(db.claim_unread_mail(&researcher.id).unwrap().is_empty());
@@ -2451,6 +2455,7 @@ fn migration_v10_agent_sessions_and_mailbox_enforce_isolation_and_redaction() {
             correlation_id: sent.correlation_id.clone(),
             body: "Done reviewing the spec.".to_string(),
             context_refs: Vec::new(),
+            is_tainted: false,
         })
         .unwrap();
 
@@ -3304,6 +3309,7 @@ fn list_persistent_runs_batches_cycles_and_preserves_ordering() {
         correlation_id: Some("corr-1".to_string()),
         body: "Task 1".to_string(),
         context_refs: Vec::new(),
+        is_tainted: false,
     })
     .unwrap();
     db.insert_session_mail(NewSessionMailInput {
@@ -3315,6 +3321,7 @@ fn list_persistent_runs_batches_cycles_and_preserves_ordering() {
         correlation_id: Some("corr-1".to_string()),
         body: "Task 2".to_string(),
         context_refs: Vec::new(),
+        is_tainted: false,
     })
     .unwrap();
     let sess_a_loaded = db.get_session(&sess_a.id).unwrap().unwrap();

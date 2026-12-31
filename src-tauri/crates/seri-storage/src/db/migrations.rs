@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 31;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 32;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -1044,6 +1044,10 @@ CREATE TABLE IF NOT EXISTS sync_protected_blobs (
 );
 "#;
 
+pub(super) const MIGRATION_V32_SQL: &str = r#"
+ALTER TABLE session_mailbox ADD COLUMN is_tainted INTEGER NOT NULL DEFAULT 0;
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1311,6 +1315,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V31_SQL)?;
         tx.pragma_update(None, "user_version", 31i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 32 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V32_SQL)?;
+        tx.pragma_update(None, "user_version", 32i64)?;
         tx.commit()?;
         migrated = true;
     }

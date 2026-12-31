@@ -559,6 +559,7 @@ mod tests {
                 label: "oauth".to_string(),
                 target: "src/oauth.rs:10-45".to_string(),
             }],
+            is_tainted: false,
             status: MailboxMessageStatus::Delivered,
             created_at_ms: 100,
             delivered_at_ms: Some(101),

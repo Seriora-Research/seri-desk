@@ -181,6 +181,7 @@ impl TurnDispatchBridge for AppTurnDispatchBridge {
                     connector_id: req.connector_id,
                     respect_chat_permissions: req.respect_chat_permissions,
                 },
+                start_tainted_untrusted: false,
             };
 
             let result =
@@ -1856,6 +1857,21 @@ pub(crate) fn sync_integration_watch_schedule(state: &AppState, session: &Sessio
     }
 }
 
+pub(crate) fn effective_connector_thread_kind(
+    desc: &seri_connectors::ConnectorDescriptor,
+    account: Option<&ConnectorAccountRecord>,
+) -> IntegrationThreadKind {
+    let is_bridge = account
+        .and_then(|acc| desc.auth_modes.iter().find(|mode| mode.id == acc.auth_kind))
+        .map(|mode| mode.unlocked_capabilities.chat_channel)
+        .unwrap_or(desc.capabilities.chat_channel);
+    if is_bridge {
+        IntegrationThreadKind::Bridge
+    } else {
+        IntegrationThreadKind::McpThread
+    }
+}
+
 pub async fn attach_integration_thread_impl(
     state: &AppState,
     input: AttachIntegrationThreadInput,
@@ -1960,11 +1976,7 @@ pub async fn attach_integration_thread_impl(
             .find(|acc| acc.connector_id == input.connector_id && acc.enabled),
     };
 
-    let kind = if desc.capabilities.chat_channel {
-        IntegrationThreadKind::Bridge
-    } else {
-        IntegrationThreadKind::McpThread
-    };
+    let kind = effective_connector_thread_kind(&desc, resolved_account.as_ref());
     let scoped_tools_only = input
         .scoped_tools_only
         .unwrap_or(kind == IntegrationThreadKind::McpThread);
