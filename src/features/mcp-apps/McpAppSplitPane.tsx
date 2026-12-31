@@ -73,7 +73,7 @@ export function McpAppSplitPane() {
       data-testid="mcp-app-split-pane"
       aria-label={`MCP App split view: ${activeMcpAppView.title}`}
       style={{ width: `${paneWidthPx}px` }}
-      className="relative flex min-h-0 shrink-0 flex-col border-l border-[var(--ds-border-subtle)] bg-[var(--ds-bg-canvas)]"
+      className="relative flex min-h-0 shrink-0 flex-col border-l border-[var(--ds-border-color)] bg-[var(--ds-bg-canvas)]"
     >
       <hr
         aria-orientation="vertical"

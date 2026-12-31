@@ -34,16 +34,17 @@ const MAX_INLINE_HEIGHT = 680;
 const MCP_APP_PROTOCOL_VERSION = "2026-01-26";
 
 function detectThemeMode(): "dark" | "light" {
-  if (typeof document === "undefined") return "dark";
+  if (typeof document === "undefined") return "light";
   const root = document.documentElement;
   const attr = root.getAttribute("data-theme")?.toLowerCase();
-  if (attr === "light" || root.classList.contains("light")) {
-    return "light";
+  if (attr === "dark" || root.classList.contains("dark")) {
+    return "dark";
   }
-  return "dark";
+  return "light";
 }
 
 function readHostThemeVariables(): Record<string, string> {
+  const isDark = detectThemeMode() === "dark";
   if (typeof window === "undefined" || typeof document === "undefined") {
     return {};
   }
@@ -53,14 +54,17 @@ function readHostThemeVariables(): Record<string, string> {
     return val || fallback;
   };
   return {
-    "--color-background-primary": pick("--ds-bg-base", "#0c0c0b"),
-    "--color-background-secondary": pick("--ds-bg-recessed", "#141413"),
-    "--color-background-tertiary": pick("--ds-bg-elevated", "#1c1c1a"),
-    "--color-text-primary": pick("--ds-text-primary", "#f4f4f2"),
-    "--color-text-secondary": pick("--ds-text-secondary", "#b4b4ae"),
-    "--color-text-tertiary": pick("--ds-text-muted", "#84847d"),
-    "--color-border-primary": pick("--ds-border-color", "rgba(255,255,255,0.1)"),
-    "--color-accent": pick("--ds-accent", "#3b82f6"),
+    "--color-background-primary": pick("--ds-bg-elevated", isDark ? "#151512" : "#faf8f3"),
+    "--color-background-secondary": pick("--ds-bg-surface", isDark ? "#0e0e0c" : "#ebe7de"),
+    "--color-background-tertiary": pick("--ds-bg-recessed", isDark ? "#1d1d19" : "#e4dfd4"),
+    "--color-text-primary": pick("--ds-text-primary", isDark ? "#f4f1ea" : "#181715"),
+    "--color-text-secondary": pick("--ds-text-secondary", isDark ? "#a39e94" : "#524f48"),
+    "--color-text-tertiary": pick("--ds-text-muted", isDark ? "#6a665d" : "#827d72"),
+    "--color-border-primary": pick(
+      "--ds-border-strong",
+      isDark ? "rgba(244,241,234,0.12)" : "rgba(24,23,21,0.12)",
+    ),
+    "--color-accent": pick("--ds-accent", isDark ? "#e46030" : "#c84318"),
     "--font-sans": pick("--font-sans", "Inter, system-ui, sans-serif"),
     "--font-mono": pick("--font-mono", "ui-monospace, SFMono-Regular, monospace"),
     "--border-radius-md": "10px",
