@@ -515,7 +515,7 @@ function RerunModelPopover({
 }) {
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const ref = useRef<HTMLDivElement>(null);
@@ -525,11 +525,11 @@ function RerunModelPopover({
       getAvailableCatalogModels(
         catalogModels,
         providerStatuses,
-        subscriptionsOverview,
+        externalRuntimes,
         credentialAccounts,
         localDiscoveries,
       ),
-    [catalogModels, providerStatuses, subscriptionsOverview, credentialAccounts, localDiscoveries],
+    [catalogModels, providerStatuses, externalRuntimes, credentialAccounts, localDiscoveries],
   );
 
   useEffect(() => {

@@ -6,10 +6,29 @@ import { createAppStore, getLiveStreamStore } from "./appStore";
 
 function createConfiguredPreviewSeed() {
   return {
-    grokSubscription: {
-      connected: true,
-      accountId: "grok_acct_1",
-    },
+    externalRuntimes: [
+      {
+        runtimeId: "grok-build",
+        binaryFound: true,
+        binaryPath: "/usr/local/bin/grok",
+        authenticated: true,
+        accounts: [
+          {
+            id: "default",
+            runtimeId: "grok-build",
+            label: "Personal",
+            email: null,
+            planType: "pro",
+            authenticated: true,
+            isDefault: true,
+            usesDefaultHome: true,
+            running: true,
+            lastError: null,
+            createdAtMs: 1_000,
+          },
+        ],
+      },
+    ],
   };
 }
 

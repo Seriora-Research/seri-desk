@@ -58,7 +58,7 @@ export function EvolveModal() {
   const openSettings = useAppSelector((s) => s.openSettings);
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const selectedModel = useAppSelector((s) => s.selectedModel);
@@ -71,11 +71,11 @@ export function EvolveModal() {
       getAvailableCatalogModels(
         catalogModels,
         providerStatuses,
-        subscriptionsOverview,
+        externalRuntimes,
         credentialAccounts,
         localDiscoveries,
       ),
-    [catalogModels, credentialAccounts, localDiscoveries, providerStatuses, subscriptionsOverview],
+    [catalogModels, credentialAccounts, localDiscoveries, providerStatuses, externalRuntimes],
   );
 
   const recommendedAnalyzer = useMemo<AvailableModelOption | null>(() => {

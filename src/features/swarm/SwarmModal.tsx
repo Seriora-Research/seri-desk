@@ -27,7 +27,7 @@ export function SwarmModal() {
   const projects = useAppSelector((s) => s.projects);
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const modelVisibility = useAppSelector((s) => s.modelVisibility);
@@ -40,7 +40,7 @@ export function SwarmModal() {
     const available = getAvailableCatalogModels(
       catalogModels,
       providerStatuses,
-      subscriptionsOverview,
+      externalRuntimes,
       credentialAccounts,
       localDiscoveries,
     );
@@ -49,7 +49,7 @@ export function SwarmModal() {
   }, [
     catalogModels,
     providerStatuses,
-    subscriptionsOverview,
+    externalRuntimes,
     credentialAccounts,
     localDiscoveries,
     modelVisibility,

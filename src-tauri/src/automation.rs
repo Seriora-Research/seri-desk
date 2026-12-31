@@ -25,9 +25,9 @@ use seri_providers::{
     ReasoningEffort, StallConfig, StreamRequest, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
-    AutomationCapabilityGrant, CreateScheduleInput, CredentialAccountKind, NewReviewProposalInput,
-    ReflexRunStatus, ReviewProposalKind, ScheduleRecord, ScheduleRunRecord, ScheduleTargetKind,
-    SessionSummary, UpdateScheduleInput,
+    AutomationCapabilityGrant, CreateScheduleInput, NewReviewProposalInput, ReflexRunStatus,
+    ReviewProposalKind, ScheduleRecord, ScheduleRunRecord, ScheduleTargetKind, SessionSummary,
+    UpdateScheduleInput,
 };
 use seri_tools::{
     CategoryAction, PermissionMode, PermissionPolicy, PostToolHook, PreToolHook, ToolSuite,
@@ -45,8 +45,7 @@ use crate::chat::{
     resolve_turn_target, McpToolRegistry, McpToolScopeFilter,
 };
 use crate::credentials::{
-    has_active_api_key_with, has_active_subscription_with, resolve_api_key_credential_with,
-    resolve_subscription_account_with, subscription_service_display_name,
+    has_active_api_key_with, resolve_api_key_credential_with, subscription_service_display_name,
 };
 use crate::permissions::resolve_effective_policy;
 use crate::settings::resolve_web_search_config;
@@ -344,45 +343,26 @@ pub(crate) struct ScheduledModelRoute {
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
 }
 
-fn subscription_grant_usable(state: &AppState, secret_id: &str, now: i64) -> bool {
-    state
-        .oauth
-        .load_grant_for_slot(secret_id)
-        .ok()
-        .flatten()
-        .is_some_and(|grant| {
-            let expired = grant.expires_at_ms.is_some_and(|exp| exp <= now);
-            let has_refresh = grant
-                .refresh_token
-                .as_deref()
-                .is_some_and(|rt| !rt.trim().is_empty());
-            !expired || has_refresh
-        })
-}
-
 fn subscription_available_for_route(
     state: &AppState,
     provider_id: &str,
     credential_id: Option<&str>,
 ) -> bool {
-    let provider_id = provider_id.trim().to_ascii_lowercase();
-    let now = now_ms();
-    if let Some(cid) = credential_id.map(str::trim).filter(|s| !s.is_empty()) {
-        return resolve_subscription_account_with(&state.db, &state.oauth, &provider_id, Some(cid))
-            .ok()
-            .is_some_and(|account| subscription_grant_usable(state, &account.secret_id, now));
-    }
-    if !has_active_subscription_with(&state.db, &state.oauth, &provider_id) {
+    let Some(desc) = seri_core::find_external_runtime_by_provider_id(provider_id) else {
+        return false;
+    };
+    if crate::acp::ExternalRuntimeHub::resolve_binary_path(&state.db, desc)
+        .ok()
+        .flatten()
+        .is_none()
+    {
         return false;
     }
-    state
-        .db
-        .list_credential_accounts(Some(CredentialAccountKind::OauthSub), Some(&provider_id))
-        .ok()
-        .is_some_and(|rows| {
-            rows.iter()
-                .any(|row| subscription_grant_usable(state, &row.secret_id, now))
-        })
+    let profiles = crate::acp::ExternalRuntimeHub::list_profiles_for(&state.db, desc);
+    if let Some(cid) = credential_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return profiles.iter().any(|p| p.id == cid && p.authenticated);
+    }
+    profiles.iter().any(|p| p.authenticated)
 }
 
 fn credential_available_for_route(
@@ -2766,7 +2746,9 @@ mod tests {
 
     #[test]
     fn collect_known_secret_literals_and_update_schedule_reflex_validation() {
-        use seri_storage::models::{CreateConnectorAccountInput, CreateCredentialAccountInput};
+        use seri_storage::models::{
+            CreateConnectorAccountInput, CreateCredentialAccountInput, CredentialAccountKind,
+        };
         use seri_storage::secrets::SecretKey;
 
         let (_dir, state) = test_state();
@@ -2860,10 +2842,12 @@ mod tests {
 
     #[test]
     fn resolve_scheduled_model_route_fails_closed_on_unavailable_or_expired_subscription() {
-        use seri_providers::OAuthGrant;
+        use seri_core::{
+            find_external_runtime_by_id, GROK_BUILD_PROVIDER_ID, GROK_BUILD_RUNTIME_ID,
+        };
         use seri_storage::secrets::SecretKey;
 
-        let (_dir, state) = test_state();
+        let (dir, state) = test_state();
 
         // Configure an active metered OpenAI API key that must NEVER be fallen back to.
         state
@@ -2885,21 +2869,21 @@ mod tests {
             .db
             .create_session(CreateSessionInput {
                 project_id: project.id.clone(),
-                title: Some("Grok Sub Chat".to_string()),
+                title: Some("Grok Build Sub Chat".to_string()),
             })
             .unwrap();
         state
             .db
             .update_session_route(
                 &session.id,
-                GROK_PROVIDER_ID,
+                GROK_BUILD_PROVIDER_ID,
                 "grok-4.7",
                 "subscription",
                 None,
             )
             .unwrap();
 
-        // 1. Disconnected subscription -> must fail CLOSED, never falling back to OpenAI API key.
+        // 1. Disconnected / missing CLI runtime -> must fail CLOSED, never falling back to OpenAI API key.
         let disconnected_err = match resolve_scheduled_model_route(&state, &project.id) {
             Ok(route) => panic!(
                 "expected fail-closed error, got fallback route {}/{} ({:?})",
@@ -2913,52 +2897,64 @@ mod tests {
             "unexpected error: {disconnected_err}"
         );
 
-        // 2. Expired OAuth grant with no refresh token -> must still fail CLOSED.
+        // 2. CLI binary configured, but account profile is NOT authenticated -> must still fail CLOSED.
+        let desc = find_external_runtime_by_id(GROK_BUILD_RUNTIME_ID).unwrap();
+        let fake_cli = dir.path().join("grok-fake-cli.cmd");
+        std::fs::write(&fake_cli, "@echo off\r\n").unwrap();
         state
-            .oauth
-            .save_grant_for_slot(
-                GROK_PROVIDER_ID,
-                &OAuthGrant {
-                    access_token: "expired-tok".to_string(),
-                    refresh_token: None,
-                    obtained_at_ms: 1_000,
-                    expires_at_ms: Some(2_000),
-                    scope: None,
-                    account_id: Some("acct_expired".to_string()),
-                    plan_type: None,
-                },
+            .db
+            .set_setting(
+                desc.setting_binary_path_key,
+                &serde_json::Value::String(fake_cli.to_string_lossy().into_owned()),
             )
             .unwrap();
-        let expired_err = match resolve_scheduled_model_route(&state, &project.id) {
+        crate::acp::ExternalRuntimeHub::upsert_profile(
+            &state.db,
+            desc,
+            crate::acp::ExternalRuntimeProfileRecord {
+                id: "default".to_string(),
+                runtime_id: desc.id.to_string(),
+                label: "Personal".to_string(),
+                use_default_home: true,
+                is_default: true,
+                email: None,
+                plan_type: None,
+                authenticated: false,
+                created_at_ms: 1_000,
+            },
+        )
+        .unwrap();
+        let unauth_err = match resolve_scheduled_model_route(&state, &project.id) {
             Ok(route) => panic!(
-                "expected fail-closed error for expired grant, got {}/{} ({:?})",
+                "expected fail-closed error for unauthenticated profile, got {}/{} ({:?})",
                 route.provider_id, route.model_id, route.credential_kind
             ),
             Err(err) => err,
         };
         assert!(
-            expired_err.contains("expired or disconnected"),
-            "unexpected error: {expired_err}"
+            unauth_err.contains("expired or disconnected"),
+            "unexpected error: {unauth_err}"
         );
 
-        // 3. Valid unexpired OAuth grant -> succeeds using Subscription (never ApiKey).
-        state
-            .oauth
-            .save_grant_for_slot(
-                GROK_PROVIDER_ID,
-                &OAuthGrant {
-                    access_token: "fresh-tok".to_string(),
-                    refresh_token: Some("rt-fresh".to_string()),
-                    obtained_at_ms: now_ms(),
-                    expires_at_ms: Some(now_ms() + 3_600_000),
-                    scope: None,
-                    account_id: Some("acct_fresh".to_string()),
-                    plan_type: None,
-                },
-            )
-            .unwrap();
+        // 3. Authenticated official runtime profile -> succeeds using Subscription (never ApiKey).
+        crate::acp::ExternalRuntimeHub::upsert_profile(
+            &state.db,
+            desc,
+            crate::acp::ExternalRuntimeProfileRecord {
+                id: "default".to_string(),
+                runtime_id: desc.id.to_string(),
+                label: "Personal".to_string(),
+                use_default_home: true,
+                is_default: true,
+                email: Some("dev@example.com".to_string()),
+                plan_type: Some("pro".to_string()),
+                authenticated: true,
+                created_at_ms: 1_000,
+            },
+        )
+        .unwrap();
         let route = resolve_scheduled_model_route(&state, &project.id).unwrap();
-        assert_eq!(route.provider_id, GROK_PROVIDER_ID);
+        assert_eq!(route.provider_id, GROK_BUILD_PROVIDER_ID);
         assert_eq!(route.credential_kind, CredentialKind::Subscription);
     }
 

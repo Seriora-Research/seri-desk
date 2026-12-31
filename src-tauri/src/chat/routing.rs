@@ -3,26 +3,20 @@ use std::sync::Arc;
 
 use seri_core::DEFAULT_CONTEXT_WINDOW;
 use seri_providers::{
-    apply_local_model_override, capabilities_for_local_model, codex_request_headers,
-    default_local_capabilities, enrich_catalog_models, grok_request_headers, inference_base_url,
-    resolve_execution_options, CatalogModel, CredentialKind, ModelPricing, ModelTier,
-    OAuthSessionManager, OpenRouterOptions, ProtocolAdapterKind, ProviderCapabilities,
-    ProviderRegistry, ReasoningEffort, ReasoningSupport, TurnExecutionOptions, CODEX_PROVIDER_ID,
-    DEFAULT_LOCAL_CONTEXT_WINDOW, DEFAULT_LOCAL_MAX_OUTPUT_TOKENS, GROK_PROVIDER_ID,
+    apply_local_model_override, capabilities_for_local_model, default_local_capabilities,
+    enrich_catalog_models, inference_base_url, resolve_execution_options, CatalogModel,
+    CredentialKind, ModelPricing, ModelTier, OpenRouterOptions, ProtocolAdapterKind,
+    ProviderCapabilities, ProviderRegistry, ReasoningEffort, ReasoningSupport,
+    TurnExecutionOptions, DEFAULT_LOCAL_CONTEXT_WINDOW, DEFAULT_LOCAL_MAX_OUTPUT_TOKENS,
 };
 use seri_storage::models::LocalPreset;
 use seri_storage::secrets::{SecretKey, SecretStore};
 use seri_storage::Database;
 use tokio_util::sync::CancellationToken;
 
-use crate::commands::{
-    load_catalog_with_cached_overlays, load_codex_oauth_config_from_db,
-    load_grok_oauth_config_from_db,
-};
-use crate::credentials::{resolve_api_key_credential_with, resolve_subscription_account_with};
+use crate::commands::load_catalog_with_cached_overlays;
+use crate::credentials::resolve_api_key_credential_with;
 use crate::state::{AppState, CatalogMemoryCache};
-
-pub(super) const OAUTH_REFRESH_SKEW_MS: i64 = 60_000;
 
 pub(crate) struct ResolvedTurnTarget {
     pub(crate) provider_id: String,
@@ -82,18 +76,10 @@ pub(crate) async fn resolve_turn_target(
             execution,
         ),
         CredentialKind::Subscription => {
-            resolve_subscription_target_with(
-                &state.db,
-                Some(state.catalog_cache.as_ref()),
-                &state.oauth,
-                session_id,
-                provider_id,
-                model_id,
-                credential_id,
-                execution,
-                cancel,
-            )
-            .await
+            let _ = cancel;
+            Err(format!(
+                "Direct OAuth subscriptions for '{provider_id}' have been replaced by official local runtimes (ChatGPT Codex App-Server, Grok Build ACP, and Google Antigravity ACP). Connect the official runtime in Settings -> Models & Accounts -> Subscriptions and select a model from it. Seri will never fall back to a paid API key."
+            ))
         }
         CredentialKind::Local => {
             if credential_id.is_some() {
@@ -184,185 +170,6 @@ pub(super) fn resolve_api_key_target_with(
         ollama_num_ctx: resolved.ollama_num_ctx,
         openrouter_sort: resolved.openrouter_sort,
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn finalize_subscription_target(
-    db: &Database,
-    catalog_cache: Option<&CatalogMemoryCache>,
-    session_id: &str,
-    provider_id: &str,
-    model_id: &str,
-    credential_id: String,
-    account_label: String,
-    grant: seri_providers::OAuthGrant,
-    execution: &TurnExecutionOptions,
-) -> Result<ResolvedTurnTarget, String> {
-    let registry = ProviderRegistry::with_builtins();
-    let adapter = registry
-        .adapter_for(provider_id, CredentialKind::Subscription)
-        .map_err(|err| err.to_string())?;
-    let mut capabilities = registry
-        .capabilities_for(provider_id, CredentialKind::Subscription)
-        .map_err(|err| err.to_string())?
-        .clone();
-
-    let (catalog_model, enriched_model) = find_enriched_catalog_model_in_db(
-        db,
-        catalog_cache,
-        provider_id,
-        model_id,
-        CredentialKind::Subscription,
-    );
-    let (_base_context, mut max_output_tokens, _pricing, reasoning_support, model_display_name) =
-        apply_catalog_metadata(&mut capabilities, catalog_model.as_ref(), model_id);
-    if !capabilities.supports_max_output_tokens {
-        max_output_tokens = None;
-    }
-    let resolved = resolve_execution_options(&enriched_model, execution);
-
-    let (base_url, mut extra_headers) = match provider_id {
-        GROK_PROVIDER_ID => {
-            let config = load_grok_oauth_config_from_db(db)?;
-            let headers = grok_request_headers(
-                &grant,
-                &config,
-                &resolved.effective_model_id,
-                Some(session_id),
-            );
-            (config.proxy_base_url, headers)
-        }
-        CODEX_PROVIDER_ID => {
-            let config = load_codex_oauth_config_from_db(db)?;
-            let headers = codex_request_headers(&grant, &config, session_id);
-            (config.backend_base_url, headers)
-        }
-        _ => {
-            return Err(format!(
-                "Provider '{provider_id}' does not support consumer subscriptions."
-            ));
-        }
-    };
-
-    if let Some(beta) = resolved.anthropic_beta.as_deref() {
-        merge_anthropic_beta_into_headers(&mut extra_headers, beta);
-    }
-
-    Ok(ResolvedTurnTarget {
-        provider_id: provider_id.to_string(),
-        model_id: resolved.effective_model_id,
-        credential_kind: CredentialKind::Subscription,
-        credential_id: Some(credential_id),
-        account_label: Some(account_label),
-        adapter,
-        base_url,
-        api_key: Some(grant.access_token),
-        extra_headers,
-        capabilities,
-        reasoning_support,
-        openrouter: None,
-        context_window: resolved.effective_context_window,
-        max_output_tokens,
-        pricing: None,
-        model_display_name,
-        model_tier: enriched_model.model_tier,
-        service_tier: resolved.service_tier,
-        ollama_num_ctx: resolved.ollama_num_ctx,
-        openrouter_sort: resolved.openrouter_sort,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn resolve_fresh_subscription_target_with(
-    db: &Database,
-    catalog_cache: Option<&CatalogMemoryCache>,
-    oauth: &OAuthSessionManager,
-    session_id: &str,
-    provider_id: &str,
-    model_id: &str,
-    credential_id: Option<&str>,
-    execution: &TurnExecutionOptions,
-) -> Result<ResolvedTurnTarget, String> {
-    let account = resolve_subscription_account_with(db, oauth, provider_id, credential_id)?;
-    let grant = oauth
-        .load_grant_for_slot(&account.secret_id)
-        .map_err(|err| err.to_string())?
-        .ok_or_else(|| {
-            format!(
-                "Consumer subscription '{}' ({provider_id}) is not connected. Reconnect it in Settings.",
-                account.label
-            )
-        })?;
-    finalize_subscription_target(
-        db,
-        catalog_cache,
-        session_id,
-        provider_id,
-        model_id,
-        account.id,
-        account.label,
-        grant,
-        execution,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn resolve_subscription_target_with(
-    db: &Database,
-    catalog_cache: Option<&CatalogMemoryCache>,
-    oauth: &OAuthSessionManager,
-    session_id: &str,
-    provider_id: &str,
-    model_id: &str,
-    credential_id: Option<&str>,
-    execution: &TurnExecutionOptions,
-    cancel: &CancellationToken,
-) -> Result<ResolvedTurnTarget, String> {
-    let account = resolve_subscription_account_with(db, oauth, provider_id, credential_id)?;
-
-    let grant = match provider_id {
-        GROK_PROVIDER_ID => {
-            let config = load_grok_oauth_config_from_db(db)?;
-            oauth
-                .ensure_fresh_grok_grant_for_slot(
-                    &account.secret_id,
-                    &config,
-                    OAUTH_REFRESH_SKEW_MS,
-                    cancel.clone(),
-                )
-                .await
-                .map_err(|err| err.to_string())?
-        }
-        CODEX_PROVIDER_ID => {
-            let config = load_codex_oauth_config_from_db(db)?;
-            oauth
-                .ensure_fresh_codex_grant_for_slot(
-                    &account.secret_id,
-                    &config,
-                    OAUTH_REFRESH_SKEW_MS,
-                    cancel.clone(),
-                )
-                .await
-                .map_err(|err| err.to_string())?
-        }
-        _ => {
-            return Err(format!(
-                "Provider '{provider_id}' does not support consumer subscriptions."
-            ));
-        }
-    };
-
-    finalize_subscription_target(
-        db,
-        catalog_cache,
-        session_id,
-        provider_id,
-        model_id,
-        account.id,
-        account.label,
-        grant,
-        execution,
-    )
 }
 
 pub(super) fn resolve_local_target_with(

@@ -32,8 +32,8 @@ use seri_extensions::{
     SKILL_TOOL_NAME,
 };
 use seri_providers::{
-    ChatMessage, ContentPart, CredentialKind, OAuthSessionManager, ProviderClient, ProviderError,
-    ProviderRegistry, StreamRequest, ToolDefinition, TurnExecutionOptions,
+    ChatMessage, ContentPart, CredentialKind, ProviderClient, ProviderError, StreamRequest,
+    ToolDefinition, TurnExecutionOptions,
 };
 use seri_storage::artifacts::ArtifactStore;
 use seri_storage::redact::{contains_outbound_secret, redact_text};
@@ -42,9 +42,7 @@ use seri_storage::Database;
 use seri_tools::{cap_tool_result, ToolSuite};
 use tokio_util::sync::CancellationToken;
 
-use crate::credentials::{
-    has_active_api_key_with, has_active_subscription_with, resolve_subscription_account_with,
-};
+use crate::credentials::has_active_api_key_with;
 use crate::state::{AppState, CatalogMemoryCache};
 
 use super::automation_tools::{
@@ -56,11 +54,8 @@ use super::coordinator::{
     execute_list_project_sessions, execute_read_session_summary, execute_send_session_message,
     execute_spawn_agent_session, SessionRouteSnapshot,
 };
-use super::now_ms;
 use super::routing::{
-    load_or_populate_enriched_catalog, resolve_api_key_target_with,
-    resolve_fresh_subscription_target_with, resolve_local_target_with,
-    resolve_subscription_target_with, ResolvedTurnTarget, OAUTH_REFRESH_SKEW_MS,
+    load_or_populate_enriched_catalog, resolve_api_key_target_with, resolve_local_target_with,
 };
 
 const MCP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -403,23 +398,19 @@ pub(super) struct AppSubagentRouteResolver {
     catalog_cache: Arc<CatalogMemoryCache>,
     artifacts: ArtifactStore,
     secrets: Arc<dyn SecretStore>,
-    oauth: OAuthSessionManager,
     provider_client: ProviderClient,
     session_id: String,
-    cancel: CancellationToken,
 }
 
 impl AppSubagentRouteResolver {
-    pub(super) fn new(state: &AppState, session_id: String, cancel: CancellationToken) -> Self {
+    pub(super) fn new(state: &AppState, session_id: String, _cancel: CancellationToken) -> Self {
         Self {
             db: state.db.clone(),
             catalog_cache: Arc::clone(&state.catalog_cache),
             artifacts: state.artifacts.clone(),
             secrets: Arc::clone(&state.secrets),
-            oauth: state.oauth.clone(),
             provider_client: state.provider_client.clone(),
             session_id,
-            cancel,
         }
     }
 
@@ -439,25 +430,8 @@ impl AppSubagentRouteResolver {
             return CredentialKind::Local;
         }
 
-        let registry = ProviderRegistry::with_builtins();
-        let supports_sub = registry
-            .get(provider_id)
-            .is_some_and(|desc| desc.supports_subscription);
-        let has_subscription_grant =
-            supports_sub && has_active_subscription_with(&self.db, &self.oauth, provider_id);
         let has_api_key = has_active_api_key_with(&self.db, self.secrets.as_ref(), provider_id);
-
-        let snapshot =
-            load_or_populate_enriched_catalog(&self.db, Some(self.catalog_cache.as_ref()));
-        let catalog_has_sub_model = snapshot.iter().any(|m| {
-            m.provider_id == provider_id
-                && m.model_id == model_id
-                && m.credential_kind == CredentialKind::Subscription
-        });
-
-        if has_subscription_grant && (catalog_has_sub_model || !has_api_key) {
-            return CredentialKind::Subscription;
-        }
+        let _ = (model_id, load_or_populate_enriched_catalog);
         if has_api_key {
             return CredentialKind::ApiKey;
         }
@@ -465,80 +439,6 @@ impl AppSubagentRouteResolver {
             return parent_request.credential_kind;
         }
         CredentialKind::ApiKey
-    }
-
-    fn resolve_subscription_sync(
-        &self,
-        provider_id: &str,
-        model_id: &str,
-    ) -> Result<ResolvedTurnTarget, String> {
-        let account = resolve_subscription_account_with(&self.db, &self.oauth, provider_id, None)?;
-        let needs_refresh = self
-            .oauth
-            .load_grant_for_slot(&account.secret_id)
-            .map_err(|err| err.to_string())?
-            .and_then(|g| g.expires_at_ms)
-            .is_some_and(|exp| exp <= now_ms() + OAUTH_REFRESH_SKEW_MS);
-
-        if !needs_refresh {
-            return resolve_fresh_subscription_target_with(
-                &self.db,
-                Some(self.catalog_cache.as_ref()),
-                &self.oauth,
-                &self.session_id,
-                provider_id,
-                model_id,
-                Some(&account.id),
-                &TurnExecutionOptions::default(),
-            );
-        }
-
-        let db = self.db.clone();
-        let catalog_cache = Arc::clone(&self.catalog_cache);
-        let oauth = self.oauth.clone();
-        let session_id = self.session_id.clone();
-        let provider_owned = provider_id.to_string();
-        let model_owned = model_id.to_string();
-        let account_id_owned = account.id;
-        let cancel = self.cancel.clone();
-
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
-                return tokio::task::block_in_place(|| {
-                    handle.block_on(resolve_subscription_target_with(
-                        &db,
-                        Some(catalog_cache.as_ref()),
-                        &oauth,
-                        &session_id,
-                        &provider_owned,
-                        &model_owned,
-                        Some(&account_id_owned),
-                        &TurnExecutionOptions::default(),
-                        &cancel,
-                    ))
-                });
-            }
-        }
-
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|err| format!("failed to build refresh runtime: {err}"))?;
-            rt.block_on(resolve_subscription_target_with(
-                &db,
-                Some(catalog_cache.as_ref()),
-                &oauth,
-                &session_id,
-                &provider_owned,
-                &model_owned,
-                Some(&account_id_owned),
-                &TurnExecutionOptions::default(),
-                &cancel,
-            ))
-        })
-        .join()
-        .map_err(|_| "subscription refresh thread panicked".to_string())?
     }
 }
 
@@ -582,7 +482,9 @@ impl SubagentRouteResolver for AppSubagentRouteResolver {
                 model_id,
                 &default_exec,
             ),
-            CredentialKind::Subscription => self.resolve_subscription_sync(provider_id, model_id),
+            CredentialKind::Subscription => Err(format!(
+                "Native subagent dispatch cannot route through consumer subscription '{provider_id}'. Configure an API key or local model for subagent roles."
+            )),
         }
         .map_err(CoreError::InvalidState)?;
 

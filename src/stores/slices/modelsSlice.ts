@@ -98,122 +98,133 @@ export const createModelsSlice: SliceCreator<ModelsSlice> = (ctx) => {
       }
     },
 
-    async refreshSubscriptionsOverview() {
-      set({ subscriptionsLoading: true, credentialAccountsLoading: true });
+    async refreshExternalRuntimes() {
+      set({ externalRuntimesLoading: true });
       try {
-        const [subscriptionsOverview, credentialAccounts] = await Promise.all([
-          client.listSubscriptionsOverview(),
-          client.listCredentialAccounts(),
-        ]);
-        set({
-          subscriptionsOverview,
-          credentialAccounts,
-          subscriptionsLoading: false,
-          credentialAccountsLoading: false,
-        });
+        const externalRuntimes = await client.listExternalRuntimes();
+        set({ externalRuntimes, externalRuntimesLoading: false });
+        reconcileSelectedModel();
+        return externalRuntimes;
       } catch (err) {
-        set({ subscriptionsLoading: false, credentialAccountsLoading: false });
+        set({ externalRuntimesLoading: false });
         throw err;
       }
     },
 
-    async refreshAcpStatus() {
-      set({ acpLoading: true });
+    async refreshExternalRuntimeModels(runtimeId, accountId = null) {
+      set({ externalRuntimesLoading: true });
       try {
-        const acpStatus = await client.getAcpRuntimeStatus();
-        set({ acpStatus, acpLoading: false });
-        return acpStatus;
-      } catch (err) {
-        set({ acpLoading: false });
-        throw err;
-      }
-    },
-
-    async refreshAcpModels() {
-      set({ acpLoading: true });
-      try {
-        const models = await client.refreshAcpModels();
-        const acpStatus = await client.getAcpRuntimeStatus();
-        set({ acpStatus, acpLoading: false });
+        const models = await client.refreshExternalRuntimeModels(runtimeId, accountId ?? null);
+        const externalRuntimes = await client.listExternalRuntimes();
+        set({ externalRuntimes, externalRuntimesLoading: false });
         await syncCatalogAndSelection(false);
         return models;
       } catch (err) {
-        set({ acpLoading: false });
+        set({ externalRuntimesLoading: false });
         throw err;
       }
     },
 
-    async startAcpLogin() {
-      set({ acpLoading: true });
+    async startExternalRuntimeLogin(runtimeId, accountId = null, forceReauth = null) {
+      set({ externalRuntimesLoading: true });
       try {
-        const outcome = await client.startAcpLogin();
-        set({ acpStatus: outcome.status, acpLoading: false });
+        const outcome = await client.startExternalRuntimeLogin(
+          runtimeId,
+          accountId ?? null,
+          forceReauth ?? null,
+        );
+        const externalRuntimes = await client.listExternalRuntimes();
+        set({ externalRuntimes, externalRuntimesLoading: false });
         await syncCatalogAndSelection(false);
         return outcome;
       } catch (err) {
-        set({ acpLoading: false });
+        set({ externalRuntimesLoading: false });
         throw err;
       }
     },
 
-    async setAcpBinaryPath(path) {
-      set({ acpLoading: true });
+    async addExternalRuntimeAccount(runtimeId, label) {
+      set({ externalRuntimesLoading: true });
       try {
-        const acpStatus = await client.setAcpBinaryPath(path);
-        set({ acpStatus, acpLoading: false });
-        return acpStatus;
+        const updated = await client.addExternalRuntimeAccount(runtimeId, label);
+        const externalRuntimes = await client.listExternalRuntimes();
+        set({ externalRuntimes, externalRuntimesLoading: false });
+        reconcileSelectedModel();
+        return updated;
       } catch (err) {
-        set({ acpLoading: false });
+        set({ externalRuntimesLoading: false });
         throw err;
       }
     },
 
-    async updateGrokOauthConfig(config) {
-      const updated = await client.updateGrokOauthConfig(config);
-      set((state) => ({
-        subscriptionsOverview: state.subscriptionsOverview
-          ? { ...state.subscriptionsOverview, grokConfig: updated }
-          : state.subscriptionsOverview,
-        credentialAccounts: state.credentialAccounts
-          ? { ...state.credentialAccounts, grokConfig: updated }
-          : state.credentialAccounts,
-      }));
-      return updated;
+    async renameExternalRuntimeAccount(runtimeId, accountId, label) {
+      set({ externalRuntimesLoading: true });
+      try {
+        const updated = await client.renameExternalRuntimeAccount(runtimeId, accountId, label);
+        const externalRuntimes = await client.listExternalRuntimes();
+        set({ externalRuntimes, externalRuntimesLoading: false });
+        reconcileSelectedModel();
+        return updated;
+      } catch (err) {
+        set({ externalRuntimesLoading: false });
+        throw err;
+      }
     },
 
-    async updateCodexOauthConfig(config) {
-      const updated = await client.updateCodexOauthConfig(config);
-      set((state) => ({
-        subscriptionsOverview: state.subscriptionsOverview
-          ? { ...state.subscriptionsOverview, codexConfig: updated }
-          : state.subscriptionsOverview,
-        credentialAccounts: state.credentialAccounts
-          ? { ...state.credentialAccounts, codexConfig: updated }
-          : state.credentialAccounts,
-      }));
-      return updated;
+    async setDefaultExternalRuntimeAccount(runtimeId, accountId) {
+      set({ externalRuntimesLoading: true });
+      try {
+        const updated = await client.setDefaultExternalRuntimeAccount(runtimeId, accountId);
+        const externalRuntimes = await client.listExternalRuntimes();
+        set({ externalRuntimes, externalRuntimesLoading: false });
+        reconcileSelectedModel();
+        return updated;
+      } catch (err) {
+        set({ externalRuntimesLoading: false });
+        throw err;
+      }
     },
 
-    async startGrokDeviceFlow() {
-      return client.startGrokDeviceFlow();
+    async removeExternalRuntimeAccount(runtimeId, accountId) {
+      set({ externalRuntimesLoading: true });
+      try {
+        const updated = await client.removeExternalRuntimeAccount(runtimeId, accountId);
+        const externalRuntimes = await client.listExternalRuntimes();
+        set({ externalRuntimes, externalRuntimesLoading: false });
+        await syncCatalogAndSelection(false);
+        return updated;
+      } catch (err) {
+        set({ externalRuntimesLoading: false });
+        throw err;
+      }
     },
 
-    async cancelSubscriptionConnect(providerId) {
-      await client.cancelSubscriptionConnect(providerId);
+    async setExternalRuntimeBinaryPath(runtimeId, path) {
+      set({ externalRuntimesLoading: true });
+      try {
+        const updated = await client.setExternalRuntimeBinaryPath(runtimeId, path);
+        const externalRuntimes = await client.listExternalRuntimes();
+        set({ externalRuntimes, externalRuntimesLoading: false });
+        reconcileSelectedModel();
+        return updated;
+      } catch (err) {
+        set({ externalRuntimesLoading: false });
+        throw err;
+      }
     },
 
     async refreshCredentialAccounts() {
       set({ credentialAccountsLoading: true });
       try {
-        const [credentialAccounts, providerStatuses, subscriptionsOverview] = await Promise.all([
+        const [credentialAccounts, providerStatuses, externalRuntimes] = await Promise.all([
           client.listCredentialAccounts(),
           client.listProviderStatuses(),
-          client.listSubscriptionsOverview(),
+          client.listExternalRuntimes(),
         ]);
         set({
           credentialAccounts,
           providerStatuses,
-          subscriptionsOverview,
+          externalRuntimes,
           credentialAccountsLoading: false,
         });
         reconcileSelectedModel();
@@ -249,44 +260,6 @@ export const createModelsSlice: SliceCreator<ModelsSlice> = (ctx) => {
 
     async deleteCredentialAccount(accountId) {
       await client.deleteCredentialAccount(accountId);
-      return syncSubscriptionsAndProviders();
-    },
-
-    async completeGrokDeviceFlowAccount(
-      deviceCode,
-      intervalSecs,
-      expiresInSecs,
-      label,
-      existingAccountId = null,
-    ) {
-      const account = await client.completeGrokDeviceFlowAccount(
-        deviceCode,
-        intervalSecs,
-        expiresInSecs,
-        label,
-        existingAccountId ?? null,
-      );
-      await syncSubscriptionsAndProviders();
-      return account;
-    },
-
-    async connectCodexSubscriptionAccount(label, existingAccountId = null) {
-      const account = await client.connectCodexSubscriptionAccount(
-        label,
-        existingAccountId ?? null,
-      );
-      await syncSubscriptionsAndProviders();
-      return account;
-    },
-
-    async importExternalCodexAuthAccount(label) {
-      const account = await client.importExternalCodexAuthAccount(label);
-      await syncSubscriptionsAndProviders();
-      return account;
-    },
-
-    async disconnectSubscriptionAccount(accountId) {
-      await client.disconnectSubscriptionAccount(accountId);
       return syncSubscriptionsAndProviders();
     },
 
@@ -495,20 +468,20 @@ export const createModelsSlice: SliceCreator<ModelsSlice> = (ctx) => {
       try {
         const [
           providerStatuses,
-          subscriptionsOverview,
+          externalRuntimes,
           credentialAccounts,
           catalogModels,
           modelVisibility,
         ] = await Promise.all([
           client.listProviderStatuses(),
-          client.listSubscriptionsOverview(),
+          client.listExternalRuntimes(),
           client.listCredentialAccounts(),
           client.listCatalogModels(refreshRemote),
           client.getModelVisibility().catch(() => get().modelVisibility),
         ]);
         set({
           providerStatuses,
-          subscriptionsOverview,
+          externalRuntimes,
           credentialAccounts,
           catalogModels,
           modelVisibility,

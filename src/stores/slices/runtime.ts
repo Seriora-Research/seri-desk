@@ -705,7 +705,7 @@ export function createStoreSliceContext(
     const available = getAvailableCatalogModels(
       state.catalogModels,
       state.providerStatuses,
-      state.subscriptionsOverview,
+      state.externalRuntimes,
       state.credentialAccounts,
       state.localDiscoveries,
     );
@@ -810,7 +810,7 @@ export function createStoreSliceContext(
     const available = getAvailableCatalogModels(
       state.catalogModels,
       state.providerStatuses,
-      state.subscriptionsOverview,
+      state.externalRuntimes,
       state.credentialAccounts,
       state.localDiscoveries,
     );
@@ -1048,12 +1048,12 @@ export function createStoreSliceContext(
   };
 
   const syncSubscriptionsAndProviders = async () => {
-    const [credentialAccounts, overview, providerStatuses] = await Promise.all([
+    const [credentialAccounts, externalRuntimes, providerStatuses] = await Promise.all([
       client.listCredentialAccounts(),
-      client.listSubscriptionsOverview(),
+      client.listExternalRuntimes(),
       client.listProviderStatuses(),
     ]);
-    set({ credentialAccounts, subscriptionsOverview: overview, providerStatuses });
+    set({ credentialAccounts, externalRuntimes, providerStatuses });
     await syncCatalogAndSelection(false);
     return credentialAccounts;
   };

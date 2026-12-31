@@ -3,10 +3,11 @@ import type {
   CatalogModel_Serialize,
   ContextTier,
   CostReport_Serialize,
-  CredentialAccountsOverview_Serialize,
+  CredentialAccountsOverview,
   CredentialKind,
   DenialKind,
   DoneReason,
+  ExternalRuntimeStatus_Serialize,
   FileDiff_Serialize,
   LocalEndpointDiscovery_Serialize,
   McpAppViewSummary_Serialize,
@@ -18,7 +19,6 @@ import type {
   SpeedMode,
   SpeedTier,
   SubagentStatus,
-  SubscriptionsOverview_Serialize,
   TokenUsage,
 } from "../../bindings/tauri";
 
@@ -328,18 +328,28 @@ export function formatModelOptionSummary(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+function vendorFamilyKey(providerId: string): string {
+  if (providerId === "codex-app-server" || providerId === "openai") return "openai";
+  if (providerId === "grok-acp" || providerId === "xai") return "xai";
+  if (providerId === "antigravity-acp" || providerId === "google") return "google";
+  return providerId;
+}
+
 export function shouldShowTriggerAccountLabel(
   availableModels: readonly AvailableModelOption[],
   selectedModel: Pick<SelectedModel, "providerId" | "credentialKind">,
 ): boolean {
   const accountKeys = new Set<string>();
+  const targetFamily = vendorFamilyKey(selectedModel.providerId);
   for (const model of availableModels) {
     if (selectedModel.credentialKind === "local") {
       if (model.credentialKind === "local") {
         accountKeys.add(model.providerId);
       }
-    } else if (model.providerId === selectedModel.providerId) {
-      accountKeys.add(`${model.credentialKind}::${model.credentialId ?? "default"}`);
+    } else if (vendorFamilyKey(model.providerId) === targetFamily) {
+      accountKeys.add(
+        `${model.credentialKind}::${model.providerId}::${model.credentialId ?? "default"}`,
+      );
     }
   }
   return accountKeys.size > 1;
@@ -513,9 +523,19 @@ export function effortToRequestParam(
 }
 
 export const ANTIGRAVITY_ACP_PROVIDER_ID = "antigravity-acp";
+export const GROK_ACP_PROVIDER_ID = "grok-acp";
+export const CODEX_APP_SERVER_PROVIDER_ID = "codex-app-server";
 
-export function isAntigravityAcpModel(model: { providerId: string }): boolean {
-  return model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID;
+export function isExternalRuntimeProviderId(providerId: string): boolean {
+  return (
+    providerId === ANTIGRAVITY_ACP_PROVIDER_ID ||
+    providerId === GROK_ACP_PROVIDER_ID ||
+    providerId === CODEX_APP_SERVER_PROVIDER_ID
+  );
+}
+
+export function isExternalRuntimeModel(model: { providerId: string }): boolean {
+  return isExternalRuntimeProviderId(model.providerId);
 }
 
 function buildProviderStatusMap(
@@ -542,46 +562,51 @@ function buildLocalEndpointNameMap(
   return map;
 }
 
+function buildExternalRuntimeByProviderMap(
+  externalRuntimes?: readonly ExternalRuntimeStatus_Serialize[] | null,
+): Map<string, ExternalRuntimeStatus_Serialize> {
+  const map = new Map<string, ExternalRuntimeStatus_Serialize>();
+  if (externalRuntimes) {
+    for (const runtime of externalRuntimes) {
+      map.set(runtime.providerId, runtime);
+    }
+  }
+  return map;
+}
+
 function isModelRouteAvailableIndexed(
   model: CatalogModel_Serialize,
   providerStatusById: ReadonlyMap<string, ProviderStatusView_Serialize>,
-  subscriptionsOverview: SubscriptionsOverview_Serialize | null,
+  runtimeByProvider: ReadonlyMap<string, ExternalRuntimeStatus_Serialize>,
 ): boolean {
   if (model.credentialKind === "local") {
     return true;
   }
-  if (model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID) {
-    return true;
+  if (model.credentialKind === "subscription" || isExternalRuntimeProviderId(model.providerId)) {
+    const runtime = runtimeByProvider.get(model.providerId);
+    if (!runtime) {
+      return isExternalRuntimeProviderId(model.providerId);
+    }
+    return (
+      runtime.authenticated ||
+      runtime.accounts.some((acc) => acc.authenticated) ||
+      (runtime.binaryFound && runtime.cachedModelCount > 0)
+    );
   }
   const provider = providerStatusById.get(model.providerId);
-  if (model.credentialKind === "subscription") {
-    if (model.providerId === "xai") {
-      return Boolean(subscriptionsOverview?.grok.connected || provider?.shadowedBySubscription);
-    }
-    if (model.providerId === "openai") {
-      return Boolean(subscriptionsOverview?.codex.connected || provider?.shadowedBySubscription);
-    }
-    return Boolean(provider?.shadowedBySubscription);
-  }
   return Boolean(provider?.configured);
 }
 
 export function isModelRouteAvailable(
   model: CatalogModel_Serialize,
   providerStatuses: readonly ProviderStatusView_Serialize[],
-  subscriptionsOverview: SubscriptionsOverview_Serialize | null,
+  externalRuntimes: readonly ExternalRuntimeStatus_Serialize[] | null,
 ): boolean {
   return isModelRouteAvailableIndexed(
     model,
     buildProviderStatusMap(providerStatuses),
-    subscriptionsOverview,
+    buildExternalRuntimeByProviderMap(externalRuntimes),
   );
-}
-
-function toRouteKind(credentialKind: CredentialKind): RouteKind {
-  if (credentialKind === "local") return "local";
-  if (credentialKind === "subscription") return "subscription";
-  return "api-key";
 }
 
 function shortProviderDisplayName(
@@ -605,17 +630,31 @@ function shortProviderDisplayName(
 }
 
 export function subscriptionServiceName(providerId: string): string {
-  if (providerId === "xai") return "Grok";
-  if (providerId === "openai") return "ChatGPT";
+  if (providerId === GROK_ACP_PROVIDER_ID || providerId === "xai") return "Grok Build";
+  if (providerId === CODEX_APP_SERVER_PROVIDER_ID || providerId === "openai") return "ChatGPT";
   if (providerId === ANTIGRAVITY_ACP_PROVIDER_ID) return "Google Antigravity";
   return shortProviderDisplayName(providerId);
+}
+
+function formatExternalAccountLabel(
+  runtime: ExternalRuntimeStatus_Serialize,
+  accountLabel: string,
+): string {
+  const trimmed = accountLabel.trim();
+  if (!runtime.supportsMultipleAccounts || trimmed.length === 0) {
+    return runtime.displayName;
+  }
+  if (trimmed.toLowerCase().startsWith(runtime.displayName.toLowerCase())) {
+    return trimmed;
+  }
+  return `${runtime.displayName} · ${trimmed}`;
 }
 
 export function getAvailableCatalogModels(
   catalogModels: readonly CatalogModel_Serialize[],
   providerStatuses: readonly ProviderStatusView_Serialize[],
-  subscriptionsOverview: SubscriptionsOverview_Serialize | null,
-  credentialAccounts?: CredentialAccountsOverview_Serialize | null,
+  externalRuntimes: readonly ExternalRuntimeStatus_Serialize[] | null,
+  credentialAccounts?: CredentialAccountsOverview | null,
   localDiscoveries?: readonly LocalEndpointDiscovery_Serialize[],
 ): AvailableModelOption[] {
   const seen = new Set<string>();
@@ -630,72 +669,92 @@ export function getAvailableCatalogModels(
   };
 
   const localEndpointNameById = buildLocalEndpointNameMap(localDiscoveries);
+  const runtimeByProvider = buildExternalRuntimeByProviderMap(externalRuntimes);
+  const providerStatusById = buildProviderStatusMap(providerStatuses);
 
-  if (credentialAccounts) {
-    const acpModels: CatalogModel_Serialize[] = [];
-    const localModels: CatalogModel_Serialize[] = [];
-    const subModelsByProvider = new Map<string, CatalogModel_Serialize[]>();
-    const apiKeyModelsByProvider = new Map<string, CatalogModel_Serialize[]>();
+  const subModelsByProvider = new Map<string, CatalogModel_Serialize[]>();
+  const localModels: CatalogModel_Serialize[] = [];
+  const apiKeyModelsByProvider = new Map<string, CatalogModel_Serialize[]>();
 
-    for (const model of catalogModels) {
-      if (model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID) {
-        acpModels.push(model);
+  for (const model of catalogModels) {
+    if (model.credentialKind === "local") {
+      localModels.push(model);
+    } else if (
+      model.credentialKind === "subscription" ||
+      isExternalRuntimeProviderId(model.providerId)
+    ) {
+      let bucket = subModelsByProvider.get(model.providerId);
+      if (!bucket) {
+        bucket = [];
+        subModelsByProvider.set(model.providerId, bucket);
       }
-      if (model.credentialKind === "local") {
-        localModels.push(model);
-      } else if (model.credentialKind === "subscription") {
-        let bucket = subModelsByProvider.get(model.providerId);
-        if (!bucket) {
-          bucket = [];
-          subModelsByProvider.set(model.providerId, bucket);
-        }
-        bucket.push(model);
-      } else if (model.credentialKind === "apiKey") {
-        let bucket = apiKeyModelsByProvider.get(model.providerId);
-        if (!bucket) {
-          bucket = [];
-          apiKeyModelsByProvider.set(model.providerId, bucket);
-        }
-        bucket.push(model);
+      bucket.push(model);
+    } else if (model.credentialKind === "apiKey") {
+      let bucket = apiKeyModelsByProvider.get(model.providerId);
+      if (!bucket) {
+        bucket = [];
+        apiKeyModelsByProvider.set(model.providerId, bucket);
       }
+      bucket.push(model);
     }
+  }
 
-    for (const model of acpModels) {
-      pushUnique({
-        ...model,
-        credentialKind: "subscription",
-        credentialId: null,
-        accountLabel: "Google Antigravity",
-        routeKind: "subscription",
-      });
-    }
-
-    for (const acc of credentialAccounts.subscriptions) {
-      if (!acc.connected) continue;
-      const modelsForProvider = subModelsByProvider.get(acc.providerId);
-      if (!modelsForProvider) continue;
+  for (const [providerId, modelsForProvider] of subModelsByProvider) {
+    const runtime = runtimeByProvider.get(providerId);
+    if (runtime) {
+      const authenticatedAccounts = runtime.accounts.filter((acc) => acc.authenticated);
+      const activeAccounts =
+        authenticatedAccounts.length > 0
+          ? authenticatedAccounts
+          : runtime.binaryFound && runtime.cachedModelCount > 0
+            ? runtime.accounts.filter((acc) => acc.isDefault).slice(0, 1)
+            : [];
+      const accountsToEmit =
+        activeAccounts.length > 0
+          ? activeAccounts
+          : runtime.binaryFound && runtime.cachedModelCount > 0 && runtime.accounts.length > 0
+            ? [runtime.accounts[0]]
+            : [];
+      for (const acc of accountsToEmit) {
+        if (!acc) continue;
+        const label = formatExternalAccountLabel(runtime, acc.label);
+        const credentialId = runtime.supportsMultipleAccounts ? acc.id : null;
+        for (const model of modelsForProvider) {
+          pushUnique({
+            ...model,
+            credentialKind: "subscription",
+            credentialId,
+            accountLabel: label,
+            routeKind: "subscription",
+          });
+        }
+      }
+    } else if (isExternalRuntimeProviderId(providerId)) {
+      const serviceLabel = subscriptionServiceName(providerId);
       for (const model of modelsForProvider) {
         pushUnique({
           ...model,
           credentialKind: "subscription",
-          credentialId: acc.id,
-          accountLabel: acc.label,
+          credentialId: null,
+          accountLabel: serviceLabel,
           routeKind: "subscription",
         });
       }
     }
+  }
 
-    for (const model of localModels) {
-      const endpointName = localEndpointNameById.get(model.providerId) ?? null;
-      pushUnique({
-        ...model,
-        credentialKind: "local",
-        credentialId: null,
-        accountLabel: endpointName,
-        routeKind: "local",
-      });
-    }
+  for (const model of localModels) {
+    const endpointName = localEndpointNameById.get(model.providerId) ?? null;
+    pushUnique({
+      ...model,
+      credentialKind: "local",
+      credentialId: null,
+      accountLabel: endpointName,
+      routeKind: "local",
+    });
+  }
 
+  if (credentialAccounts) {
     for (const acc of credentialAccounts.apiKeys) {
       const modelsForProvider = apiKeyModelsByProvider.get(acc.providerId);
       if (!modelsForProvider) continue;
@@ -709,26 +768,21 @@ export function getAvailableCatalogModels(
         });
       }
     }
-
-    return available;
-  }
-
-  const providerStatusById = buildProviderStatusMap(providerStatuses);
-  for (const model of catalogModels) {
-    if (!isModelRouteAvailableIndexed(model, providerStatusById, subscriptionsOverview)) {
-      continue;
+  } else {
+    for (const [providerId, modelsForProvider] of apiKeyModelsByProvider) {
+      if (!providerStatusById.get(providerId)?.configured) continue;
+      for (const model of modelsForProvider) {
+        pushUnique({
+          ...model,
+          credentialKind: "apiKey",
+          credentialId: null,
+          accountLabel: null,
+          routeKind: "api-key",
+        });
+      }
     }
-    const endpointName =
-      model.credentialKind === "local"
-        ? (localEndpointNameById.get(model.providerId) ?? null)
-        : null;
-    pushUnique({
-      ...model,
-      credentialId: null,
-      accountLabel: endpointName,
-      routeKind: toRouteKind(model.credentialKind),
-    });
   }
+
   return available;
 }
 
@@ -758,13 +812,18 @@ export function groupAvailableModels(
 
   for (const model of models) {
     if (model.routeKind === "subscription") {
-      const isAcp = model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID;
+      const kindTag =
+        model.providerId === CODEX_APP_SERVER_PROVIDER_ID
+          ? "Codex"
+          : isExternalRuntimeProviderId(model.providerId)
+            ? "ACP"
+            : "Sub";
       const label = model.accountLabel ?? subscriptionServiceName(model.providerId);
       appendToGroup(
         `sub::${model.providerId}::${model.credentialId ?? "default"}`,
         "subscription",
         label,
-        isAcp ? "ACP" : "Sub",
+        kindTag,
         model,
       );
     } else if (model.routeKind === "local") {
@@ -892,6 +951,12 @@ export function formatAccountRoutePill(model: {
   if (model.providerId === ANTIGRAVITY_ACP_PROVIDER_ID) {
     return "Antigravity · ACP";
   }
+  if (model.providerId === GROK_ACP_PROVIDER_ID) {
+    return model.accountLabel ? `${model.accountLabel} · ACP` : "Grok Build · ACP";
+  }
+  if (model.providerId === CODEX_APP_SERVER_PROVIDER_ID) {
+    return model.accountLabel ? `${model.accountLabel} · Codex` : "ChatGPT · Codex";
+  }
   if (model.credentialKind === "subscription") {
     return model.accountLabel
       ? `Sub · ${model.accountLabel}`
@@ -913,7 +978,11 @@ export function formatRouteLabel(
   accountLabel?: string | null,
 ): string {
   if (credentialKind === "subscription") {
-    const base = `${subscriptionServiceName(providerId)} Sub`;
+    const service = subscriptionServiceName(providerId);
+    if (accountLabel?.toLowerCase().startsWith(service.toLowerCase())) {
+      return accountLabel;
+    }
+    const base = `${service} Sub`;
     return accountLabel ? `${base} · ${accountLabel}` : base;
   }
   if (credentialKind === "local") {
@@ -931,7 +1000,11 @@ export function formatShortRouteBadge(
   accountLabel?: string | null,
 ): string {
   if (credentialKind === "subscription") {
-    const base = `${subscriptionServiceName(providerId)} Sub`;
+    const service = subscriptionServiceName(providerId);
+    if (accountLabel?.toLowerCase().startsWith(service.toLowerCase())) {
+      return accountLabel;
+    }
+    const base = `${service} Sub`;
     return accountLabel ? `${base} · ${accountLabel}` : base;
   }
   if (credentialKind === "local") {

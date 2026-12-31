@@ -34,7 +34,6 @@ use crate::commands::{
 };
 use crate::credentials::{
     collect_known_secret_literals, list_credential_accounts_impl, list_provider_statuses_impl,
-    list_subscriptions_overview_impl,
 };
 use crate::desktop::get_desktop_preferences_impl;
 use crate::diagnostics::{get_trajectory_config_impl, get_trajectory_stats_impl};
@@ -511,10 +510,6 @@ async fn dispatch_remote_rpc(
             let list = blocking(&state, |s| list_provider_statuses_impl(&s)).await?;
             to_json(list)
         }
-        "list_subscriptions_overview" => {
-            let overview = blocking(&state, |s| list_subscriptions_overview_impl(&s)).await?;
-            to_json(overview)
-        }
         "list_credential_accounts" => {
             let overview = blocking(&state, |s| list_credential_accounts_impl(&s)).await?;
             to_json(overview)
@@ -763,7 +758,7 @@ async fn dispatch_remote_rpc(
         }
         "get_lsp_status" => to_json(state.lsp.status().await),
         "get_browser_runtime_status" => to_json(state.browser.status().await),
-        "get_acp_runtime_status" => to_json(state.acp.status(&state.db).await),
+        "list_external_runtimes" => to_json(state.acp.list_statuses(&state.db).await),
         "get_voice_config" => to_json(crate::voice::get_voice_config_impl(&state).await?),
         "get_voice_session_state" => {
             to_json(crate::voice::get_voice_session_state_impl(&state).await)

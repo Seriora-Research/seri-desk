@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use seri_core::{prune_old_runs, TrajectoryConfig};
 use seri_extensions::{is_stdio_approved, HooksTrustManager, HooksTrustStatus, MemoryScope};
-use seri_providers::{LocalHealthStatus, ProviderRegistry, CODEX_PROVIDER_ID, GROK_PROVIDER_ID};
+use seri_providers::{LocalHealthStatus, ProviderRegistry};
 use seri_storage::fs::atomic_write;
 use seri_storage::models::{CredentialAccountKind, TrajectoryStats};
 use seri_storage::redact::{redact_text, SecretKind};
@@ -15,13 +15,10 @@ use seri_tools::scan_orphan_worktrees;
 use specta_typescript::Number;
 
 use crate::chat::collect_active_worktree_paths_and_roots;
-use crate::credentials::{
-    provider_display_name, subscription_service_display_name, sync_legacy_credentials,
-};
+use crate::credentials::{provider_display_name, sync_legacy_credentials};
 use crate::state::AppState;
 
 const LOCAL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
-const OAUTH_EXPIRING_SOON_MS: i64 = 24 * 60 * 60 * 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
@@ -335,16 +332,6 @@ fn check_credentials(state: &AppState, now: i64) -> DiagnosticCheck {
             Vec::new()
         }
     };
-    let sub_accounts = match state
-        .db
-        .list_credential_accounts(Some(CredentialAccountKind::OauthSub), None)
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            keychain_errors.push(format!("SQLite credential_accounts: {err}"));
-            Vec::new()
-        }
-    };
 
     let mut configured_api_keys = 0usize;
     let mut labels_by_provider: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -391,73 +378,7 @@ fn check_credentials(state: &AppState, now: i64) -> DiagnosticCheck {
         ));
     }
 
-    let mut connected_subscriptions = 0usize;
-    let mut seen_services = BTreeSet::new();
-
-    for account in &sub_accounts {
-        seen_services.insert(account.provider_id.clone());
-        let service = subscription_service_display_name(&account.provider_id);
-        let default_tag = if account.is_default { " [default]" } else { "" };
-        match state
-            .oauth
-            .subscription_status_for_slot(&account.provider_id, &account.secret_id)
-        {
-            Ok(status) if status.connected => {
-                connected_subscriptions += 1;
-                match status.expires_at_ms {
-                    Some(exp) if exp <= now => {
-                        has_warning = true;
-                        action_hint =
-                            Some("Reconnect expired subscription in Settings".to_string());
-                        details.push(format!(
-                            "{service} ({}){default_tag}: connected (token expired)",
-                            account.label
-                        ));
-                    }
-                    Some(exp) if exp <= now.saturating_add(OAUTH_EXPIRING_SOON_MS) => {
-                        has_warning = true;
-                        let hours = ((exp - now).max(0) / 3_600_000).max(1);
-                        details.push(format!(
-                            "{service} ({}){default_tag}: connected (expiring within {hours}h)",
-                            account.label
-                        ));
-                    }
-                    Some(_) => {
-                        details.push(format!(
-                            "{service} ({}){default_tag}: connected (token active)",
-                            account.label
-                        ));
-                    }
-                    None => {
-                        details.push(format!(
-                            "{service} ({}){default_tag}: connected",
-                            account.label
-                        ));
-                    }
-                }
-            }
-            Ok(_) => {
-                has_warning = true;
-                action_hint = Some("Reconnect disconnected subscription in Settings".to_string());
-                details.push(format!(
-                    "{service} ({}){default_tag}: not connected",
-                    account.label
-                ));
-            }
-            Err(err) => {
-                keychain_errors.push(format!("{service} ({}): {err}", account.label));
-            }
-        }
-    }
-
-    for (provider_id, label) in [
-        (GROK_PROVIDER_ID, "Grok subscription"),
-        (CODEX_PROVIDER_ID, "ChatGPT subscription"),
-    ] {
-        if !seen_services.contains(provider_id) {
-            details.push(format!("{label}: not connected"));
-        }
-    }
+    let _ = now;
 
     if !keychain_errors.is_empty() {
         details.extend(keychain_errors);
@@ -471,25 +392,20 @@ fn check_credentials(state: &AppState, now: i64) -> DiagnosticCheck {
         };
     }
 
-    let total_creds = configured_api_keys + connected_subscriptions;
     let (status, summary) = if has_warning {
         (
             DiagnosticStatus::Warn,
-            format!(
-                "{configured_api_keys} API key(s), {connected_subscriptions} subscription(s) — an account requires attention."
-            ),
+            format!("{configured_api_keys} API key(s) — an account requires attention."),
         )
-    } else if total_creds == 0 {
+    } else if configured_api_keys == 0 {
         (
             DiagnosticStatus::Info,
-            "No API keys or consumer subscriptions configured yet.".to_string(),
+            "No API keys configured yet.".to_string(),
         )
     } else {
         (
             DiagnosticStatus::Ok,
-            format!(
-                "{configured_api_keys} API key(s) and {connected_subscriptions} OAuth subscription(s) ready."
-            ),
+            format!("{configured_api_keys} API key(s) ready."),
         )
     };
 
@@ -894,66 +810,88 @@ fn check_orphan_worktrees(state: &AppState) -> DiagnosticCheck {
 }
 
 async fn check_acp_runtime(state: &AppState) -> DiagnosticCheck {
-    let status = state.acp.status(&state.db).await;
-    if !status.binary_found {
-        let mut details = vec![status.install_hint.clone()];
-        if let Some(err) = status.last_error {
-            details.push(err);
-        }
+    let statuses = state.acp.list_statuses(&state.db).await;
+    let detected: Vec<_> = statuses.iter().filter(|s| s.binary_found).collect();
+    if detected.is_empty() {
+        let details = statuses
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} ({}): {}",
+                    s.display_name, s.protocol_badge, s.install_hint
+                )
+            })
+            .collect();
         return DiagnosticCheck {
             id: "acp-runtime".to_string(),
-            title: "Google Antigravity (ACP)".to_string(),
+            title: "Official Subscription Runtimes".to_string(),
             status: DiagnosticStatus::Info,
-            summary: "Optional `agy` CLI not detected (0 ACP subprocesses running).".to_string(),
+            summary: "No optional subscription CLIs (`codex`, `grok`, `agy`) detected (0 subprocesses running)."
+                .to_string(),
             details,
-            action_hint: Some("Install `agy` or set path in Settings → Subscriptions".to_string()),
+            action_hint: Some(
+                "Install `codex`, `grok`, or `agy` and connect in Settings → Models & Accounts → Subscriptions"
+                    .to_string(),
+            ),
         };
     }
 
     let mut details = Vec::new();
-    if let Some(path) = status.binary_path {
-        details.push(format!("Binary: {path}"));
-    }
-    if let Some(ver) = status.version.as_deref() {
-        details.push(format!("Version: {ver}"));
-    }
-    details.push(format!(
-        "Process state: {} · Cached models: {}",
-        if status.running {
-            "running"
-        } else {
-            "idle (lazy)"
-        },
-        status.cached_model_count
-    ));
-    if let Some(err) = status.last_error.as_deref() {
-        details.push(format!("Last error: {err}"));
-    }
+    let mut has_error = false;
+    let mut total_models: u32 = 0;
 
-    let check_status = if status.last_error.is_some() {
-        DiagnosticStatus::Warn
-    } else {
-        DiagnosticStatus::Ok
-    };
-    let summary = format!(
-        "Detected `agy`{} ({} cached model(s)).",
-        status
+    for status in &statuses {
+        if !status.binary_found {
+            details.push(format!(
+                "{} ({}): CLI not installed",
+                status.display_name, status.protocol_badge
+            ));
+            continue;
+        }
+        total_models = total_models.saturating_add(status.cached_model_count);
+        let acct_count = status.accounts.iter().filter(|a| a.authenticated).count();
+        let ver = status
             .version
             .as_deref()
-            .map(|v| format!(" {v}"))
-            .unwrap_or_default(),
-        status.cached_model_count
-    );
+            .map(|v| format!(" v{v}"))
+            .unwrap_or_default();
+        details.push(format!(
+            "{} ({}){ver}: {} · {} connected account(s) · {} cached model(s)",
+            status.display_name,
+            status.protocol_badge,
+            if status.running {
+                "running"
+            } else {
+                "idle (lazy)"
+            },
+            acct_count,
+            status.cached_model_count
+        ));
+        if let Some(err) = status.last_error.as_deref() {
+            has_error = true;
+            details.push(format!("{} error: {err}", status.display_name));
+        }
+    }
 
+    let names: Vec<&str> = detected.iter().map(|s| s.display_name.as_str()).collect();
     DiagnosticCheck {
         id: "acp-runtime".to_string(),
-        title: "Google Antigravity (ACP)".to_string(),
-        status: check_status,
-        summary,
+        title: "Official Subscription Runtimes".to_string(),
+        status: if has_error {
+            DiagnosticStatus::Warn
+        } else {
+            DiagnosticStatus::Ok
+        },
+        summary: format!(
+            "Detected {} ({} cached model(s) across official runtimes).",
+            names.join(", "),
+            total_models
+        ),
         details,
-        action_hint: status
-            .last_error
-            .map(|_| "Reconnect Google Antigravity in Settings → Subscriptions".to_string()),
+        action_hint: has_error.then(|| {
+            "Reconnect your subscription runtime in Settings → Models & Accounts → Subscriptions"
+                .to_string()
+        }),
     }
 }
 
@@ -1551,43 +1489,6 @@ mod tests {
         .await
         .unwrap();
 
-        let future_exp = now_ms() + (72 * 60 * 60 * 1_000);
-        for (provider, label, token) in [
-            (CODEX_PROVIDER_ID, "ChatGPT Personal", "codex-secret-tok-1"),
-            (CODEX_PROVIDER_ID, "ChatGPT Work", "codex-secret-tok-2"),
-            (GROK_PROVIDER_ID, "Grok Main", "grok-secret-tok-1"),
-        ] {
-            let id = uuid::Uuid::new_v4().to_string();
-            let secret_id = format!("{provider}.{id}");
-            state
-                .oauth
-                .save_grant_for_slot(
-                    &secret_id,
-                    &seri_providers::OAuthGrant {
-                        access_token: token.to_string(),
-                        refresh_token: Some(format!("rt-{token}")),
-                        obtained_at_ms: now_ms(),
-                        expires_at_ms: Some(future_exp),
-                        scope: None,
-                        account_id: Some(format!("acct_{label}")),
-                        plan_type: None,
-                    },
-                )
-                .unwrap();
-            state
-                .db
-                .create_credential_account(seri_storage::models::CreateCredentialAccountInput {
-                    id: Some(id),
-                    kind: CredentialAccountKind::OauthSub,
-                    provider_id: provider.to_string(),
-                    label: label.to_string(),
-                    secret_id,
-                    masked_hint: None,
-                    is_default: false,
-                })
-                .unwrap();
-        }
-
         let report = run_diagnostics_impl(&state, Some(GENERAL_PROJECT_ID))
             .await
             .unwrap();
@@ -1597,30 +1498,18 @@ mod tests {
             .find(|c| c.id == "credentials")
             .unwrap();
         assert_eq!(cred_check.status, DiagnosticStatus::Ok);
-        assert!(cred_check
-            .summary
-            .contains("3 API key(s) and 3 OAuth subscription(s) ready"));
+        assert!(cred_check.summary.contains("3 API key(s) ready"));
 
         let joined = format!(
             "{} | {}",
             cred_check.summary,
             cred_check.details.join(" | ")
         );
-        assert!(joined.contains("ChatGPT (ChatGPT Personal)"));
-        assert!(joined.contains("ChatGPT (ChatGPT Work)"));
-        assert!(joined.contains("Grok (Grok Main)"));
         assert!(joined.contains("Personal"));
         assert!(joined.contains("Work"));
         assert!(joined.contains("Primary"));
 
-        for secret in [
-            secret_1,
-            secret_2,
-            secret_3,
-            "codex-secret-tok-1",
-            "codex-secret-tok-2",
-            "grok-secret-tok-1",
-        ] {
+        for secret in [secret_1, secret_2, secret_3] {
             assert!(
                 !joined.contains(secret),
                 "diagnostics leaked secret {secret}"

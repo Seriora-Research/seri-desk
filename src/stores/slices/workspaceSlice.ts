@@ -177,7 +177,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         const initialSessionsPromise = client.listSessions(initialProjectId).catch(() => []);
         const globalDataPromise = Promise.all([
           client.listProviderStatuses().catch(() => get().providerStatuses),
-          client.listSubscriptionsOverview().catch(() => get().subscriptionsOverview),
+          client.listExternalRuntimes().catch(() => get().externalRuntimes),
           client.listCredentialAccounts().catch(() => get().credentialAccounts),
           client.listCatalogModels(false).catch(() => get().catalogModels),
           client.getModelVisibility().catch(() => get().modelVisibility),
@@ -187,7 +187,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         ]).then(
           ([
             providerStatuses,
-            subscriptionsOverview,
+            externalRuntimes,
             credentialAccounts,
             catalogModels,
             modelVisibility,
@@ -197,7 +197,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
           ]) => {
             set((state) => ({
               providerStatuses,
-              subscriptionsOverview,
+              externalRuntimes,
               credentialAccounts,
               catalogModels,
               modelVisibility,

@@ -238,7 +238,29 @@ describe("StreamingAssistantBubble smooth pacing integration", () => {
   it("keeps chat pinned to the bottom when smooth streaming finishes even if scrollHeight jumps on swap", async () => {
     let finishTurn: (() => void) | undefined;
     const client = createPreviewClient({
-      grokSubscription: { connected: true, accountId: "grok_scroll_test" },
+      externalRuntimes: [
+        {
+          runtimeId: "grok-build",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/grok",
+          authenticated: true,
+          accounts: [
+            {
+              id: "default",
+              runtimeId: "grok-build",
+              label: "Personal",
+              email: null,
+              planType: "pro",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+          ],
+        },
+      ],
       sendChatResponder: async (_input, onEvent) => {
         const reply =
           "First paragraph streamed smoothly.\n\nSecond paragraph that grows the final message height after turn completion.";
@@ -310,7 +332,29 @@ describe("StreamingAssistantBubble smooth pacing integration", () => {
     let pushMore: (() => void) | undefined;
     let finishTurn: (() => void) | undefined;
     const client = createPreviewClient({
-      grokSubscription: { connected: true, accountId: "grok_wheel_detach" },
+      externalRuntimes: [
+        {
+          runtimeId: "grok-build",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/grok",
+          authenticated: true,
+          accounts: [
+            {
+              id: "default",
+              runtimeId: "grok-build",
+              label: "Personal",
+              email: null,
+              planType: "pro",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+          ],
+        },
+      ],
       sendChatResponder: async (_input, onEvent) => {
         onEvent({
           type: "text-delta",

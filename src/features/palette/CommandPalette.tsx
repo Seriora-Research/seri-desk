@@ -139,7 +139,7 @@ export function CommandPalette() {
   const pendingReviewCount = useAppSelector((s) => s.pendingReviews.length);
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const selectedModel = useAppSelector((s) => s.selectedModel);
@@ -276,7 +276,7 @@ export function CommandPalette() {
     return getAvailableCatalogModels(
       catalogModels,
       providerStatuses,
-      subscriptionsOverview,
+      externalRuntimes,
       credentialAccounts,
       localDiscoveries,
     );
@@ -284,7 +284,7 @@ export function CommandPalette() {
     open,
     catalogModels,
     providerStatuses,
-    subscriptionsOverview,
+    externalRuntimes,
     credentialAccounts,
     localDiscoveries,
   ]);

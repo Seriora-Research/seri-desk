@@ -220,18 +220,40 @@ describe("CommandPalette (Ctrl+K)", () => {
 
   it("differentiates multiple subscription and API key accounts in CommandPalette and preserves credentialId", async () => {
     const client = createPreviewClient({
-      subscriptionAccounts: [
+      externalRuntimes: [
         {
-          id: "sub-work",
-          providerId: "openai",
-          label: "Work",
-          isDefault: true,
-        },
-        {
-          id: "sub-personal",
-          providerId: "openai",
-          label: "Personal",
-          isDefault: false,
+          runtimeId: "codex",
+          binaryFound: true,
+          binaryPath: "/usr/local/bin/codex",
+          authenticated: true,
+          accounts: [
+            {
+              id: "sub-work",
+              runtimeId: "codex",
+              label: "Work",
+              email: "work@example.com",
+              planType: "team",
+              authenticated: true,
+              isDefault: true,
+              usesDefaultHome: true,
+              running: true,
+              lastError: null,
+              createdAtMs: 1_000,
+            },
+            {
+              id: "sub-personal",
+              runtimeId: "codex",
+              label: "Personal",
+              email: "personal@example.com",
+              planType: "plus",
+              authenticated: true,
+              isDefault: false,
+              usesDefaultHome: false,
+              running: false,
+              lastError: null,
+              createdAtMs: 2_000,
+            },
+          ],
         },
       ],
       apiKeyAccounts: [
@@ -263,9 +285,9 @@ describe("CommandPalette (Ctrl+K)", () => {
     });
 
     const personalItem = within(palette).getByTestId(
-      "command-palette-item-model-openai-gpt-5.3-codex-subscription-sub-personal",
+      "command-palette-item-model-codex-app-server-gpt-5.3-codex-subscription-sub-personal",
     );
-    expect(personalItem).toHaveTextContent("Sub · Personal");
+    expect(personalItem).toHaveTextContent("ChatGPT · Personal · Codex");
     fireEvent.click(personalItem);
 
     await waitFor(() => {

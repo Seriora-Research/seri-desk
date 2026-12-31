@@ -44,7 +44,7 @@ export function ModelsSettings() {
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const catalogLoading = useAppSelector((s) => s.catalogLoading);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
   const modelVisibility = useAppSelector((s) => s.modelVisibility);
@@ -71,11 +71,11 @@ export function ModelsSettings() {
       getAvailableCatalogModels(
         catalogModels,
         providerStatuses,
-        subscriptionsOverview,
+        externalRuntimes,
         credentialAccounts,
         localDiscoveries,
       ),
-    [catalogModels, providerStatuses, subscriptionsOverview, credentialAccounts, localDiscoveries],
+    [catalogModels, providerStatuses, externalRuntimes, credentialAccounts, localDiscoveries],
   );
 
   const curatableModels = useMemo(
