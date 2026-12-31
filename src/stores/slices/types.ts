@@ -72,6 +72,8 @@ import type {
   LspConfig_Deserialize,
   LspStatusOverview_Serialize,
   MarkReadOutcome,
+  McpAppToolCallResponse_Serialize,
+  McpAppViewSummary_Serialize,
   McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
@@ -406,6 +408,7 @@ export interface AppState {
   activeBrowserUrlBySession: Record<string, string>;
   browserSplitOpen: boolean;
   browserSplitDismissedBySession: Record<string, boolean>;
+  activeMcpAppView: McpAppViewSummary_Serialize | null;
   terminals: TerminalMeta_Serialize[];
   terminalShells: ShellProfile_Serialize[];
   terminalShellsLoading: boolean;
@@ -819,6 +822,15 @@ export interface AppActions {
   approveMcpStdioServer: (projectId: string, serverName: string) => Promise<void>;
   refreshMcpServerTools: (projectId: string, serverName: string) => Promise<McpToolDescriptor[]>;
   openMcpAppLink: (url: string) => Promise<string>;
+  openMcpAppSplit: (view: McpAppViewSummary_Serialize) => void;
+  closeMcpAppSplit: () => void;
+  callMcpAppTool: (
+    viewId: string,
+    toolName: string,
+    argumentsJson: string,
+  ) => Promise<McpAppToolCallResponse_Serialize>;
+  updateMcpAppModelContext: (viewId: string, contentText: string) => Promise<void>;
+  sanitizeMcpAppMessage: (viewId: string, text: string) => Promise<string>;
   saveUserMcpServer: (
     projectId: string,
     input: SaveUserMcpServerInput_Deserialize,
@@ -1567,6 +1579,7 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     activeBrowserUrlBySession: {},
     browserSplitOpen: false,
     browserSplitDismissedBySession: {},
+    activeMcpAppView: null,
     terminals: [],
     terminalShells: [],
     terminalShellsLoading: false,
@@ -2020,6 +2033,11 @@ export type ExtensionsSlice = Pick<
   | "approveMcpStdioServer"
   | "refreshMcpServerTools"
   | "openMcpAppLink"
+  | "openMcpAppSplit"
+  | "closeMcpAppSplit"
+  | "callMcpAppTool"
+  | "updateMcpAppModelContext"
+  | "sanitizeMcpAppMessage"
   | "saveUserMcpServer"
   | "setUserMcpServerEnabled"
   | "deleteUserMcpServer"

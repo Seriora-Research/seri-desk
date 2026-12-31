@@ -285,6 +285,7 @@ pub struct AppState {
     pub remote: Arc<RemoteAccessManager>,
     pub sync: Arc<SyncEngine>,
     pub sync_runtime: Arc<crate::sync::SyncRuntime>,
+    pub mcp_app_contexts: Arc<Mutex<HashMap<String, std::collections::BTreeMap<String, String>>>>,
 }
 
 impl AppState {
@@ -470,6 +471,7 @@ impl AppState {
             remote,
             sync,
             sync_runtime,
+            mcp_app_contexts: Arc::new(Mutex::new(HashMap::new())),
         };
         let wl_for_terms = state.wake_lock.clone();
         state

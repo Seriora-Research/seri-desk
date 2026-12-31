@@ -693,6 +693,8 @@ where
             }
         }
     };
+    let mcp_app_contexts_section =
+        crate::mcp_apps::render_session_mcp_app_contexts(state, &session_id);
     let session_context = [
         agents_md.as_deref().unwrap_or_default().trim(),
         always_rules_tier.trim(),
@@ -704,6 +706,10 @@ where
             .unwrap_or_default()
             .trim(),
         child_integrations_digest
+            .as_deref()
+            .unwrap_or_default()
+            .trim(),
+        mcp_app_contexts_section
             .as_deref()
             .unwrap_or_default()
             .trim(),

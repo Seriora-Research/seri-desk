@@ -77,6 +77,7 @@ import {
   type LspStatusOverview_Serialize,
   type MailboxMessageStatus,
   type MarkReadOutcome,
+  type McpAppToolCallResponse_Serialize,
   type McpAppViewSummary_Serialize,
   type McpRegistryServerEntry,
   type McpServerStatusView,
@@ -405,6 +406,13 @@ export interface DesktopClient {
   listMcpServers(projectId: string): Promise<McpServerStatusView[]>;
   listSessionMcpAppViews(sessionId: string): Promise<McpAppViewSummary_Serialize[]>;
   openMcpAppLink(url: string): Promise<string>;
+  callMcpAppTool(
+    viewId: string,
+    toolName: string,
+    argumentsJson: string,
+  ): Promise<McpAppToolCallResponse_Serialize>;
+  updateMcpAppModelContext(viewId: string, contentText: string): Promise<void>;
+  sanitizeMcpAppMessage(viewId: string, text: string): Promise<string>;
   approveMcpStdioServer(projectId: string, serverName: string): Promise<void>;
   refreshMcpServerTools(projectId: string, serverName: string): Promise<McpToolDescriptor[]>;
   saveUserMcpServer(input: SaveUserMcpServerInput_Deserialize): Promise<McpServerStatusView>;
@@ -913,6 +921,12 @@ export function createTauriClient(): DesktopClient {
     listMcpServers: (projectId) => commands.listMcpServers(projectId),
     listSessionMcpAppViews: (sessionId) => commands.listSessionMcpAppViews(sessionId),
     openMcpAppLink: (url) => commands.openMcpAppLink(url),
+    callMcpAppTool: (viewId, toolName, argumentsJson) =>
+      commands.callMcpAppTool(viewId, toolName, argumentsJson),
+    updateMcpAppModelContext: async (viewId, contentText) => {
+      await commands.updateMcpAppModelContext(viewId, contentText);
+    },
+    sanitizeMcpAppMessage: (viewId, text) => commands.sanitizeMcpAppMessage(viewId, text),
     approveMcpStdioServer: async (projectId, serverName) => {
       await commands.approveMcpStdioServer(projectId, serverName);
     },

@@ -2273,6 +2273,49 @@ pub async fn open_mcp_app_link(app: AppHandle, url: String) -> Result<String, St
 
 #[tauri::command]
 #[specta::specta]
+pub async fn call_mcp_app_tool(
+    state: State<'_, AppState>,
+    view_id: String,
+    tool_name: String,
+    arguments_json: String,
+) -> Result<crate::mcp_apps::McpAppToolCallResponse, String> {
+    let arguments: serde_json::Value = if arguments_json.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(&arguments_json)
+            .map_err(|err| format!("Invalid MCP App tool arguments JSON: {err}"))?
+    };
+    crate::mcp_apps::call_mcp_app_tool_impl(&state, &view_id, &tool_name, arguments).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_mcp_app_model_context(
+    state: State<'_, AppState>,
+    view_id: String,
+    content_text: String,
+) -> Result<(), String> {
+    run_blocking(&state, move |state| {
+        crate::mcp_apps::update_mcp_app_model_context_impl(&state, &view_id, &content_text)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn sanitize_mcp_app_message(
+    state: State<'_, AppState>,
+    view_id: String,
+    text: String,
+) -> Result<String, String> {
+    run_blocking(&state, move |state| {
+        crate::mcp_apps::sanitize_mcp_app_message_impl(&state, &view_id, &text)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn approve_mcp_stdio_server(
     state: State<'_, AppState>,
     project_id: String,

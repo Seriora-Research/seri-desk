@@ -56,6 +56,9 @@ const CodeSplitPane = lazy(() =>
 const TerminalSplitPane = lazy(() =>
   import("./features/terminal/TerminalSplitPane").then((m) => ({ default: m.TerminalSplitPane })),
 );
+const McpAppSplitPane = lazy(() =>
+  import("./features/mcp-apps/McpAppSplitPane").then((m) => ({ default: m.McpAppSplitPane })),
+);
 const EvolveModal = lazy(() =>
   import("./features/settings/EvolveModal").then((m) => ({ default: m.EvolveModal })),
 );
@@ -142,6 +145,7 @@ function DesktopShell() {
   const activeCodeFilePath = useAppSelector((s) => s.activeCodeFilePath);
   const browserSplitOpen = useAppSelector((s) => s.browserSplitOpen);
   const terminalSplitOpen = useAppSelector((s) => s.terminalSplitOpen);
+  const activeMcpAppView = useAppSelector((s) => s.activeMcpAppView);
   const activeBrowserUrl = useAppSelector((s) =>
     s.activeSessionId ? (s.activeBrowserUrlBySession[s.activeSessionId] ?? null) : null,
   );
@@ -242,6 +246,10 @@ function DesktopShell() {
             ) : activeCodeFilePath ? (
               <Suspense fallback={null}>
                 <CodeSplitPane />
+              </Suspense>
+            ) : activeMcpAppView ? (
+              <Suspense fallback={null}>
+                <McpAppSplitPane />
               </Suspense>
             ) : (
               splitSessionId && (
