@@ -673,9 +673,10 @@ export function ChatView() {
               className="mx-auto flex w-full max-w-3xl flex-col items-center text-center"
             >
               <SeriLogo
-                width={96}
-                height={20}
-                className="mb-4 text-[var(--ds-text-muted)] opacity-45"
+                width={168}
+                height={38}
+                faded
+                className="mb-5 text-[var(--ds-text-primary)]"
               />
 
               <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--ds-text-primary)]">
