@@ -77,6 +77,7 @@ import {
   type LspStatusOverview_Serialize,
   type MailboxMessageStatus,
   type MarkReadOutcome,
+  type McpAppViewSummary_Serialize,
   type McpRegistryServerEntry,
   type McpServerStatusView,
   type McpToolDescriptor,
@@ -402,6 +403,8 @@ export interface DesktopClient {
   ): Promise<PluginSummary_Serialize>;
   uninstallPlugin(pluginId: string): Promise<void>;
   listMcpServers(projectId: string): Promise<McpServerStatusView[]>;
+  listSessionMcpAppViews(sessionId: string): Promise<McpAppViewSummary_Serialize[]>;
+  openMcpAppLink(url: string): Promise<string>;
   approveMcpStdioServer(projectId: string, serverName: string): Promise<void>;
   refreshMcpServerTools(projectId: string, serverName: string): Promise<McpToolDescriptor[]>;
   saveUserMcpServer(input: SaveUserMcpServerInput_Deserialize): Promise<McpServerStatusView>;
@@ -908,6 +911,8 @@ export function createTauriClient(): DesktopClient {
       await commands.uninstallPlugin(pluginId);
     },
     listMcpServers: (projectId) => commands.listMcpServers(projectId),
+    listSessionMcpAppViews: (sessionId) => commands.listSessionMcpAppViews(sessionId),
+    openMcpAppLink: (url) => commands.openMcpAppLink(url),
     approveMcpStdioServer: async (projectId, serverName) => {
       await commands.approveMcpStdioServer(projectId, serverName);
     },

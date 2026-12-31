@@ -43,6 +43,7 @@ function extractToolActivitiesFromMessages(
           outputPreview: result ? (result.content.split("\n")[0] ?? result.content) : null,
           outputContent: result?.content ?? null,
           diff: result?.diff ?? null,
+          mcpApp: result?.mcpApp ?? null,
           denialKind: null,
           denialReason: isDenied ? (result?.content ?? null) : null,
         });
@@ -55,6 +56,7 @@ function extractToolActivitiesFromMessages(
           outputPreview: part.content.split("\n")[0] ?? part.content,
           outputContent: part.content,
           diff: part.diff ?? null,
+          mcpApp: part.mcpApp ?? null,
           denialKind: null,
           denialReason: null,
         });
@@ -90,7 +92,9 @@ function partsEqual(
         pa.diff?.path !== pb.diff?.path ||
         pa.diff?.added !== pb.diff?.added ||
         pa.diff?.removed !== pb.diff?.removed ||
-        pa.diff?.hunks.length !== pb.diff?.hunks.length
+        pa.diff?.hunks.length !== pb.diff?.hunks.length ||
+        pa.mcpApp?.id !== pb.mcpApp?.id ||
+        pa.mcpApp?.resultJson !== pb.mcpApp?.resultJson
       ) {
         return false;
       }
@@ -148,7 +152,9 @@ function toolActivitiesEqual(
       ta.diff?.path !== tb.diff?.path ||
       ta.diff?.added !== tb.diff?.added ||
       ta.diff?.removed !== tb.diff?.removed ||
-      ta.diff?.hunks.length !== tb.diff?.hunks.length
+      ta.diff?.hunks.length !== tb.diff?.hunks.length ||
+      ta.mcpApp?.id !== tb.mcpApp?.id ||
+      ta.mcpApp?.resultJson !== tb.mcpApp?.resultJson
     ) {
       return false;
     }

@@ -818,6 +818,7 @@ export interface AppActions {
   uninstallPlugin: (pluginId: string) => Promise<void>;
   approveMcpStdioServer: (projectId: string, serverName: string) => Promise<void>;
   refreshMcpServerTools: (projectId: string, serverName: string) => Promise<McpToolDescriptor[]>;
+  openMcpAppLink: (url: string) => Promise<string>;
   saveUserMcpServer: (
     projectId: string,
     input: SaveUserMcpServerInput_Deserialize,
@@ -2018,6 +2019,7 @@ export type ExtensionsSlice = Pick<
   | "uninstallPlugin"
   | "approveMcpStdioServer"
   | "refreshMcpServerTools"
+  | "openMcpAppLink"
   | "saveUserMcpServer"
   | "setUserMcpServerEnabled"
   | "deleteUserMcpServer"

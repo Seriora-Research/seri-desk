@@ -9,6 +9,7 @@ import type {
   DoneReason,
   FileDiff_Serialize,
   LocalEndpointDiscovery_Serialize,
+  McpAppViewSummary_Serialize,
   ModelTier,
   ProviderStatusView_Serialize,
   ReasoningEffort,
@@ -34,6 +35,7 @@ export interface ToolActivityItem {
   outputPreview: string | null;
   outputContent: string | null;
   diff: FileDiff_Serialize | null;
+  mcpApp?: McpAppViewSummary_Serialize | null;
   denialKind: DenialKind | null;
   denialReason: string | null;
 }
