@@ -526,6 +526,9 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
     const modal = await screen.findByTestId("settings-modal");
 
     const polishCard = await within(modal).findByTestId("desktop-polish-card");
+    const updatesRow = within(polishCard).getByTestId("app-updates-row");
+    expect(updatesRow).toHaveClass("py-3");
+    expect(updatesRow).not.toHaveClass("pt-3");
     const checkBtn = within(polishCard).getByTestId("check-updates-btn");
     fireEvent.click(checkBtn);
 
@@ -587,6 +590,7 @@ describe("Phase 6 Settings: Automations, Hooks Trust Review, and Diagnostics", (
       const progressBar = within(polishCard).getByTestId("update-progress-bar");
       expect(progressBar).toHaveTextContent("Downloading 42%");
       expect(progressBar).toHaveTextContent("4.0 MB / 9.5 MB");
+      expect(progressBar).toHaveClass("mb-1", "py-2.5");
       expect(screen.getByTestId("sidebar-update-pill")).toHaveTextContent("Downloading 42%...");
     });
 
