@@ -40,11 +40,14 @@ pub use compaction::{
 };
 pub use coordinator::{
     coordinator_tool_definitions, evaluate_hop_guardrail, format_incoming_mailbox_block,
-    is_coordinator_read_only_tool, is_coordinator_tool, parse_read_session_summary_args,
-    parse_send_session_message_args, parse_spawn_agent_session_args, HopCheckDecision,
+    is_coordinator_read_only_tool, is_coordinator_tool, parse_attach_integration_thread_args,
+    parse_read_session_summary_args, parse_send_session_message_args,
+    parse_spawn_agent_session_args, AttachIntegrationThreadArgs, HopCheckDecision,
     ReadSessionSummaryArgs, SendSessionMessageArgs, SessionCoordinator, SpawnAgentSessionArgs,
-    COORDINATOR_TOOL_NAMES, DEFAULT_MAX_CONCURRENT_AGENT_TURNS, LIST_PROJECT_SESSIONS_TOOL_NAME,
-    MAX_ACTIVE_AGENT_SESSIONS, MAX_AGENT_HOPS, MAX_SPAWNS_PER_TURN, READ_SESSION_SUMMARY_TOOL_NAME,
+    ATTACH_INTEGRATION_THREAD_TOOL_NAME, COORDINATOR_TOOL_NAMES,
+    DEFAULT_MAX_CONCURRENT_AGENT_TURNS, LIST_CONNECTED_INTEGRATIONS_TOOL_NAME,
+    LIST_PROJECT_SESSIONS_TOOL_NAME, MAX_ACTIVE_AGENT_SESSIONS, MAX_AGENT_HOPS,
+    MAX_INTEGRATION_THREADS_PER_PARENT, MAX_SPAWNS_PER_TURN, READ_SESSION_SUMMARY_TOOL_NAME,
     SEND_SESSION_MESSAGE_TOOL_NAME, SPAWN_AGENT_SESSION_TOOL_NAME,
 };
 pub use error::CoreError;
@@ -64,9 +67,10 @@ pub use history::{
     ConversationArchive, COMPACT_HISTORY_PREFIX,
 };
 pub use interrupt::{
-    BrowserHandoffAction, BrowserHandoffReason, InterruptGate, InterruptRequest, InterruptResponse,
-    PermissionDecisionKind, PlanQuestionAnswer, PlanQuestionPrompt, PlanReviewAction,
-    TerminalHandoffAction, TerminalHandoffReason,
+    BrowserHandoffAction, BrowserHandoffReason, IntegrationProposalAccountOption,
+    IntegrationProposalBridgeTarget, IntegrationThreadProposalSpec, InterruptGate,
+    InterruptRequest, InterruptResponse, PermissionDecisionKind, PlanQuestionAnswer,
+    PlanQuestionPrompt, PlanReviewAction, TerminalHandoffAction, TerminalHandoffReason,
 };
 pub use loop_engine::{
     run_ephemeral_loop, run_turn, run_turn_with_guard, MaxDuration, ModelStreamer,

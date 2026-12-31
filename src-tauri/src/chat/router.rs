@@ -18,7 +18,8 @@ use seri_core::{
     AgentRegistry, CoreError, DenialKind, InterruptGate, ModelStreamer, ProviderModelStreamer,
     ResolvedChildRoute, RoleRouteOverride, RoleRouteTable, StreamFuture, SubagentDispatchContext,
     SubagentRouteResolver, SummaryGenerator, ToolCallContext, ToolExecutionOutcome, ToolExecutor,
-    TurnConfig, TurnEvent, ASK_USER_TOOL_NAME, DISPATCH_SUBAGENTS_TOOL_NAME,
+    TurnConfig, TurnEvent, ASK_USER_TOOL_NAME, ATTACH_INTEGRATION_THREAD_TOOL_NAME,
+    DISPATCH_SUBAGENTS_TOOL_NAME, LIST_CONNECTED_INTEGRATIONS_TOOL_NAME,
     LIST_PROJECT_SESSIONS_TOOL_NAME, READ_SESSION_SUMMARY_TOOL_NAME,
     SEND_SESSION_MESSAGE_TOOL_NAME, SPAWN_AGENT_SESSION_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME,
     TODO_TOOL_NAME,
@@ -50,6 +51,7 @@ use super::automation_tools::{
     is_automation_chat_tool,
 };
 use super::coordinator::{
+    execute_attach_integration_thread, execute_list_connected_integrations,
     execute_list_project_sessions, execute_read_session_summary, execute_send_session_message,
     execute_spawn_agent_session, SessionRouteSnapshot,
 };
@@ -1049,7 +1051,25 @@ impl ToolExecutor for AgentToolRouter {
             }
         }
         defs.extend(coordinator_tool_definitions().into_iter().filter(|def| {
-            !(self.is_integration_subthread && def.name == SPAWN_AGENT_SESSION_TOOL_NAME)
+            if self.is_integration_subthread
+                && matches!(
+                    def.name.as_str(),
+                    SPAWN_AGENT_SESSION_TOOL_NAME | ATTACH_INTEGRATION_THREAD_TOOL_NAME
+                )
+            {
+                return false;
+            }
+            if self.turn_origin != seri_tools::TurnOrigin::LocalDesktop
+                && def.name == ATTACH_INTEGRATION_THREAD_TOOL_NAME
+            {
+                return false;
+            }
+            if self.scoped_integration_tools_only
+                && def.name == LIST_CONNECTED_INTEGRATIONS_TOOL_NAME
+            {
+                return false;
+            }
+            true
         }));
         if self.allow_automation_tools
             && !self.is_integration_subthread
@@ -1257,6 +1277,64 @@ impl ToolExecutor for AgentToolRouter {
                 Box::pin(
                     async move { execute_read_session_summary(&self.app_state, &ctx, arguments) },
                 )
+            }
+            LIST_CONNECTED_INTEGRATIONS_TOOL_NAME => Box::pin(async move {
+                if self.scoped_integration_tools_only {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "list_connected_integrations is disabled in scoped integration sub-thread mode.".to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+                execute_list_connected_integrations(&self.app_state, &ctx)
+            }),
+            ATTACH_INTEGRATION_THREAD_TOOL_NAME => {
+                Box::pin(async move {
+                    if self.is_integration_subthread {
+                        return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "attach_integration_thread is disabled inside integration sub-threads.".to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                    }
+                    if self.turn_origin != seri_tools::TurnOrigin::LocalDesktop {
+                        return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "attach_integration_thread is only available during interactive desktop sessions.".to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                    }
+                    if self.plan_mode || self.read_only_mode {
+                        let reason = if self.plan_mode {
+                            "attach_integration_thread is disabled while Plan Mode is active."
+                        } else {
+                            "attach_integration_thread is disabled in Read-Only mode."
+                        };
+                        return ToolExecutionOutcome::Denied {
+                            kind: DenialKind::Blocked,
+                            reason: reason.to_string(),
+                            is_destructive: false,
+                            withhold_arguments: false,
+                        };
+                    }
+                    let sender_tainted = self.base.is_tainted_untrusted().await;
+                    execute_attach_integration_thread(
+                        &self.app_state,
+                        &self.interrupts,
+                        &self.emit_event,
+                        &ctx,
+                        arguments,
+                        self.current_hop_depth,
+                        self.correlation_id.as_deref(),
+                        &self.spawns_this_turn,
+                        sender_tainted,
+                        &cancel,
+                    )
+                    .await
+                })
             }
             DISPATCH_SUBAGENTS_TOOL_NAME => Box::pin(async move {
                 if self.scoped_integration_tools_only {

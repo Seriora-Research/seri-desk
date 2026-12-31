@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use seri_storage::models::IntegrationThreadKind;
 use tokio::sync::{oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 
@@ -76,6 +77,43 @@ pub enum TerminalHandoffAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationProposalAccountOption {
+    pub id: String,
+    pub label: String,
+    pub masked_hint: Option<String>,
+    pub account_read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationProposalBridgeTarget {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrationThreadProposalSpec {
+    pub interrupt_id: String,
+    pub call_id: String,
+    pub connector_id: String,
+    pub display_name: String,
+    pub thread_kind: IntegrationThreadKind,
+    pub available_accounts: Vec<IntegrationProposalAccountOption>,
+    pub selected_account_id: Option<String>,
+    pub scope_label: String,
+    pub scoped_tools_only: bool,
+    pub read_only: bool,
+    pub watch_interval_mins: Option<u32>,
+    pub available_bridge_targets: Vec<IntegrationProposalBridgeTarget>,
+    pub selected_external_chat_id: Option<String>,
+    pub will_enable_project_binding: bool,
+    pub will_redirect_bridge_parent: bool,
+    pub initial_task_preview: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(
     tag = "kind",
     rename_all = "kebab-case",
@@ -124,6 +162,7 @@ pub enum InterruptRequest {
         instructions: String,
         detected_prompt: Option<String>,
     },
+    IntegrationThreadProposal(Box<IntegrationThreadProposalSpec>),
 }
 
 impl InterruptRequest {
@@ -135,6 +174,7 @@ impl InterruptRequest {
             | Self::PlanReview { interrupt_id, .. }
             | Self::BrowserHandoff { interrupt_id, .. }
             | Self::TerminalHandoff { interrupt_id, .. } => interrupt_id,
+            Self::IntegrationThreadProposal(spec) => &spec.interrupt_id,
         }
     }
 
@@ -159,6 +199,9 @@ impl InterruptRequest {
             ) | (
                 Self::TerminalHandoff { .. },
                 InterruptResponse::TerminalHandoffDecision { .. }
+            ) | (
+                Self::IntegrationThreadProposal(_),
+                InterruptResponse::IntegrationThreadDecision { .. }
             )
         )
     }
@@ -195,6 +238,16 @@ pub enum InterruptResponse {
     },
     TerminalHandoffDecision {
         action: TerminalHandoffAction,
+        note: Option<String>,
+    },
+    IntegrationThreadDecision {
+        approved: bool,
+        account_id: Option<String>,
+        scope_label: Option<String>,
+        scoped_tools_only: Option<bool>,
+        read_only: Option<bool>,
+        watch_interval_mins: Option<u32>,
+        external_chat_id: Option<String>,
         note: Option<String>,
     },
 }

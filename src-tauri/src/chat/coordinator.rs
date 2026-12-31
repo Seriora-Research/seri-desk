@@ -6,9 +6,12 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use seri_core::{
-    evaluate_hop_guardrail, format_incoming_mailbox_block, parse_read_session_summary_args,
-    parse_send_session_message_args, parse_spawn_agent_session_args, ToolCallContext,
-    ToolExecutionOutcome, TurnEvent, MAX_ACTIVE_AGENT_SESSIONS, MAX_SPAWNS_PER_TURN,
+    evaluate_hop_guardrail, format_incoming_mailbox_block, parse_attach_integration_thread_args,
+    parse_read_session_summary_args, parse_send_session_message_args,
+    parse_spawn_agent_session_args, CoreError, DenialKind, IntegrationProposalAccountOption,
+    IntegrationProposalBridgeTarget, IntegrationThreadProposalSpec, InterruptGate,
+    InterruptRequest, InterruptResponse, ToolCallContext, ToolExecutionOutcome, TurnEvent,
+    MAX_ACTIVE_AGENT_SESSIONS, MAX_INTEGRATION_THREADS_PER_PARENT, MAX_SPAWNS_PER_TURN,
 };
 use seri_extensions::scan_for_injection;
 use seri_providers::{ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort};
@@ -21,6 +24,7 @@ use seri_tools::{
     apply_worktree_to_base, create_session_worktree, discard_session_worktree,
     inspect_worktree_status, prune_orphan_worktrees, WorktreeApplyOutcome, WorktreeStatusView,
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::state::AppState;
@@ -717,6 +721,7 @@ pub(super) fn execute_spawn_agent_session(
 
     spawns_this_turn.fetch_add(1, Ordering::SeqCst);
     state.set_session_agent_state(&created.id, &created.project_id, SessionAgentState::Idle);
+    state.emit_session_upserted(&created);
 
     let mut woken = false;
     let mut pause_notice = None;
@@ -1054,6 +1059,627 @@ pub(super) fn execute_read_session_summary(
     ToolExecutionOutcome::Ok {
         output,
         output_preview: format!("Read summary of {label}"),
+    }
+}
+
+pub(super) fn execute_list_connected_integrations(
+    state: &AppState,
+    ctx: &ToolCallContext,
+) -> ToolExecutionOutcome {
+    match crate::connectors::list_connected_integrations_for_session(
+        state,
+        &ctx.project_id,
+        &ctx.session_id,
+    ) {
+        Ok(report) => {
+            let ready_builtin = report
+                .connected_integrations
+                .iter()
+                .filter(|c| c.accounts.iter().any(|a| a.ready))
+                .count();
+            let ready_mcp = report.custom_mcp_servers.iter().filter(|m| m.ready).count();
+            let attached = report.attached_children.len();
+            let output = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+            ToolExecutionOutcome::Ok {
+                output,
+                output_preview: format!(
+                    "{ready_builtin} ready integration(s), {ready_mcp} custom MCP(s), {attached} attached child(ren)"
+                ),
+            }
+        }
+        Err(message) => ToolExecutionOutcome::Error { message },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn execute_attach_integration_thread(
+    state: &AppState,
+    interrupts: &InterruptGate,
+    emit_event: &Arc<dyn Fn(TurnEvent) + Send + Sync>,
+    ctx: &ToolCallContext,
+    arguments: &Value,
+    current_hop_depth: u32,
+    correlation_id: Option<&str>,
+    spawns_this_turn: &Arc<AtomicU32>,
+    sender_tainted: bool,
+    cancel: &CancellationToken,
+) -> ToolExecutionOutcome {
+    let args = match parse_attach_integration_thread_args(arguments) {
+        Ok(parsed) => parsed,
+        Err(message) => return ToolExecutionOutcome::Error { message },
+    };
+
+    if let Some(ref label) = args.scope_label {
+        if let Err(hit) = scan_for_injection(label) {
+            return ToolExecutionOutcome::Error {
+                message: format!(
+                    "scope_label rejected by injection scanner ({}): {}",
+                    hit.category, hit.reason
+                ),
+            };
+        }
+    }
+
+    if let Some(ref task) = args.initial_task {
+        if let Err(message) = validate_mail_payload(task, &[]) {
+            return ToolExecutionOutcome::Error { message };
+        }
+    }
+
+    if spawns_this_turn.load(Ordering::SeqCst) >= MAX_SPAWNS_PER_TURN {
+        return ToolExecutionOutcome::Error {
+            message: format!("Turn spawn limit reached ({MAX_SPAWNS_PER_TURN} sessions per turn)."),
+        };
+    }
+
+    let report = match crate::connectors::list_connected_integrations_for_session(
+        state,
+        &ctx.project_id,
+        &ctx.session_id,
+    ) {
+        Ok(r) => r,
+        Err(message) => return ToolExecutionOutcome::Error { message },
+    };
+
+    if report.attached_children.len() >= MAX_INTEGRATION_THREADS_PER_PARENT {
+        return ToolExecutionOutcome::Error {
+            message: format!(
+                "Attached integration child limit reached ({}/{MAX_INTEGRATION_THREADS_PER_PARENT}) for this conversation.",
+                report.attached_children.len()
+            ),
+        };
+    }
+
+    let is_custom_mcp = seri_connectors::custom_mcp_server_name(&args.connector_id).is_some();
+
+    struct ResolvedProposal {
+        canonical_connector_id: String,
+        display_name: String,
+        thread_kind: IntegrationThreadKind,
+        available_accounts: Vec<IntegrationProposalAccountOption>,
+        selected_account_id: Option<String>,
+        scope_label: String,
+        scoped_tools_only: bool,
+        read_only: bool,
+        watch_interval_mins: Option<u32>,
+        available_bridge_targets: Vec<IntegrationProposalBridgeTarget>,
+        selected_external_chat_id: Option<String>,
+        will_enable_project_binding: bool,
+        will_redirect_bridge_parent: bool,
+    }
+
+    let resolved = if let Some(raw_server_name) =
+        seri_connectors::custom_mcp_server_name(&args.connector_id)
+    {
+        let Some(server) = report
+            .custom_mcp_servers
+            .iter()
+            .find(|s| s.server_name.eq_ignore_ascii_case(raw_server_name))
+        else {
+            return ToolExecutionOutcome::Error {
+                message: json!({
+                    "status": "not_connected",
+                    "connectorId": args.connector_id,
+                    "actionHint": format!(
+                        "Custom MCP server '{raw_server_name}' is not configured or enabled. Add and enable it in Settings -> Extensions first."
+                    )
+                })
+                .to_string(),
+            };
+        };
+        if !server.ready {
+            return ToolExecutionOutcome::Error {
+                message: json!({
+                    "status": server.not_ready_reason.as_deref().unwrap_or("needs_approval"),
+                    "connectorId": server.connector_id,
+                    "serverName": server.server_name,
+                    "actionHint": format!(
+                        "Approve Custom MCP server '{}' in Settings -> Extensions before attaching it as a child chat.",
+                        server.server_name
+                    )
+                })
+                .to_string(),
+            };
+        }
+        let label = args
+            .scope_label
+            .clone()
+            .unwrap_or_else(|| server.server_name.clone());
+        if let Some(existing) = report.attached_children.iter().find(|c| {
+            c.connector_id.eq_ignore_ascii_case(&server.connector_id)
+                && c.scope_label.eq_ignore_ascii_case(&label)
+        }) {
+            return ToolExecutionOutcome::Error {
+                message: format!(
+                    "An attached child sub-chat for '{}' named '{}' already exists (session_id: {}). Reuse it via send_session_message or pick a distinct scope_label.",
+                    server.server_name, existing.scope_label, existing.session_id
+                ),
+            };
+        }
+        ResolvedProposal {
+            canonical_connector_id: server.connector_id.clone(),
+            display_name: server.server_name.clone(),
+            thread_kind: IntegrationThreadKind::McpThread,
+            available_accounts: Vec::new(),
+            selected_account_id: None,
+            scope_label: label,
+            scoped_tools_only: args.scoped_tools_only.unwrap_or(true),
+            read_only: args.read_only.unwrap_or(true),
+            watch_interval_mins: args.watch_interval_mins,
+            available_bridge_targets: Vec::new(),
+            selected_external_chat_id: None,
+            will_enable_project_binding: false,
+            will_redirect_bridge_parent: false,
+        }
+    } else {
+        let normalized_id = args.connector_id.trim().to_ascii_lowercase();
+        let Some(connector) = state.connectors_registry.get(&normalized_id) else {
+            return ToolExecutionOutcome::Error {
+                message: format!(
+                    "Unknown integration '{}'. Call list_connected_integrations to inspect available connected integrations.",
+                    args.connector_id
+                ),
+            };
+        };
+        let desc = connector.descriptor().clone();
+        let Some(summary) = report
+            .connected_integrations
+            .iter()
+            .find(|c| c.connector_id == desc.id)
+        else {
+            return ToolExecutionOutcome::Error {
+                message: json!({
+                    "status": "not_connected",
+                    "connectorId": desc.id,
+                    "displayName": desc.display_name,
+                    "actionHint": format!(
+                        "{} is not connected yet. Connect it first in Settings -> Integrations -> {}, then ask again to attach it as a child chat.",
+                        desc.display_name, desc.display_name
+                    )
+                })
+                .to_string(),
+            };
+        };
+
+        let ready_accounts: Vec<_> = summary.accounts.iter().filter(|a| a.ready).collect();
+        if ready_accounts.is_empty() {
+            let reason = summary
+                .accounts
+                .first()
+                .and_then(|a| a.not_ready_reason.as_deref())
+                .unwrap_or("disconnected");
+            let hint = if reason == "needs_pairing" {
+                format!(
+                    "{} is connected but has no paired owner DM or channel yet. Pair it in Settings -> Integrations -> {} first.",
+                    desc.display_name, desc.display_name
+                )
+            } else {
+                format!(
+                    "{} is currently '{reason}'. Reconnect or enable it in Settings -> Integrations -> {} first.",
+                    desc.display_name, desc.display_name
+                )
+            };
+            return ToolExecutionOutcome::Error {
+                message: json!({
+                    "status": reason,
+                    "connectorId": desc.id,
+                    "displayName": desc.display_name,
+                    "actionHint": hint
+                })
+                .to_string(),
+            };
+        }
+
+        let selected = if let Some(ref requested_acct) = args.account_id {
+            match ready_accounts
+                .iter()
+                .find(|a| a.account_id == *requested_acct)
+            {
+                Some(acct) => *acct,
+                None => {
+                    let valid_ids: Vec<&str> = ready_accounts
+                        .iter()
+                        .map(|a| a.account_id.as_str())
+                        .collect();
+                    return ToolExecutionOutcome::Error {
+                        message: format!(
+                            "account_id '{requested_acct}' is not a ready account for '{}'. Ready account IDs: {}",
+                            desc.display_name,
+                            valid_ids.join(", ")
+                        ),
+                    };
+                }
+            }
+        } else {
+            ready_accounts[0]
+        };
+
+        let kind = selected.effective_kind;
+        let label = args
+            .scope_label
+            .clone()
+            .unwrap_or_else(|| desc.display_name.clone());
+        if let Some(existing) = report.attached_children.iter().find(|c| {
+            c.connector_id == desc.id
+                && c.account_id.as_deref() == Some(selected.account_id.as_str())
+                && c.scope_label.eq_ignore_ascii_case(&label)
+        }) {
+            return ToolExecutionOutcome::Error {
+                message: format!(
+                    "An attached child sub-chat for '{}' named '{}' already exists (session_id: {}). Reuse it via send_session_message or pick a distinct scope_label.",
+                    desc.display_name, existing.scope_label, existing.session_id
+                ),
+            };
+        }
+
+        let bridge_targets: Vec<IntegrationProposalBridgeTarget> = selected
+            .bridge_targets
+            .iter()
+            .map(|t| IntegrationProposalBridgeTarget {
+                id: t.id.clone(),
+                label: t.label.clone(),
+            })
+            .collect();
+        let selected_chat_id = if kind == IntegrationThreadKind::Bridge {
+            if let Some(ref requested_chat) = args.external_chat_id {
+                if !bridge_targets.is_empty()
+                    && !bridge_targets.iter().any(|t| t.id == *requested_chat)
+                {
+                    let valid_chats: Vec<&str> =
+                        bridge_targets.iter().map(|t| t.id.as_str()).collect();
+                    return ToolExecutionOutcome::Error {
+                        message: format!(
+                            "external_chat_id '{requested_chat}' is not a paired target for '{}'. Paired targets: {}",
+                            desc.display_name,
+                            valid_chats.join(", ")
+                        ),
+                    };
+                }
+                Some(requested_chat.clone())
+            } else {
+                bridge_targets.first().map(|t| t.id.clone())
+            }
+        } else {
+            None
+        };
+
+        let will_enable_binding = kind == IntegrationThreadKind::McpThread
+            && desc.capabilities.tools
+            && !selected.bound_to_project;
+        let will_redirect_bridge = kind == IntegrationThreadKind::Bridge
+            && selected
+                .existing_bridge_parent_id
+                .as_deref()
+                .is_some_and(|pid| pid != ctx.session_id);
+
+        let account_options: Vec<IntegrationProposalAccountOption> = ready_accounts
+            .iter()
+            .map(|a| IntegrationProposalAccountOption {
+                id: a.account_id.clone(),
+                label: a.label.clone(),
+                masked_hint: a.masked_hint.clone(),
+                account_read_only: a.account_read_only,
+            })
+            .collect();
+
+        let scoped_tools_only = if kind == IntegrationThreadKind::Bridge {
+            false
+        } else {
+            args.scoped_tools_only.unwrap_or(true)
+        };
+        let read_only = if kind == IntegrationThreadKind::Bridge {
+            false
+        } else {
+            args.read_only.unwrap_or(true) || selected.account_read_only
+        };
+        let watch_mins = if kind == IntegrationThreadKind::Bridge {
+            None
+        } else {
+            args.watch_interval_mins
+        };
+
+        ResolvedProposal {
+            canonical_connector_id: desc.id.clone(),
+            display_name: desc.display_name.clone(),
+            thread_kind: kind,
+            available_accounts: account_options,
+            selected_account_id: Some(selected.account_id.clone()),
+            scope_label: label,
+            scoped_tools_only,
+            read_only,
+            watch_interval_mins: watch_mins,
+            available_bridge_targets: bridge_targets,
+            selected_external_chat_id: selected_chat_id,
+            will_enable_project_binding: will_enable_binding,
+            will_redirect_bridge_parent: will_redirect_bridge,
+        }
+    };
+
+    let ResolvedProposal {
+        canonical_connector_id,
+        display_name,
+        thread_kind,
+        available_accounts,
+        selected_account_id,
+        scope_label: initial_scope_label,
+        scoped_tools_only: initial_scoped_tools_only,
+        read_only: initial_read_only,
+        watch_interval_mins: initial_watch_interval_mins,
+        available_bridge_targets,
+        selected_external_chat_id,
+        will_enable_project_binding,
+        will_redirect_bridge_parent,
+    } = resolved;
+
+    let interrupt_id = Uuid::new_v4().to_string();
+    let request =
+        InterruptRequest::IntegrationThreadProposal(Box::new(IntegrationThreadProposalSpec {
+            interrupt_id: interrupt_id.clone(),
+            call_id: ctx.tool_call_id.clone(),
+            connector_id: canonical_connector_id.clone(),
+            display_name: display_name.clone(),
+            thread_kind,
+            available_accounts: available_accounts.clone(),
+            selected_account_id: selected_account_id.clone(),
+            scope_label: initial_scope_label.clone(),
+            scoped_tools_only: initial_scoped_tools_only,
+            read_only: initial_read_only,
+            watch_interval_mins: initial_watch_interval_mins,
+            available_bridge_targets: available_bridge_targets.clone(),
+            selected_external_chat_id: selected_external_chat_id.clone(),
+            will_enable_project_binding,
+            will_redirect_bridge_parent,
+            initial_task_preview: args
+                .initial_task
+                .as_deref()
+                .map(|t| t.chars().take(180).collect::<String>()),
+        }));
+
+    emit_event(TurnEvent::InterruptRequested {
+        request: request.clone(),
+    });
+    let response = interrupts.request(&ctx.session_id, request, cancel).await;
+    emit_event(TurnEvent::InterruptResolved {
+        interrupt_id: interrupt_id.clone(),
+    });
+
+    let decision = match response {
+        Ok(InterruptResponse::IntegrationThreadDecision {
+            approved,
+            account_id,
+            scope_label,
+            scoped_tools_only,
+            read_only,
+            watch_interval_mins,
+            external_chat_id,
+            note,
+        }) => {
+            if !approved {
+                let reason = match note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(n) => format!("User declined attaching {display_name} sub-chat: {n}"),
+                    None => format!("User declined attaching {display_name} sub-chat."),
+                };
+                return ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Declined,
+                    reason,
+                    is_destructive: false,
+                    withhold_arguments: false,
+                };
+            }
+            (
+                account_id,
+                scope_label,
+                scoped_tools_only,
+                read_only,
+                watch_interval_mins,
+                external_chat_id,
+            )
+        }
+        Err(CoreError::Cancelled) => {
+            return ToolExecutionOutcome::Error {
+                message: "Integration sub-chat confirmation cancelled.".to_string(),
+            };
+        }
+        Err(err) => {
+            return ToolExecutionOutcome::Error {
+                message: format!("Integration sub-chat confirmation failed: {err}"),
+            };
+        }
+        Ok(_) => {
+            return ToolExecutionOutcome::Error {
+                message: "Unexpected interrupt response for integration sub-chat proposal."
+                    .to_string(),
+            };
+        }
+    };
+
+    let (
+        chosen_account_id,
+        chosen_scope_label,
+        chosen_scoped_tools,
+        chosen_read_only,
+        chosen_watch_mins,
+        chosen_chat_id,
+    ) = decision;
+
+    let final_account_id = if is_custom_mcp {
+        None
+    } else {
+        let candidate = chosen_account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or(selected_account_id);
+        let Some(aid) = candidate else {
+            return ToolExecutionOutcome::Error {
+                message: format!("No ready account selected for '{display_name}'."),
+            };
+        };
+        if !available_accounts.iter().any(|a| a.id == aid) {
+            return ToolExecutionOutcome::Error {
+                message: format!("Selected account '{aid}' is not an eligible connected account."),
+            };
+        }
+        Some(aid)
+    };
+
+    let account_forced_read_only = final_account_id
+        .as_deref()
+        .and_then(|aid| available_accounts.iter().find(|a| a.id == aid))
+        .is_some_and(|a| a.account_read_only);
+
+    let final_scope_label = chosen_scope_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or(initial_scope_label);
+
+    if let Err(hit) = scan_for_injection(&final_scope_label) {
+        return ToolExecutionOutcome::Error {
+            message: format!(
+                "scope_label rejected by injection scanner ({}): {}",
+                hit.category, hit.reason
+            ),
+        };
+    }
+
+    let final_scoped_tools = if thread_kind == IntegrationThreadKind::Bridge {
+        false
+    } else {
+        chosen_scoped_tools.unwrap_or(initial_scoped_tools_only)
+    };
+    let final_read_only = if thread_kind == IntegrationThreadKind::Bridge {
+        false
+    } else {
+        chosen_read_only.unwrap_or(initial_read_only) || account_forced_read_only
+    };
+    let final_watch_mins = if thread_kind == IntegrationThreadKind::Bridge {
+        None
+    } else {
+        chosen_watch_mins.filter(|m| matches!(m, 15 | 30 | 60 | 240))
+    };
+    let final_external_chat_id = if thread_kind == IntegrationThreadKind::Bridge {
+        let candidate = chosen_chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or(selected_external_chat_id);
+        if let Some(ref cid) = candidate {
+            if !available_bridge_targets.is_empty()
+                && !available_bridge_targets.iter().any(|t| t.id == *cid)
+            {
+                return ToolExecutionOutcome::Error {
+                    message: format!("Selected bridge target '{cid}' is not a paired target."),
+                };
+            }
+        }
+        candidate
+    } else {
+        None
+    };
+
+    let created = match crate::connectors::attach_integration_thread_impl(
+        state,
+        crate::connectors::AttachIntegrationThreadInput {
+            parent_session_id: ctx.session_id.clone(),
+            connector_id: canonical_connector_id,
+            account_id: final_account_id,
+            scope_label: Some(final_scope_label),
+            scoped_tools_only: Some(final_scoped_tools),
+            read_only: final_read_only,
+            watch_interval_mins: final_watch_mins,
+            model_provider: None,
+            model_id: None,
+            credential_kind: None,
+            credential_id: None,
+            reasoning_effort: None,
+            external_chat_id: final_external_chat_id.clone(),
+            external_thread_id: None,
+        },
+    )
+    .await
+    {
+        Ok(session) => session,
+        Err(message) => return ToolExecutionOutcome::Error { message },
+    };
+
+    spawns_this_turn.fetch_add(1, Ordering::SeqCst);
+
+    let mut woke_with_task = false;
+    if let Some(task) = args.initial_task {
+        let hop_decision = evaluate_hop_guardrail(current_hop_depth, true);
+        let corr = correlation_id
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        if state
+            .db
+            .insert_session_mail(NewSessionMailInput {
+                project_id: ctx.project_id.clone(),
+                from_session_id: Some(ctx.session_id.clone()),
+                to_session_id: created.id.clone(),
+                kind: MailboxMessageKind::Task,
+                hop_depth: hop_decision.next_hop_depth,
+                correlation_id: Some(corr),
+                body: task,
+                context_refs: Vec::new(),
+                is_tainted: sender_tainted,
+            })
+            .is_ok()
+        {
+            state.emit_mailbox_updated(&ctx.project_id, &created.id, Some(ctx.session_id.clone()));
+            if hop_decision.allow_auto_wake {
+                schedule_mailbox_wakeup(state.clone(), created.id.clone());
+                woke_with_task = true;
+            }
+        }
+    }
+
+    let meta = created.integration_thread.as_ref();
+    let output = json!({
+        "sessionId": created.id,
+        "parentSessionId": created.parent_session_id,
+        "title": created.title,
+        "connectorId": meta.map(|m| m.connector_id.as_str()),
+        "accountId": meta.and_then(|m| m.account_id.as_deref()),
+        "kind": meta.map(|m| m.kind.as_str()),
+        "scopeLabel": meta.map(|m| m.scope_label.as_str()),
+        "scopedToolsOnly": meta.map(|m| m.scoped_tools_only),
+        "readOnly": meta.map(|m| m.read_only),
+        "watchIntervalMins": meta.and_then(|m| m.watch_interval_mins),
+        "linkedExternalChatId": meta.and_then(|m| m.linked_external_chat_id.as_deref()).or(final_external_chat_id.as_deref()),
+        "wokeWithTask": woke_with_task,
+    })
+    .to_string();
+
+    ToolExecutionOutcome::Ok {
+        output,
+        output_preview: format!(
+            "Attached {} child sub-chat ({})",
+            display_name, created.title
+        ),
     }
 }
 

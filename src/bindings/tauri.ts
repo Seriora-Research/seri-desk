@@ -1891,6 +1891,27 @@ export type InstantiateTreeBlueprintResult_Serialize = {
 	children: SessionSummary_Serialize[],
 };
 
+export type IntegrationProposalAccountOption = IntegrationProposalAccountOption_Serialize | IntegrationProposalAccountOption_Deserialize;
+
+export type IntegrationProposalAccountOption_Deserialize = {
+	id: string,
+	label: string,
+	maskedHint?: string | null,
+	accountReadOnly: boolean,
+};
+
+export type IntegrationProposalAccountOption_Serialize = {
+	id: string,
+	label: string,
+	maskedHint: string | null,
+	accountReadOnly: boolean,
+};
+
+export type IntegrationProposalBridgeTarget = {
+	id: string,
+	label: string,
+};
+
 export type IntegrationThreadKind = "bridge" | "mcp-thread";
 
 export type IntegrationThreadMeta = IntegrationThreadMeta_Serialize | IntegrationThreadMeta_Deserialize;
@@ -1925,17 +1946,61 @@ export type IntegrationThreadMeta_Serialize = {
 	linkedExternalChatId: string | null,
 };
 
+export type IntegrationThreadProposalSpec = IntegrationThreadProposalSpec_Serialize | IntegrationThreadProposalSpec_Deserialize;
+
+export type IntegrationThreadProposalSpec_Deserialize = {
+	interruptId: string,
+	callId: string,
+	connectorId: string,
+	displayName: string,
+	threadKind: IntegrationThreadKind,
+	availableAccounts: IntegrationProposalAccountOption_Deserialize[],
+	selectedAccountId?: string | null,
+	scopeLabel: string,
+	scopedToolsOnly: boolean,
+	readOnly: boolean,
+	watchIntervalMins?: number | null,
+	availableBridgeTargets: IntegrationProposalBridgeTarget[],
+	selectedExternalChatId?: string | null,
+	willEnableProjectBinding: boolean,
+	willRedirectBridgeParent: boolean,
+	initialTaskPreview?: string | null,
+};
+
+export type IntegrationThreadProposalSpec_Serialize = {
+	interruptId: string,
+	callId: string,
+	connectorId: string,
+	displayName: string,
+	threadKind: IntegrationThreadKind,
+	availableAccounts: IntegrationProposalAccountOption_Serialize[],
+	selectedAccountId: string | null,
+	scopeLabel: string,
+	scopedToolsOnly: boolean,
+	readOnly: boolean,
+	watchIntervalMins: number | null,
+	availableBridgeTargets: IntegrationProposalBridgeTarget[],
+	selectedExternalChatId: string | null,
+	willEnableProjectBinding: boolean,
+	willRedirectBridgeParent: boolean,
+	initialTaskPreview: string | null,
+};
+
 export type InterruptRequest = InterruptRequest_Serialize | InterruptRequest_Deserialize;
 
-export type InterruptRequest_Deserialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix?: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string } | { kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl?: string | null } | { kind: "terminal-handoff"; interruptId: string; terminalId: string; reason: TerminalHandoffReason; title: string; instructions: string; detectedPrompt?: string | null };
+export type InterruptRequest_Deserialize = ({ kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix?: string | null }) & { allowOther?: never; currentUrl?: never; detectedPrompt?: never; instructions?: never; markdown?: never; multiSelect?: never; options?: never; planId?: never; question?: never; questions?: never; reason?: never; terminalId?: never; title?: never } | ({ kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean }) & { allowProjectGrant?: never; callId?: never; category?: never; currentUrl?: never; detail?: never; detectedPrompt?: never; instructions?: never; markdown?: never; planId?: never; questions?: never; reason?: never; suggestedShellPrefix?: never; summary?: never; terminalId?: never; title?: never; toolName?: never } | ({ kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] }) & { allowOther?: never; allowProjectGrant?: never; callId?: never; category?: never; currentUrl?: never; detail?: never; detectedPrompt?: never; instructions?: never; markdown?: never; multiSelect?: never; options?: never; planId?: never; question?: never; reason?: never; suggestedShellPrefix?: never; summary?: never; terminalId?: never; title?: never; toolName?: never } | ({ kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string }) & { allowOther?: never; allowProjectGrant?: never; callId?: never; category?: never; currentUrl?: never; detail?: never; detectedPrompt?: never; instructions?: never; multiSelect?: never; options?: never; question?: never; questions?: never; reason?: never; suggestedShellPrefix?: never; summary?: never; terminalId?: never; toolName?: never } | ({ kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl?: string | null }) & { allowOther?: never; allowProjectGrant?: never; callId?: never; category?: never; detail?: never; detectedPrompt?: never; markdown?: never; multiSelect?: never; options?: never; planId?: never; question?: never; questions?: never; suggestedShellPrefix?: never; summary?: never; terminalId?: never; toolName?: never } | ({ kind: "terminal-handoff"; interruptId: string; terminalId: string; reason: TerminalHandoffReason; title: string; instructions: string; detectedPrompt?: string | null }) & { allowOther?: never; allowProjectGrant?: never; callId?: never; category?: never; currentUrl?: never; detail?: never; markdown?: never; multiSelect?: never; options?: never; planId?: never; question?: never; questions?: never; suggestedShellPrefix?: never; summary?: never; toolName?: never } | {
+	kind: "integration-thread-proposal",
+} & IntegrationThreadProposalSpec_Deserialize;
 
-export type InterruptRequest_Serialize = { kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix: string | null } | { kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean } | { kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] } | { kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string } | { kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl: string | null } | { kind: "terminal-handoff"; interruptId: string; terminalId: string; reason: TerminalHandoffReason; title: string; instructions: string; detectedPrompt: string | null };
+export type InterruptRequest_Serialize = ({ kind: "permission-approval"; interruptId: string; callId: string; toolName: string; category: string; summary: string; detail: string; allowProjectGrant: boolean; suggestedShellPrefix: string | null }) & { allowOther?: never; currentUrl?: never; detectedPrompt?: never; instructions?: never; markdown?: never; multiSelect?: never; options?: never; planId?: never; question?: never; questions?: never; reason?: never; terminalId?: never; title?: never } | ({ kind: "ask-user"; interruptId: string; question: string; options: string[]; allowOther: boolean; multiSelect: boolean }) & { allowProjectGrant?: never; callId?: never; category?: never; currentUrl?: never; detail?: never; detectedPrompt?: never; instructions?: never; markdown?: never; planId?: never; questions?: never; reason?: never; suggestedShellPrefix?: never; summary?: never; terminalId?: never; title?: never; toolName?: never } | ({ kind: "plan-questions"; interruptId: string; questions: PlanQuestionPrompt[] }) & { allowOther?: never; allowProjectGrant?: never; callId?: never; category?: never; currentUrl?: never; detail?: never; detectedPrompt?: never; instructions?: never; markdown?: never; multiSelect?: never; options?: never; planId?: never; question?: never; reason?: never; suggestedShellPrefix?: never; summary?: never; terminalId?: never; title?: never; toolName?: never } | ({ kind: "plan-review"; interruptId: string; planId: string; title: string; markdown: string }) & { allowOther?: never; allowProjectGrant?: never; callId?: never; category?: never; currentUrl?: never; detail?: never; detectedPrompt?: never; instructions?: never; multiSelect?: never; options?: never; question?: never; questions?: never; reason?: never; suggestedShellPrefix?: never; summary?: never; terminalId?: never; toolName?: never } | ({ kind: "browser-handoff"; interruptId: string; reason: BrowserHandoffReason; title: string; instructions: string; currentUrl: string | null }) & { allowOther?: never; allowProjectGrant?: never; callId?: never; category?: never; detail?: never; detectedPrompt?: never; markdown?: never; multiSelect?: never; options?: never; planId?: never; question?: never; questions?: never; suggestedShellPrefix?: never; summary?: never; terminalId?: never; toolName?: never } | ({ kind: "terminal-handoff"; interruptId: string; terminalId: string; reason: TerminalHandoffReason; title: string; instructions: string; detectedPrompt: string | null }) & { allowOther?: never; allowProjectGrant?: never; callId?: never; category?: never; currentUrl?: never; detail?: never; markdown?: never; multiSelect?: never; options?: never; planId?: never; question?: never; questions?: never; suggestedShellPrefix?: never; summary?: never; toolName?: never } | {
+	kind: "integration-thread-proposal",
+} & IntegrationThreadProposalSpec_Serialize;
 
 export type InterruptResponse = InterruptResponse_Serialize | InterruptResponse_Deserialize;
 
-export type InterruptResponse_Deserialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note?: string | null; grantedPrefix?: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText?: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Deserialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback?: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note?: string | null } | { kind: "terminal-handoff-decision"; action: TerminalHandoffAction; note?: string | null };
+export type InterruptResponse_Deserialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note?: string | null; grantedPrefix?: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText?: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Deserialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback?: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note?: string | null } | { kind: "terminal-handoff-decision"; action: TerminalHandoffAction; note?: string | null } | { kind: "integration-thread-decision"; approved: boolean; accountId?: string | null; scopeLabel?: string | null; scopedToolsOnly?: boolean | null; readOnly?: boolean | null; watchIntervalMins?: number | null; externalChatId?: string | null; note?: string | null };
 
-export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note: string | null } | { kind: "terminal-handoff-decision"; action: TerminalHandoffAction; note: string | null };
+export type InterruptResponse_Serialize = { kind: "permission-decision"; decision: PermissionDecisionKind; note: string | null; grantedPrefix: string | null } | { kind: "ask-user-answer"; selected: string[]; otherText: string | null; cancelled: boolean } | { kind: "plan-questions-answer"; answers: PlanQuestionAnswer_Serialize[]; cancelled: boolean } | { kind: "plan-review-decision"; action: PlanReviewAction; feedback: string | null } | { kind: "browser-handoff-decision"; action: BrowserHandoffAction; note: string | null } | { kind: "terminal-handoff-decision"; action: TerminalHandoffAction; note: string | null } | { kind: "integration-thread-decision"; approved: boolean; accountId: string | null; scopeLabel: string | null; scopedToolsOnly: boolean | null; readOnly: boolean | null; watchIntervalMins: number | null; externalChatId: string | null; note: string | null };
 
 export type IsolationLevel = IsolationLevel_Serialize | IsolationLevel_Deserialize;
 
