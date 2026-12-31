@@ -1,4 +1,13 @@
-import { Check, Copy, Download, FileCode2, Image as ImageIcon, Maximize2 } from "lucide-react";
+import {
+  ArrowUpRight,
+  Check,
+  Copy,
+  Download,
+  FileCode2,
+  Globe,
+  Image as ImageIcon,
+  Maximize2,
+} from "lucide-react";
 import {
   isValidElement,
   memo,
@@ -478,6 +487,92 @@ function extractText(node: ReactNode): string {
   return "";
 }
 
+interface ParsedExternalUrl {
+  href: string;
+  hostname: string;
+  displayPath: string;
+}
+
+function parseExternalHttpUrl(rawHref: string | undefined): ParsedExternalUrl | null {
+  if (!rawHref) return null;
+  const trimmed = rawHref.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    const hostname = url.hostname.replace(/^www\./i, "");
+    const cleanPath = url.pathname && url.pathname !== "/" ? url.pathname.replace(/\/+$/, "") : "";
+    const displayPath = cleanPath ? `${hostname}${cleanPath}` : hostname;
+    return { href: url.href, hostname, displayPath };
+  } catch {
+    return null;
+  }
+}
+
+interface HastLikeNode {
+  type?: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastLikeNode[];
+}
+
+function extractStandaloneExternalHref(node: unknown): ParsedExternalUrl | null {
+  const hast = node as HastLikeNode | undefined;
+  if (!hast || !Array.isArray(hast.children)) return null;
+  const meaningful = hast.children.filter(
+    (child) => !(child.type === "text" && (!child.value || child.value.trim().length === 0)),
+  );
+  if (meaningful.length !== 1) return null;
+  const only = meaningful[0];
+  if (only?.type !== "element" || only.tagName !== "a") return null;
+  const rawHref = typeof only.properties?.href === "string" ? only.properties.href : undefined;
+  return parseExternalHttpUrl(rawHref);
+}
+
+const ExternalLinkCard = memo(function ExternalLinkCard({
+  parsed,
+  label,
+}: {
+  parsed: ParsedExternalUrl;
+  label: string;
+}) {
+  const trimmedLabel = label.trim();
+  const isBareUrl =
+    !trimmedLabel ||
+    trimmedLabel === parsed.href ||
+    trimmedLabel === parsed.href.replace(/\/+$/, "");
+  const displayTitle = isBareUrl ? parsed.displayPath : trimmedLabel;
+
+  return (
+    <a
+      href={parsed.href}
+      target="_blank"
+      rel="noreferrer noopener"
+      data-testid="chat-external-link-card"
+      title={parsed.href}
+      className="ds-focus-ring group/link my-2 flex w-full max-w-[420px] items-center gap-3 rounded-[14px] border border-[var(--ds-border-subtle)] bg-[var(--ds-bg-elevated)]/85 p-2.5 pr-3 text-left no-underline transition-all duration-150 hover:border-[var(--ds-border-strong)]/60 hover:bg-[var(--ds-bg-elevated)]"
+    >
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-[var(--ds-border-subtle)] bg-[var(--ds-bg-recessed)] text-[var(--ds-text-muted)] transition-colors group-hover/link:text-[var(--ds-text-primary)]">
+        <Globe className="h-4 w-4" strokeWidth={1.6} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-[13px] font-medium leading-snug tracking-[-0.01em] text-[var(--ds-text-primary)]">
+          {displayTitle}
+        </span>
+        <span className="truncate text-[11.5px] leading-snug text-[var(--ds-text-muted)]">
+          {parsed.hostname}
+        </span>
+      </span>
+      <ArrowUpRight
+        aria-hidden="true"
+        className="h-4 w-4 shrink-0 text-[var(--ds-text-muted)] transition-transform duration-150 group-hover/link:translate-x-[1px] group-hover/link:-translate-y-[1px] group-hover/link:text-[var(--ds-text-primary)]"
+        strokeWidth={1.65}
+      />
+    </a>
+  );
+});
+
 const LOCAL_IMAGE_PREVIEW_CACHE_MAX = 64;
 const localImagePreviewCache = new Map<string, WorkspaceFilePreview>();
 
@@ -751,7 +846,11 @@ const MARKDOWN_COMPONENTS: Components = {
       </code>
     );
   },
-  p({ children }) {
+  p({ node, children }) {
+    const standaloneLink = extractStandaloneExternalHref(node);
+    if (standaloneLink) {
+      return <ExternalLinkCard parsed={standaloneLink} label={extractText(children)} />;
+    }
     return <p className="my-2.5 leading-[1.68] first:mt-0 last:mb-0">{children}</p>;
   },
   h1({ children }) {
@@ -802,9 +901,15 @@ const MARKDOWN_COMPONENTS: Components = {
         href={href}
         target="_blank"
         rel="noreferrer noopener"
-        className="text-[var(--ds-accent)] underline decoration-[var(--ds-accent)]/40 underline-offset-4 transition-colors hover:text-[var(--ds-accent-hover)] hover:decoration-[var(--ds-accent-hover)]"
+        data-testid="chat-inline-link"
+        className="rounded-[4px] font-medium text-[var(--ds-text-primary)] underline decoration-[var(--ds-text-muted)]/55 underline-offset-[3px] transition-colors hover:decoration-[var(--ds-text-primary)] [&_code]:bg-transparent [&_code]:px-0.5 [&_code]:text-inherit"
       >
         {children}
+        <ArrowUpRight
+          aria-hidden="true"
+          className="ml-0.5 inline h-3 w-3 align-[-1px] text-[var(--ds-text-muted)]"
+          strokeWidth={1.7}
+        />
       </a>
     );
   },
@@ -1247,10 +1352,10 @@ export const MarkdownContent = memo(function MarkdownContent({
               type="button"
               data-testid="markdown-artifact-link"
               onClick={() => setPreviewArtifact({ url: href, title })}
-              className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-1 py-0.5 text-left text-[var(--ds-accent)] underline decoration-[var(--ds-accent)]/40 underline-offset-4 transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-accent-hover)]"
+              className="ds-focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-[8px] border border-[var(--ds-border-subtle)] bg-[var(--ds-bg-elevated)]/85 px-2.5 py-1 text-left text-[12.5px] font-medium text-[var(--ds-text-primary)] transition-colors hover:border-[var(--ds-border-strong)]/60 hover:bg-[var(--ds-bg-elevated)]"
             >
               <ImageIcon
-                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-accent)]"
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
                 strokeWidth={1.6}
               />
               <span>{children}</span>
@@ -1276,9 +1381,15 @@ export const MarkdownContent = memo(function MarkdownContent({
             href={href}
             target="_blank"
             rel="noreferrer noopener"
-            className="text-[var(--ds-accent)] underline decoration-[var(--ds-accent)]/40 underline-offset-4 transition-colors hover:text-[var(--ds-accent-hover)] hover:decoration-[var(--ds-accent-hover)]"
+            data-testid="chat-inline-link"
+            className="rounded-[4px] font-medium text-[var(--ds-text-primary)] underline decoration-[var(--ds-text-muted)]/55 underline-offset-[3px] transition-colors hover:decoration-[var(--ds-text-primary)] [&_code]:bg-transparent [&_code]:px-0.5 [&_code]:text-inherit"
           >
             {children}
+            <ArrowUpRight
+              aria-hidden="true"
+              className="ml-0.5 inline h-3 w-3 align-[-1px] text-[var(--ds-text-muted)]"
+              strokeWidth={1.7}
+            />
           </a>
         );
       },

@@ -93,4 +93,29 @@ describe("MarkdownContent code tokenization & streaming fences", () => {
     expect(container.querySelector("pre")).toBeNull();
     expect(screen.getByText("inline")).toBeInTheDocument();
   });
+
+  it("renders standalone external links as soft link cards and keeps mid-sentence links inline", () => {
+    render(
+      <MarkdownContent
+        content={[
+          "Sí. Abrí directamente tu base en Upstash:",
+          "",
+          "[Ver `app-redis` en Upstash Console](https://console.upstash.com/redis/db-123)",
+          "",
+          "También podés revisar [la documentación](https://upstash.com/docs) en cualquier momento.",
+        ].join("\n")}
+      />,
+    );
+
+    const card = screen.getByTestId("chat-external-link-card");
+    expect(card).toHaveAttribute("href", "https://console.upstash.com/redis/db-123");
+    expect(card).toHaveTextContent("Ver app-redis en Upstash Console");
+    expect(card).toHaveTextContent("console.upstash.com");
+    // Must not nest an ugly dark code box inside the standalone link card
+    expect(card.querySelector("code")).toBeNull();
+
+    const inlineLink = screen.getByTestId("chat-inline-link");
+    expect(inlineLink).toHaveAttribute("href", "https://upstash.com/docs");
+    expect(inlineLink).toHaveTextContent("la documentación");
+  });
 });
