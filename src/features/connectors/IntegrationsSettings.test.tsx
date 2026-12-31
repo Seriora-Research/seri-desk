@@ -399,6 +399,26 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
     });
     expect(store.getState().connectorAccounts[0]?.connectorId).toBe("deepwiki");
     expect(store.getState().connectorAccounts[0]?.authKind).toBe("public-mcp");
+
+    // Once connected, public-mcp hides the "+" add-another button in Catalog.
+    fireEvent.click(await within(view).findByTestId("connector-config-back"));
+    expect(within(view).queryByTestId("connector-connect-btn-deepwiki")).not.toBeInTheDocument();
+
+    // Importing the same GitHub CLI account twice updates in place instead of creating duplicates.
+    fireEvent.change(within(view).getByTestId("connector-catalog-search"), {
+      target: { value: "github" },
+    });
+    fireEvent.click(within(view).getByTestId("connector-connect-btn-github"));
+    fireEvent.click(await within(view).findByTestId("connector-local-import-btn"));
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(2);
+    });
+    fireEvent.click(await within(view).findByTestId("connector-config-back"));
+    fireEvent.click(within(view).getByTestId("connector-connect-btn-github"));
+    fireEvent.click(await within(view).findByTestId("connector-local-import-btn"));
+    await waitFor(() => {
+      expect(store.getState().connectorAccounts).toHaveLength(2);
+    });
   });
 
   it("pairs Discord in a server channel, displays Paired Channels pills, and auto-links awaiting bridge sub-threads", async () => {
@@ -464,5 +484,23 @@ describe("IntegrationsView standalone workspace (Catalog & Installed)", () => {
         store.getState().sessionsById[releases.id]?.integrationThread?.linkedExternalChatId,
       ).toBe("1494115830268952618");
     });
+
+    // Follow chat permissions defaults ON and toggles cleanly in the channel routing policy.
+    const followToggle = within(bridgeSection).getByTestId(
+      "connector-respect-chat-permissions-toggle",
+    ) as HTMLInputElement;
+    expect(followToggle.checked).toBe(true);
+    fireEvent.click(followToggle);
+    await waitFor(() => {
+      const binding = store
+        .getState()
+        .connectorBindings.find((b) => b.accountId === discordAccount?.id && b.kind === "channel");
+      expect(binding).toBeDefined();
+      const parsed = JSON.parse(binding?.routingPolicyJson ?? "{}") as {
+        respectChatPermissions?: boolean;
+      };
+      expect(parsed.respectChatPermissions).toBe(false);
+    });
+    expect(followToggle.checked).toBe(false);
   });
 });

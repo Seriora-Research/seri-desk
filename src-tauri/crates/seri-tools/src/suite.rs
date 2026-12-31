@@ -43,8 +43,8 @@ use crate::lsp::{
 use crate::overlay::WorkspaceOverlay;
 use crate::policy::PermissionPolicy;
 use crate::safety::{
-    analyze_shell_command_in_dir, catastrophic_deny_reason, is_inside_roots, normalize_lexical,
-    resolve_against_root, screen_containment,
+    analyze_shell_command_in_dir, catastrophic_deny_reason, general_workspace_fallback_dir,
+    is_inside_roots, normalize_lexical, resolve_against_root, screen_containment,
 };
 use crate::tools::background::{
     BackgroundProcessManager, BackgroundStartRequest, DEFAULT_BG_WAIT_SECS, MAX_BG_WAIT_SECS,
@@ -2502,6 +2502,23 @@ impl ToolSuite {
                 };
             }
         };
+        let protected_roots = self
+            .gate_context
+            .lock()
+            .await
+            .protected_system_roots
+            .clone();
+        if !protected_roots.is_empty() && is_inside_roots(&working_dir, &protected_roots) {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: format!(
+                    "Terminal working_dir \"{}\" targets Seri's protected data directory and is permanently blocked.",
+                    working_dir.display()
+                ),
+                is_destructive: false,
+                withhold_arguments: true,
+            };
+        }
         let command = str_arg(args, "command").map(str::to_string);
         if let Some(ref cmd_str) = command {
             if let Err(outcome) = self
@@ -2529,12 +2546,6 @@ impl ToolSuite {
             cols: parse_json_u16(args, "cols").unwrap_or(120),
             rows: parse_json_u16(args, "rows").unwrap_or(36),
         };
-        let protected_roots = self
-            .gate_context
-            .lock()
-            .await
-            .protected_system_roots
-            .clone();
         let meta = match manager.open(CreateTerminalRequest {
             project_id: ctx.project_id.clone(),
             session_id: Some(ctx.session_id.clone()),
@@ -2681,13 +2692,24 @@ impl ToolSuite {
                     };
                 }
             };
-            let cfg = self.terminal_config_snapshot();
             let protected_roots = self
                 .gate_context
                 .lock()
                 .await
                 .protected_system_roots
                 .clone();
+            if !protected_roots.is_empty() && is_inside_roots(&working_dir, &protected_roots) {
+                return ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Blocked,
+                    reason: format!(
+                        "Terminal working_dir \"{}\" targets Seri's protected data directory and is permanently blocked.",
+                        working_dir.display()
+                    ),
+                    is_destructive: false,
+                    withhold_arguments: true,
+                };
+            }
+            let cfg = self.terminal_config_snapshot();
             let opened = match manager.open(CreateTerminalRequest {
                 project_id: ctx.project_id.clone(),
                 session_id: Some(ctx.session_id.clone()),
@@ -3016,7 +3038,7 @@ impl ToolSuite {
                 let (untrusted_blocked, mode) = {
                     let g = self.gate_context.lock().await;
                     (
-                        g.turn_origin.is_external_connector()
+                        g.turn_origin.is_strict_external_connector()
                             || g.turn_origin.is_scheduled()
                             || g.tainted_untrusted,
                         g.policy.mode,
@@ -5530,14 +5552,6 @@ fn wrap_untrusted_external_content(source: &str, url: Option<&str>, body: &str) 
     }
 }
 
-fn general_workspace_fallback_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let candidate = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    #[cfg(not(windows))]
-    let candidate = std::env::var_os("HOME");
-    candidate.map(PathBuf::from).filter(|p| p.is_dir())
-}
-
 fn make_preview(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.chars().count() <= PREVIEW_MAX_CHARS {
@@ -7580,6 +7594,146 @@ mod tests {
             )
             .await;
         assert!(matches!(close_res, ToolExecutionOutcome::Ok { .. }));
+        manager.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn terminal_open_and_exec_work_in_general_workspace_without_roots_and_block_protected_dir(
+    ) {
+        let runtime_dir = TempDir::new().unwrap();
+        let protected_dir = TempDir::new().unwrap();
+        let db = seri_storage::Database::open_in_memory().unwrap();
+        let project = db
+            .create_project(seri_storage::models::CreateProjectInput {
+                name: "General".to_string(),
+                roots: Vec::new(),
+            })
+            .unwrap();
+        let session = db
+            .create_session(seri_storage::models::CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("General PTY".to_string()),
+            })
+            .unwrap();
+        let checkpoint_store = Arc::new(crate::checkpoint::CheckpointStore::new(
+            db,
+            runtime_dir.path().join("blobs"),
+        ));
+        let manager = Arc::new(TerminalManager::new(runtime_dir.path().to_path_buf()));
+
+        let policy = PermissionPolicy {
+            mode: crate::policy::PermissionMode::Turbo,
+            shell: crate::policy::CategoryAction::Allow,
+            ..PermissionPolicy::default()
+        };
+        let suite = ToolSuite::new(Vec::new(), policy, InterruptGate::new())
+            .unwrap()
+            .with_checkpoint_store(Arc::clone(&checkpoint_store))
+            .with_terminal_manager(Arc::clone(&manager))
+            .with_protected_system_roots(vec![protected_dir.path().to_path_buf()]);
+
+        let project_id = project.id.clone();
+        let session_id = session.id.clone();
+        let general_ctx = |call_id: &str| ToolCallContext {
+            project_id: project_id.clone(),
+            session_id: session_id.clone(),
+            workspace_roots: Vec::new(),
+            tool_call_id: call_id.to_string(),
+        };
+
+        let open_res = suite
+            .execute(
+                "terminal_open",
+                &json!({ "label": "general-shell", "wait_ready_ms": 8000 }),
+                general_ctx("call-gen-open"),
+                CancellationToken::new(),
+            )
+            .await;
+        let open_out = match open_res {
+            ToolExecutionOutcome::Ok { output, .. } => output,
+            other => panic!("expected terminal_open Ok in General workspace, got {other:?}"),
+        };
+        assert!(open_out.contains("term-"));
+        let term_id = manager
+            .list(None)
+            .into_iter()
+            .next()
+            .expect("opened general terminal")
+            .id;
+
+        #[cfg(windows)]
+        let (set_cmd, read_cmd) = (
+            "$env:SERI_GENERAL_PTY_TEST = \"ok_general\"",
+            "Write-Output $env:SERI_GENERAL_PTY_TEST",
+        );
+        #[cfg(not(windows))]
+        let (set_cmd, read_cmd) = (
+            "export SERI_GENERAL_PTY_TEST=ok_general",
+            "printf '%s\\n' \"$SERI_GENERAL_PTY_TEST\"",
+        );
+
+        let set_res = suite
+            .execute(
+                "terminal_exec",
+                &json!({ "terminal_id": term_id, "command": set_cmd, "timeout_secs": 15 }),
+                general_ctx("call-gen-set"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(set_res, ToolExecutionOutcome::Ok { .. }),
+            "expected set command Ok, got {set_res:?}"
+        );
+
+        let read_res = suite
+            .execute(
+                "terminal_exec",
+                &json!({ "terminal_id": term_id, "command": read_cmd, "timeout_secs": 15 }),
+                general_ctx("call-gen-read"),
+                CancellationToken::new(),
+            )
+            .await;
+        let read_out = match read_res {
+            ToolExecutionOutcome::Ok { output, .. } => output,
+            other => panic!("expected read command Ok, got {other:?}"),
+        };
+        assert!(
+            read_out.contains("ok_general"),
+            "expected persistent env var in General terminal output, got: {read_out}"
+        );
+
+        let checkpoints = checkpoint_store.db().list_checkpoints(&session.id).unwrap();
+        assert_eq!(checkpoints.len(), 2);
+        for cp in &checkpoints {
+            let entries = checkpoint_store
+                .db()
+                .get_checkpoint_entries(&cp.id)
+                .unwrap();
+            assert!(
+                entries.is_empty(),
+                "General workspace checkpoint must not snapshot unmounted home files"
+            );
+        }
+
+        let blocked_open = suite
+            .execute(
+                "terminal_open",
+                &json!({ "working_dir": protected_dir.path().to_string_lossy() }),
+                general_ctx("call-gen-protected"),
+                CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(
+                blocked_open,
+                ToolExecutionOutcome::Denied {
+                    kind: DenialKind::Blocked,
+                    ..
+                }
+            ),
+            "expected protected working_dir to be denied even in Turbo, got {blocked_open:?}"
+        );
+
         manager.shutdown_all().await;
     }
 

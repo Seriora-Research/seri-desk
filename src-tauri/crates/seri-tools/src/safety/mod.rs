@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 pub mod containment;
 pub mod fs_boundary;
 pub mod shell_analyzer;
@@ -17,3 +19,11 @@ pub use shell_analyzer::{
     follow_up_blocked, mask_heredoc_bodies, trees_overlap, CatastrophicClass, CatastrophicHit,
     DestructiveKind, ShellAnalysis,
 };
+
+pub fn general_workspace_fallback_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let candidate = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let candidate = std::env::var_os("HOME");
+    candidate.map(PathBuf::from).filter(|p| p.is_dir())
+}

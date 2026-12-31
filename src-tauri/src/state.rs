@@ -56,6 +56,7 @@ pub const BG_PROCESSES_UPDATED_EVENT: &str = "seri:bg-processes-updated";
 pub const SESSION_QUEUE_CHANGED_EVENT: &str = "seri:session-queue-changed";
 pub const SCHEDULE_UPDATED_EVENT: &str = "seri:schedule-updated";
 pub const SCHEDULE_RUN_UPDATED_EVENT: &str = "seri:schedule-run-updated";
+pub const SESSION_UPSERTED_EVENT: &str = "seri:session-upserted";
 
 pub type UiEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 pub type ReflexTraceCache = Arc<Mutex<HashMap<String, (i64, Vec<ToolSequenceTrace>)>>>;
@@ -590,6 +591,10 @@ impl AppState {
         }
     }
 
+    pub fn emit_session_upserted(&self, session: &seri_storage::models::SessionSummary) {
+        self.emit_ui_event(SESSION_UPSERTED_EVENT, session);
+    }
+
     pub async fn stop_browser_screencast_task(&self, session_id: &str) {
         let existing = {
             let mut map = self.browser_screencast_tasks.lock().await;
@@ -1110,5 +1115,51 @@ mod tests {
                 .unwrap_err()
                 .contains("outside authorized")
         );
+
+        let png_bytes = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        ];
+        let outside_png = outside_dir.path().join("blurred.png");
+        let fake_png = outside_dir.path().join("spoofed.png");
+        std::fs::write(&outside_png, png_bytes).unwrap();
+        std::fs::write(&fake_png, b"not actually a png secret").unwrap();
+
+        assert!(
+            crate::commands::validate_open_path_in_os(&state, &outside_png.to_string_lossy())
+                .is_ok()
+        );
+        assert!(
+            crate::commands::validate_open_path_in_os(&state, &fake_png.to_string_lossy()).is_err()
+        );
+
+        let preview = crate::commands::read_workspace_file_preview_impl(
+            &state,
+            None,
+            &outside_png.to_string_lossy(),
+        )
+        .expect("verified PNG in temp media dir should preview");
+        assert_eq!(preview.image_mime.as_deref(), Some("image/png"));
+        assert!(preview
+            .image_data_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+
+        assert!(crate::commands::read_workspace_file_preview_impl(
+            &state,
+            None,
+            &fake_png.to_string_lossy()
+        )
+        .is_err());
+
+        let (dl_name, dl_bytes) = crate::commands::resolve_downloadable_file_bytes(
+            &state,
+            None,
+            &outside_png.to_string_lossy(),
+            None,
+            &[],
+        )
+        .expect("verified PNG should be exportable");
+        assert_eq!(dl_name, "blurred.png");
+        assert_eq!(dl_bytes, png_bytes);
     }
 }

@@ -874,6 +874,7 @@ pub fn send_swarm_message_impl(
             correlation_id: Some(record.id.clone()),
             body: trimmed_body.to_string(),
             context_refs: Vec::new(),
+            is_tainted: false,
         });
     } else {
         for worker in targets {
@@ -886,6 +887,7 @@ pub fn send_swarm_message_impl(
                 correlation_id: Some(record.id.clone()),
                 body: trimmed_body.to_string(),
                 context_refs: Vec::new(),
+                is_tainted: false,
             });
             state.coordinator.notify_session(&worker.session_id);
         }
@@ -1379,6 +1381,7 @@ async fn execute_swarm_pipeline_inner(
                                 correlation_id: Some(run_id.to_string()),
                                 body: short_note,
                                 context_refs: Vec::new(),
+                                is_tainted: false,
                             });
                         }
                     } else {
@@ -1395,6 +1398,7 @@ async fn execute_swarm_pipeline_inner(
                                 correlation_id: Some(run_id.to_string()),
                                 body: short_note.clone(),
                                 context_refs: Vec::new(),
+                                is_tainted: false,
                             });
                             state.coordinator.notify_session(&dep.session_id);
                         }
@@ -1954,6 +1958,7 @@ impl SwarmWorkerToolExecutor {
                 correlation_id: Some(self.run_id.clone()),
                 body: parsed.body.clone(),
                 context_refs: parsed.context_refs.clone(),
+                is_tainted: false,
             }) {
                 return ToolExecutionOutcome::Error {
                     message: format!("Failed to deliver session message to {label}: {err}"),

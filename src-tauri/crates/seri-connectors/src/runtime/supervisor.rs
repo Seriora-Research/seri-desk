@@ -30,7 +30,7 @@ use crate::traits::{
 const DEDUPE_TTL_MS: i64 = 14 * 24 * 60 * 60 * 1_000;
 const MAX_AUDIO_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgeRoutingPolicy {
     /// Immutable platform user IDs authorized to converse with Seri (default-deny when empty).
@@ -53,6 +53,11 @@ pub struct BridgeRoutingPolicy {
     /// Whether `PermissionApproval` prompts are forwarded to the owner's DM (`AllowOnce` / `Deny` only).
     #[serde(default = "default_true")]
     pub remote_approvals_enabled: bool,
+    /// Whether paired-owner turns follow the conversation's effective permission policy
+    /// (`Read-Only` / `Ask` / `Auto` / `Turbo` + category rules). When `false`, external turns
+    /// clamp `Auto`/`Turbo` and `Allow` rules back to `Ask` (`Allow once` only).
+    #[serde(default = "default_true")]
+    pub respect_chat_permissions: bool,
     /// Optional legacy parent conversation session ID under which bridged chat threads are nested.
     #[serde(default)]
     pub parent_session_id: Option<String>,
@@ -60,6 +65,22 @@ pub struct BridgeRoutingPolicy {
     /// bridge in one project never hijacks another project's parent thread.
     #[serde(default)]
     pub parent_sessions_by_project: BTreeMap<String, String>,
+}
+
+impl Default for BridgeRoutingPolicy {
+    fn default() -> Self {
+        Self {
+            allowed_sender_ids: Vec::new(),
+            owner_dm_chat_id: None,
+            allowed_channel_ids: Vec::new(),
+            require_mention_in_channels: false,
+            implicit_private_owner: false,
+            remote_approvals_enabled: true,
+            respect_chat_permissions: true,
+            parent_session_id: None,
+            parent_sessions_by_project: BTreeMap::new(),
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -146,6 +167,7 @@ pub struct BridgedTurnRequest {
     pub connector_id: String,
     pub account_id: String,
     pub prompt_text: String,
+    pub respect_chat_permissions: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1482,6 +1504,7 @@ async fn handle_inbound_message(
                 connector_id: env.connector_id.clone(),
                 account_id: env.account_id.clone(),
                 prompt_text: wrapped_prompt,
+                respect_chat_permissions: policy.respect_chat_permissions,
             },
             on_event,
             turn_cancel.clone(),
@@ -2201,5 +2224,94 @@ mod tests {
         assert_eq!(recorded_calls.len(), 2);
         assert_eq!(recorded_calls[0].session_id, alerts.id);
         assert_eq!(recorded_calls[1].session_id, alerts.id);
+        assert!(recorded_calls[0].respect_chat_permissions);
+    }
+
+    #[tokio::test]
+    async fn bridge_respect_chat_permissions_defaults_true_and_propagates_strict_false() {
+        assert!(BridgeRoutingPolicy::default().respect_chat_permissions);
+        assert!(BridgeRoutingPolicy::default().remote_approvals_enabled);
+        assert!(BridgeRoutingPolicy::from_json("{}").respect_chat_permissions);
+        assert!(
+            !BridgeRoutingPolicy::from_json(r#"{"respectChatPermissions":false}"#)
+                .respect_chat_permissions
+        );
+
+        let db = Database::open_in_memory().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let bridge: Arc<dyn TurnDispatchBridge> = Arc::new(StubTurnBridge {
+            calls: Arc::clone(&calls),
+        });
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let chan_session: Arc<dyn ChannelSession> = Arc::new(RecordingChannelSession {
+            sent: Arc::clone(&sent),
+        });
+        let active_turns = Arc::new(Mutex::new(HashMap::new()));
+
+        let account = db
+            .create_connector_account(seri_storage::models::CreateConnectorAccountInput {
+                id: Some("acc-disc-strict".to_string()),
+                connector_id: "discord".to_string(),
+                label: "Discord Strict".to_string(),
+                auth_kind: "bot_token".to_string(),
+                secret_id: "connector:discord:strict".to_string(),
+                masked_hint: None,
+                external_identity_json: "{}".to_string(),
+                config_json: "{}".to_string(),
+                enabled: true,
+                status: "connected".to_string(),
+            })
+            .unwrap();
+
+        let strict_policy = BridgeRoutingPolicy {
+            allowed_sender_ids: vec!["owner-1".to_string()],
+            owner_dm_chat_id: Some("dm-1".to_string()),
+            respect_chat_permissions: false,
+            ..Default::default()
+        };
+        db.upsert_connector_binding(UpsertConnectorBindingInput {
+            id: None,
+            account_id: account.id.clone(),
+            project_id: GENERAL_PROJECT_ID.to_string(),
+            kind: ConnectorBindingKind::Channel,
+            enabled: true,
+            external_scope_json: "{}".to_string(),
+            routing_policy_json: serde_json::to_string(&strict_policy).unwrap(),
+        })
+        .unwrap();
+
+        handle_inbound_message(
+            InboundEnvelope {
+                account_id: account.id.clone(),
+                connector_id: "discord".to_string(),
+                external_event_id: "ev-strict-1".to_string(),
+                external_message_id: "m-strict-1".to_string(),
+                external_chat_id: "dm-1".to_string(),
+                external_thread_id: None,
+                sender_id: "owner-1".to_string(),
+                sender_display_name: Some("Lio".to_string()),
+                is_direct_message: true,
+                mentions_bot: false,
+                text: "hola".to_string(),
+                attachments: Vec::new(),
+                received_at_ms: 0,
+            },
+            crate::traits::ChannelFormattingProfile {
+                max_message_chars: 1_900,
+                supports_streaming_edits: false,
+                min_edit_interval_ms: 0,
+                markdown_dialect: crate::traits::ChannelMarkdownDialect::CommonMark,
+            },
+            db.clone(),
+            bridge.clone(),
+            chan_session.clone(),
+            active_turns.clone(),
+            CancellationToken::new(),
+        )
+        .await;
+
+        let recorded_calls = calls.lock().unwrap();
+        assert_eq!(recorded_calls.len(), 1);
+        assert!(!recorded_calls[0].respect_chat_permissions);
     }
 }

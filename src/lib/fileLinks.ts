@@ -6,6 +6,8 @@ export interface ParsedFileLink {
   language: string;
 }
 
+export const IMAGE_FILE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
+
 const KNOWN_FILE_EXTENSIONS = new Set([
   "rs",
   "ts",
@@ -47,6 +49,11 @@ const KNOWN_FILE_EXTENSIONS = new Set([
   "htm",
   "xml",
   "svg",
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "gif",
   "sql",
   "sh",
   "bash",
@@ -144,9 +151,34 @@ export function inferLanguageFromPath(rawPath: string): string {
     case "cxx":
     case "hpp":
       return "cpp";
+    case "png":
+    case "jpg":
+    case "jpeg":
+    case "webp":
+    case "gif":
+      return "image";
     default:
       return "text";
   }
+}
+
+export function isImageFilePath(rawPath: string | null | undefined): boolean {
+  if (!rawPath) return false;
+  const cleaned = rawPath.split("#")[0]?.split("?")[0] ?? rawPath;
+  const normalized = cleaned.replace(/\\/g, "/");
+  const fileName = normalized.split("/").pop() ?? normalized;
+  const dotIdx = fileName.lastIndexOf(".");
+  if (dotIdx <= 0) return false;
+  return IMAGE_FILE_EXTENSIONS.has(fileName.slice(dotIdx + 1).toLowerCase());
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
 }
 
 export function extractFileName(rawPath: string): string {

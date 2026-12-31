@@ -352,6 +352,11 @@ export interface DesktopClient {
   undoToMessage(sessionId: string, messageSeq: number): Promise<UndoToMessageOutcome_Serialize>;
   openPathInOs(path: string): Promise<void>;
   readWorkspaceFilePreview(projectId: string | null, path: string): Promise<WorkspaceFilePreview>;
+  saveLocalFileAs(
+    projectId: string | null,
+    source: string,
+    suggestedName?: string | null,
+  ): Promise<string | null>;
   listSessionPlans(sessionId: string): Promise<PlanRecord_Serialize[]>;
   decidePlan(
     planId: string,
@@ -860,6 +865,8 @@ export function createTauriClient(): DesktopClient {
     },
     readWorkspaceFilePreview: (projectId, path) =>
       commands.readWorkspaceFilePreview(projectId, path),
+    saveLocalFileAs: (projectId, source, suggestedName = null) =>
+      commands.saveLocalFileAs(projectId, source, suggestedName ?? null),
     listSessionPlans: (sessionId) => commands.listSessionPlans(sessionId),
     decidePlan: (planId, status, feedback = null) =>
       commands.decidePlan(planId, status, feedback ?? null),

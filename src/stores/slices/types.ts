@@ -926,6 +926,11 @@ export interface AppActions {
     projectId: string | null,
     path: string,
   ) => Promise<WorkspaceFilePreview>;
+  saveLocalFileAs: (
+    projectId: string | null,
+    source: string,
+    suggestedName?: string | null,
+  ) => Promise<string | null>;
   createAgentSession: (
     input: CreateAgentSessionRequest_Deserialize,
     selectCreated?: boolean,
@@ -941,6 +946,7 @@ export interface AppActions {
   discardSessionWorktree: (sessionId: string) => Promise<SessionSummary_Serialize | null>;
   pruneOrphanWorktrees: () => Promise<number>;
   handleSessionStateChanged: (payload: SessionStateChangedEvent) => void;
+  handleSessionUpserted: (session: SessionSummary_Serialize) => void;
   handleBackgroundTurnEvent: (payload: BackgroundTurnEvent) => void;
   handleMailboxUpdated: (payload: MailboxUpdatedEvent) => void;
   handleSessionInterruptRequested: (payload: SessionInterruptEvent) => void;
@@ -1828,6 +1834,7 @@ export type WorkspaceSlice = Pick<
   | "closeCodeFileTab"
   | "closeCodeSplit"
   | "readWorkspaceFilePreview"
+  | "saveLocalFileAs"
   | "createAgentSession"
   | "updateSessionAgentConfig"
   | "sendSessionMail"
@@ -1837,6 +1844,7 @@ export type WorkspaceSlice = Pick<
   | "pruneOrphanWorktrees"
   | "handleBackgroundTurnEvent"
   | "handleSessionStateChanged"
+  | "handleSessionUpserted"
   | "handleMailboxUpdated"
   | "handleSessionInterruptRequested"
   | "clearSessionLiveState"

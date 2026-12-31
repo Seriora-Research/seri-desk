@@ -1,17 +1,19 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use seri_connectors::{
-    google_workspace_scopes, import_github_cli_token, import_google_workspace_cli_token,
-    resolve_google_oauth_client, run_mcp_oauth_pkce_flow, run_standard_oauth_pkce_flow,
-    AuthFlowSpec, BoxFuture, BridgeRoutingPolicy, BridgedTurnRequest, BridgedTurnResult,
-    ConnectorAccountView, ConnectorAuthProgressEvent, ConnectorContext, ConnectorHealthResult,
-    ConnectorOverview, ConnectorStatus, ConnectorStatusChangedEvent, ConnectorToolView,
-    DownloadedAttachment, GoogleWorkspaceAccountConfig, GoogleWorkspaceSecretRecord,
-    McpConnectorAccountConfig, McpOAuthFlowOptions, PairingChallengeView, PendingPairingCandidate,
-    StandardOAuthPkceOptions, TurnDispatchBridge,
+    extract_primary_token, google_workspace_scopes, import_github_cli_token,
+    import_google_workspace_cli_token, resolve_google_oauth_client, run_mcp_oauth_pkce_flow,
+    run_standard_oauth_pkce_flow, AuthFlowSpec, BoxFuture, BridgeRoutingPolicy, BridgedTurnRequest,
+    BridgedTurnResult, ConnectorAccountView, ConnectorAuthProgressEvent, ConnectorContext,
+    ConnectorHealthResult, ConnectorOverview, ConnectorStatus, ConnectorStatusChangedEvent,
+    ConnectorToolView, DownloadedAttachment, GoogleWorkspaceAccountConfig,
+    GoogleWorkspaceSecretRecord, McpConnectorAccountConfig, McpOAuthFlowOptions,
+    PairingChallengeView, PendingPairingCandidate, StandardOAuthPkceOptions, TurnDispatchBridge,
+    VerifiedIdentity,
 };
 use seri_core::{InterruptResponse, TurnEvent};
 use seri_providers::{CredentialKind, ReasoningEffort};
@@ -177,7 +179,9 @@ impl TurnDispatchBridge for AppTurnDispatchBridge {
                 is_recovery_continuation: false,
                 tool_turn_origin: seri_tools::TurnOrigin::ExternalConnector {
                     connector_id: req.connector_id,
+                    respect_chat_permissions: req.respect_chat_permissions,
                 },
+                start_tainted_untrusted: false,
             };
 
             let result =
@@ -373,6 +377,214 @@ fn create_default_tool_binding(
         });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CredentialStorageKind {
+    PublicMcp,
+    McpOAuth,
+    OAuthPkce,
+    SocketMode,
+    ConnectorSecret,
+}
+
+fn credential_storage_kind(auth_kind: &str) -> CredentialStorageKind {
+    match auth_kind.trim() {
+        "public-mcp" => CredentialStorageKind::PublicMcp,
+        "mcp-oauth" => CredentialStorageKind::McpOAuth,
+        "oauth-pkce" => CredentialStorageKind::OAuthPkce,
+        "socket-mode" => CredentialStorageKind::SocketMode,
+        _ => CredentialStorageKind::ConnectorSecret,
+    }
+}
+
+fn normalize_mcp_url(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn extract_real_external_id(external_identity_json: &str, account_id: &str) -> Option<String> {
+    let parsed: Value = serde_json::from_str(external_identity_json).ok()?;
+    let raw = parsed
+        .get("externalId")
+        .or_else(|| parsed.get("external_id"))
+        .and_then(Value::as_str)?
+        .trim();
+    if raw.is_empty() || raw == account_id {
+        return None;
+    }
+    Some(raw.to_ascii_lowercase())
+}
+
+fn extract_jwt_identity_key(token: &str) -> Option<String> {
+    let mut parts = token.trim().split('.');
+    let _header = parts.next()?;
+    let payload_b64 = parts.next()?;
+    let _sig = parts.next()?;
+    if parts.next().is_some() || payload_b64.is_empty() {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(payload_b64))
+        .ok()?;
+    let claims: Value = serde_json::from_slice(&decoded).ok()?;
+    let obj = claims.as_object()?;
+    let subject = obj
+        .get("sub")
+        .or_else(|| obj.get("email"))
+        .or_else(|| obj.get("user_id"))
+        .or_else(|| obj.get("uid"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let iss = obj
+        .get("iss")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    let org = obj
+        .get("org_id")
+        .or_else(|| obj.get("tenant_id"))
+        .or_else(|| obj.get("workspace_id"))
+        .or_else(|| obj.get("account_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    Some(format!(
+        "jwt:{}:{}:{}",
+        iss.to_ascii_lowercase(),
+        subject.to_ascii_lowercase(),
+        org.to_ascii_lowercase()
+    ))
+}
+
+struct DedupeProbe<'a> {
+    connector_id: &'a str,
+    auth_kind: &'a str,
+    exclude_account_id: Option<&'a str>,
+    external_id: Option<&'a str>,
+    primary_secret: Option<&'a str>,
+    mcp_url: Option<&'a str>,
+    read_only: Option<bool>,
+    label: Option<&'a str>,
+}
+
+fn find_matching_existing_account(
+    state: &AppState,
+    probe: &DedupeProbe<'_>,
+) -> Option<ConnectorAccountRecord> {
+    let target_storage = credential_storage_kind(probe.auth_kind);
+    let normalized_ext_id = probe
+        .external_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let normalized_mcp_url = probe.mcp_url.map(normalize_mcp_url);
+    let normalized_label = probe
+        .label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let candidates: Vec<ConnectorAccountRecord> = state
+        .db
+        .list_connector_accounts()
+        .ok()?
+        .into_iter()
+        .filter(|acc| {
+            acc.connector_id == probe.connector_id
+                && probe.exclude_account_id != Some(acc.id.as_str())
+                && credential_storage_kind(&acc.auth_kind) == target_storage
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    // 1. Authoritative platform identity match (Google sub, Telegram/Discord/Slack/WhatsApp ID, GitHub handle, JWT sub).
+    if let Some(ref target_ext_id) = normalized_ext_id {
+        if let Some(found) = candidates.iter().find(|acc| {
+            extract_real_external_id(&acc.external_identity_json, &acc.id)
+                .is_some_and(|existing_id| existing_id == *target_ext_id)
+        }) {
+            return Some(found.clone());
+        }
+    }
+
+    // 2. Public zero-auth MCP match: one connection per normalized endpoint + read_only mode.
+    if target_storage == CredentialStorageKind::PublicMcp {
+        if let Some(ref target_url) = normalized_mcp_url {
+            if let Some(found) = candidates.iter().find(|acc| {
+                let cfg: McpConnectorAccountConfig =
+                    serde_json::from_str(&acc.config_json).unwrap_or_default();
+                normalize_mcp_url(&cfg.mcp_url) == *target_url
+                    && probe.read_only.is_none_or(|ro| cfg.read_only == ro)
+            }) {
+                return Some(found.clone());
+            }
+        }
+    }
+
+    // 3. Exact credential token match for secret-based connectors (GitHub CLI/PAT, API keys, bot tokens).
+    if let Some(target_secret) = probe
+        .primary_secret
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if matches!(
+            target_storage,
+            CredentialStorageKind::ConnectorSecret | CredentialStorageKind::SocketMode
+        ) {
+            for acc in &candidates {
+                if let Ok(key) = SecretKey::connector_credential(&acc.secret_id) {
+                    if let Ok(Some(existing_raw)) = state.secrets.get(&key) {
+                        if extract_primary_token(&existing_raw) == target_secret {
+                            return Some(acc.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Opaque-token MCP OAuth reconnect: same endpoint, mode, and label with no distinct JWT subject.
+    if target_storage == CredentialStorageKind::McpOAuth && normalized_ext_id.is_none() {
+        if let (Some(ref target_url), Some(ref target_label)) =
+            (&normalized_mcp_url, &normalized_label)
+        {
+            if let Some(found) = candidates.iter().find(|acc| {
+                let cfg: McpConnectorAccountConfig =
+                    serde_json::from_str(&acc.config_json).unwrap_or_default();
+                extract_real_external_id(&acc.external_identity_json, &acc.id).is_none()
+                    && normalize_mcp_url(&cfg.mcp_url) == *target_url
+                    && probe.read_only.is_none_or(|ro| cfg.read_only == ro)
+                    && acc.label.trim().to_ascii_lowercase() == *target_label
+            }) {
+                return Some(found.clone());
+            }
+        }
+    }
+
+    None
+}
+
+fn attach_external_id_to_identity(
+    mut identity: VerifiedIdentity,
+    fallback_external_id: Option<&str>,
+    account_id: &str,
+) -> VerifiedIdentity {
+    if let Some(ext_id) = fallback_external_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if identity.external_id.trim().is_empty() || identity.external_id == account_id {
+            identity.external_id = ext_id.to_string();
+        }
+    }
+    identity
+}
+
 pub fn list_connectors_overview_impl(state: &AppState) -> Result<ConnectorOverview, String> {
     let descriptors = state.connectors_registry.descriptors();
     let accounts = state
@@ -557,7 +769,7 @@ where
                 secret_id,
                 masked_hint: Some("OAuth 2.0 PKCE".to_string()),
                 external_identity_json: "{}".to_string(),
-                config_json,
+                config_json: config_json.clone(),
                 enabled: true,
                 status: ConnectorStatus::Connected.as_str().to_string(),
             })
@@ -571,27 +783,75 @@ where
         }
 
         let ctx = build_connector_context(state, account.clone());
-        let final_account = match connector
+        let verified_identity = connector
             .verify_account(&ctx, CancellationToken::new())
             .await
-        {
-            Ok(identity) => {
-                let id_json = serde_json::to_string(&identity).unwrap_or_else(|_| "{}".to_string());
-                state
-                    .db
-                    .update_connector_account(
-                        &account.id,
-                        UpdateConnectorAccountInput {
-                            external_identity_json: Some(id_json),
-                            masked_hint: Some(identity.masked_hint.or(account.masked_hint.clone())),
-                            status: Some(ConnectorStatus::Connected.as_str().to_string()),
-                            last_error: Some(None),
-                            ..Default::default()
-                        },
-                    )
-                    .unwrap_or(account)
+            .ok();
+        let verified_ext_id = verified_identity
+            .as_ref()
+            .map(|id| id.external_id.as_str())
+            .filter(|id| !id.trim().is_empty() && *id != account.id);
+
+        let final_account = if let Some(existing) = find_matching_existing_account(
+            state,
+            &DedupeProbe {
+                connector_id: &input.connector_id,
+                auth_kind: "oauth-pkce",
+                exclude_account_id: Some(&account.id),
+                external_id: verified_ext_id,
+                primary_secret: None,
+                mcp_url: None,
+                read_only: None,
+                label: None,
+            },
+        ) {
+            if let Ok(existing_key) = SecretKey::connector_credential(&existing.secret_id) {
+                let _ = state.secrets.set(&existing_key, &payload);
             }
-            Err(_) => account,
+            let _ = state.db.delete_connector_account(&account.id);
+            let _ = state.secrets.delete(&secret_key);
+            let id_json = verified_identity
+                .as_ref()
+                .and_then(|id| serde_json::to_string(id).ok());
+            let updated = state
+                .db
+                .update_connector_account(
+                    &existing.id,
+                    UpdateConnectorAccountInput {
+                        external_identity_json: id_json,
+                        masked_hint: verified_identity
+                            .as_ref()
+                            .and_then(|id| id.masked_hint.clone())
+                            .map(Some),
+                        config_json: Some(config_json),
+                        enabled: Some(true),
+                        status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                        last_error: Some(None),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_or(existing);
+            if mode.unlocked_capabilities.tools {
+                create_default_tool_binding(state, &updated, input.project_id.as_deref());
+            }
+            updated
+        } else if let Some(identity) = verified_identity {
+            let id_json = serde_json::to_string(&identity).unwrap_or_else(|_| "{}".to_string());
+            state
+                .db
+                .update_connector_account(
+                    &account.id,
+                    UpdateConnectorAccountInput {
+                        external_identity_json: Some(id_json),
+                        masked_hint: Some(identity.masked_hint.or(account.masked_hint.clone())),
+                        status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                        last_error: Some(None),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_or(account)
+        } else {
+            account
         };
 
         emit_status_changed(
@@ -631,26 +891,54 @@ where
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| desc.display_name.clone());
 
-        let secret_id = format!(
-            "public-{}-{}",
-            input.connector_id,
-            &Uuid::new_v4().simple().to_string()[..12]
-        );
-        let account = state
-            .db
-            .create_connector_account(CreateConnectorAccountInput {
-                id: None,
-                connector_id: input.connector_id.clone(),
-                label,
-                auth_kind: "public-mcp".to_string(),
-                secret_id,
-                masked_hint: Some("Public MCP".to_string()),
-                external_identity_json: "{}".to_string(),
-                config_json,
-                enabled: true,
-                status: ConnectorStatus::Connected.as_str().to_string(),
-            })
-            .map_err(|err| err.to_string())?;
+        let account = if let Some(existing) = find_matching_existing_account(
+            state,
+            &DedupeProbe {
+                connector_id: &input.connector_id,
+                auth_kind: "public-mcp",
+                exclude_account_id: None,
+                external_id: None,
+                primary_secret: None,
+                mcp_url: Some(mcp_endpoint_url),
+                read_only: Some(input.read_only),
+                label: Some(&label),
+            },
+        ) {
+            state
+                .db
+                .update_connector_account(
+                    &existing.id,
+                    UpdateConnectorAccountInput {
+                        config_json: Some(config_json),
+                        enabled: Some(true),
+                        status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                        last_error: Some(None),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_or(existing)
+        } else {
+            let secret_id = format!(
+                "public-{}-{}",
+                input.connector_id,
+                &Uuid::new_v4().simple().to_string()[..12]
+            );
+            state
+                .db
+                .create_connector_account(CreateConnectorAccountInput {
+                    id: None,
+                    connector_id: input.connector_id.clone(),
+                    label,
+                    auth_kind: "public-mcp".to_string(),
+                    secret_id,
+                    masked_hint: Some("Public MCP".to_string()),
+                    external_identity_json: "{}".to_string(),
+                    config_json,
+                    enabled: true,
+                    status: ConnectorStatus::Connected.as_str().to_string(),
+                })
+                .map_err(|err| err.to_string())?
+        };
 
         if mode.unlocked_capabilities.tools {
             create_default_tool_binding(state, &account, input.project_id.as_deref());
@@ -769,20 +1057,7 @@ where
         }
     };
 
-    let secret_key = SecretKey::mcp_oauth_token(&secret_id).map_err(|err| err.to_string())?;
-    state
-        .oauth
-        .save_grant_for_key(&secret_key, &flow.grant)
-        .map_err(|err| err.to_string())?;
-
-    let cfg = McpConnectorAccountConfig {
-        mcp_url: mcp_endpoint_url,
-        read_only: input.read_only,
-        oauth: Some(flow.oauth_config),
-        auth_header_name: None,
-        auth_header_prefix: None,
-    };
-    let config_json = serde_json::to_string(&cfg).map_err(|err| err.to_string())?;
+    let jwt_identity_key = extract_jwt_identity_key(&flow.grant.access_token);
     let label = input
         .label
         .as_deref()
@@ -790,26 +1065,90 @@ where
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| desc.display_name.clone());
+    let masked_hint = if flow.used_cimd {
+        "OAuth 2.1 (CIMD)".to_string()
+    } else {
+        "OAuth 2.1".to_string()
+    };
 
-    let account = state
-        .db
-        .create_connector_account(CreateConnectorAccountInput {
-            id: None,
-            connector_id: input.connector_id.clone(),
-            label,
-            auth_kind: "mcp-oauth".to_string(),
-            secret_id,
-            masked_hint: Some(if flow.used_cimd {
-                "OAuth 2.1 (CIMD)".to_string()
-            } else {
-                "OAuth 2.1".to_string()
-            }),
-            external_identity_json: "{}".to_string(),
-            config_json,
-            enabled: true,
-            status: ConnectorStatus::Connected.as_str().to_string(),
-        })
-        .map_err(|err| err.to_string())?;
+    let account = if let Some(existing) = find_matching_existing_account(
+        state,
+        &DedupeProbe {
+            connector_id: &input.connector_id,
+            auth_kind: "mcp-oauth",
+            exclude_account_id: None,
+            external_id: jwt_identity_key.as_deref(),
+            primary_secret: None,
+            mcp_url: Some(&mcp_endpoint_url),
+            read_only: Some(input.read_only),
+            label: Some(&label),
+        },
+    ) {
+        let mut oauth_cfg = flow.oauth_config;
+        oauth_cfg.secret_key_id = Some(existing.secret_id.clone());
+        let existing_key =
+            SecretKey::mcp_oauth_token(&existing.secret_id).map_err(|err| err.to_string())?;
+        state
+            .oauth
+            .save_grant_for_key(&existing_key, &flow.grant)
+            .map_err(|err| err.to_string())?;
+        let cfg = McpConnectorAccountConfig {
+            mcp_url: mcp_endpoint_url,
+            read_only: input.read_only,
+            oauth: Some(oauth_cfg),
+            auth_header_name: None,
+            auth_header_prefix: None,
+        };
+        let config_json = serde_json::to_string(&cfg).map_err(|err| err.to_string())?;
+        state
+            .mcp
+            .invalidate_http_session(&format!("conn_{}", existing.id.replace('-', "_")))
+            .await;
+        state
+            .db
+            .update_connector_account(
+                &existing.id,
+                UpdateConnectorAccountInput {
+                    masked_hint: Some(Some(masked_hint)),
+                    config_json: Some(config_json),
+                    enabled: Some(true),
+                    status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                    last_error: Some(None),
+                    ..Default::default()
+                },
+            )
+            .map_err(|err| err.to_string())?
+    } else {
+        let secret_key = SecretKey::mcp_oauth_token(&secret_id).map_err(|err| err.to_string())?;
+        state
+            .oauth
+            .save_grant_for_key(&secret_key, &flow.grant)
+            .map_err(|err| err.to_string())?;
+
+        let cfg = McpConnectorAccountConfig {
+            mcp_url: mcp_endpoint_url,
+            read_only: input.read_only,
+            oauth: Some(flow.oauth_config),
+            auth_header_name: None,
+            auth_header_prefix: None,
+        };
+        let config_json = serde_json::to_string(&cfg).map_err(|err| err.to_string())?;
+        state
+            .db
+            .create_connector_account(CreateConnectorAccountInput {
+                id: None,
+                connector_id: input.connector_id.clone(),
+                label,
+                auth_kind: "mcp-oauth".to_string(),
+                secret_id,
+                masked_hint: Some(masked_hint),
+                external_identity_json: "{}".to_string(),
+                config_json,
+                enabled: true,
+                status: ConnectorStatus::Connected.as_str().to_string(),
+            })
+            .map_err(|err| err.to_string())?
+    };
 
     if mode.unlocked_capabilities.tools {
         create_default_tool_binding(state, &account, input.project_id.as_deref());
@@ -822,6 +1161,8 @@ where
         .await
     {
         Ok(identity) => {
+            let identity =
+                attach_external_id_to_identity(identity, jwt_identity_key.as_deref(), &account.id);
             let id_json = serde_json::to_string(&identity).unwrap_or_else(|_| "{}".to_string());
             state
                 .db
@@ -836,7 +1177,29 @@ where
                 )
                 .unwrap_or(account)
         }
-        Err(_) => account,
+        Err(_) => {
+            if let Some(ref ext_id) = jwt_identity_key {
+                let fallback = VerifiedIdentity {
+                    external_id: ext_id.clone(),
+                    display_name: account.label.clone(),
+                    workspace_name: Some(account.label.clone()),
+                    masked_hint: account.masked_hint.clone(),
+                };
+                let id_json = serde_json::to_string(&fallback).unwrap_or_else(|_| "{}".to_string());
+                state
+                    .db
+                    .update_connector_account(
+                        &account.id,
+                        UpdateConnectorAccountInput {
+                            external_identity_json: Some(id_json),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap_or(account)
+            } else {
+                account
+            }
+        }
     };
 
     emit_status_changed(
@@ -860,6 +1223,14 @@ where
 pub async fn connect_connector_secret_impl(
     state: &AppState,
     input: ConnectConnectorSecretInput,
+) -> Result<ConnectorAccountView, String> {
+    connect_connector_secret_with_hint(state, input, None).await
+}
+
+async fn connect_connector_secret_with_hint(
+    state: &AppState,
+    input: ConnectConnectorSecretInput,
+    external_id_hint: Option<String>,
 ) -> Result<ConnectorAccountView, String> {
     let connector = state
         .connectors_registry
@@ -946,7 +1317,7 @@ pub async fn connect_connector_secret_impl(
             secret_id: secret_id.clone(),
             masked_hint: Some(mask_secret(&primary_secret)),
             external_identity_json: "{}".to_string(),
-            config_json,
+            config_json: config_json.clone(),
             enabled: true,
             status: ConnectorStatus::Connecting.as_str().to_string(),
         })
@@ -960,7 +1331,7 @@ pub async fn connect_connector_secret_impl(
         .verify_account(&ctx, CancellationToken::new())
         .await
     {
-        Ok(id) => id,
+        Ok(id) => attach_external_id_to_identity(id, external_id_hint.as_deref(), &account.id),
         Err(err) => {
             let _ = state.db.delete_connector_account(&account.id);
             let _ = state.secrets.delete(&secret_key);
@@ -968,25 +1339,83 @@ pub async fn connect_connector_secret_impl(
         }
     };
 
+    let effective_ext_id = (!verified.external_id.trim().is_empty()
+        && verified.external_id != account.id)
+        .then_some(verified.external_id.as_str());
     let id_json = serde_json::to_string(&verified).unwrap_or_else(|_| "{}".to_string());
-    let updated = state
-        .db
-        .update_connector_account(
-            &account.id,
-            UpdateConnectorAccountInput {
-                external_identity_json: Some(id_json),
-                masked_hint: Some(verified.masked_hint.or(account.masked_hint.clone())),
-                status: Some(ConnectorStatus::Connected.as_str().to_string()),
-                last_error: Some(None),
-                ..Default::default()
-            },
-        )
-        .map_err(|err| err.to_string())?;
+
+    let (updated, reused_existing) = if let Some(existing) = find_matching_existing_account(
+        state,
+        &DedupeProbe {
+            connector_id: &input.connector_id,
+            auth_kind: &input.auth_mode_id,
+            exclude_account_id: Some(&account.id),
+            external_id: effective_ext_id,
+            primary_secret: Some(&primary_secret),
+            mcp_url: None,
+            read_only: None,
+            label: None,
+        },
+    ) {
+        let existing_key =
+            SecretKey::connector_credential(&existing.secret_id).map_err(|err| err.to_string())?;
+        state
+            .secrets
+            .set(&existing_key, &secret_payload)
+            .map_err(|err| err.to_string())?;
+        let _ = state.db.delete_connector_account(&account.id);
+        let _ = state.secrets.delete(&secret_key);
+        state
+            .mcp
+            .invalidate_http_session(&format!("conn_{}", existing.id.replace('-', "_")))
+            .await;
+
+        let next_config = if !input.config.is_empty() {
+            Some(config_json)
+        } else {
+            None
+        };
+        let refreshed = state
+            .db
+            .update_connector_account(
+                &existing.id,
+                UpdateConnectorAccountInput {
+                    external_identity_json: Some(id_json),
+                    masked_hint: Some(
+                        verified
+                            .masked_hint
+                            .or_else(|| Some(mask_secret(&primary_secret))),
+                    ),
+                    config_json: next_config,
+                    enabled: Some(true),
+                    status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                    last_error: Some(None),
+                    ..Default::default()
+                },
+            )
+            .map_err(|err| err.to_string())?;
+        (refreshed, true)
+    } else {
+        let saved = state
+            .db
+            .update_connector_account(
+                &account.id,
+                UpdateConnectorAccountInput {
+                    external_identity_json: Some(id_json),
+                    masked_hint: Some(verified.masked_hint.or(account.masked_hint.clone())),
+                    status: Some(ConnectorStatus::Connected.as_str().to_string()),
+                    last_error: Some(None),
+                    ..Default::default()
+                },
+            )
+            .map_err(|err| err.to_string())?;
+        (saved, false)
+    };
 
     if mode.unlocked_capabilities.tools {
         create_default_tool_binding(state, &updated, input.project_id.as_deref());
     }
-    if mode.unlocked_capabilities.chat_channel {
+    if mode.unlocked_capabilities.chat_channel && !reused_existing {
         let requires_pairing = matches!(
             mode.flow,
             AuthFlowSpec::SecretPaste {
@@ -1052,7 +1481,7 @@ pub async fn import_connector_local_impl(
     };
     let mut secrets = BTreeMap::new();
     secrets.insert("token".to_string(), imported.token);
-    connect_connector_secret_impl(
+    connect_connector_secret_with_hint(
         state,
         ConnectConnectorSecretInput {
             connector_id: input.connector_id,
@@ -1062,6 +1491,7 @@ pub async fn import_connector_local_impl(
             config: BTreeMap::new(),
             project_id: input.project_id,
         },
+        imported.external_id,
     )
     .await
 }
@@ -1427,6 +1857,313 @@ pub(crate) fn sync_integration_watch_schedule(state: &AppState, session: &Sessio
     }
 }
 
+pub(crate) fn effective_connector_thread_kind(
+    desc: &seri_connectors::ConnectorDescriptor,
+    account: Option<&ConnectorAccountRecord>,
+) -> IntegrationThreadKind {
+    let is_bridge = account
+        .and_then(|acc| desc.auth_modes.iter().find(|mode| mode.id == acc.auth_kind))
+        .map(|mode| mode.unlocked_capabilities.chat_channel)
+        .unwrap_or(desc.capabilities.chat_channel);
+    if is_bridge {
+        IntegrationThreadKind::Bridge
+    } else {
+        IntegrationThreadKind::McpThread
+    }
+}
+
+pub(crate) fn parse_account_read_only(config_json: &str) -> bool {
+    serde_json::from_str::<Value>(config_json)
+        .ok()
+        .and_then(|v| {
+            v.get("read_only")
+                .or_else(|| v.get("readOnly"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectedBridgeTargetInfo {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectedIntegrationAccountSummary {
+    pub account_id: String,
+    pub label: String,
+    pub masked_hint: Option<String>,
+    pub status: String,
+    pub auth_kind: String,
+    pub effective_kind: IntegrationThreadKind,
+    pub ready: bool,
+    pub not_ready_reason: Option<String>,
+    pub account_read_only: bool,
+    pub bound_to_project: bool,
+    pub bridge_targets: Vec<ConnectedBridgeTargetInfo>,
+    pub implicit_private_owner: bool,
+    pub existing_bridge_parent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectedIntegrationSummary {
+    pub connector_id: String,
+    pub display_name: String,
+    pub category: String,
+    pub accounts: Vec<ConnectedIntegrationAccountSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectedCustomMcpSummary {
+    pub connector_id: String,
+    pub server_name: String,
+    pub transport: String,
+    pub approved: bool,
+    pub ready: bool,
+    pub not_ready_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AttachedChildIntegrationSummary {
+    pub session_id: String,
+    pub connector_id: String,
+    pub account_id: Option<String>,
+    pub scope_label: String,
+    pub kind: IntegrationThreadKind,
+    pub scoped_tools_only: bool,
+    pub read_only: bool,
+    pub watch_interval_mins: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConnectedIntegrationsReport {
+    pub project_id: String,
+    pub connected_integrations: Vec<ConnectedIntegrationSummary>,
+    pub custom_mcp_servers: Vec<ConnectedCustomMcpSummary>,
+    pub attached_children: Vec<AttachedChildIntegrationSummary>,
+}
+
+pub(crate) fn collect_bridge_targets_for_policy(
+    policy: &BridgeRoutingPolicy,
+) -> Vec<ConnectedBridgeTargetInfo> {
+    let mut targets = Vec::new();
+    if let Some(dm) = policy
+        .owner_dm_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        targets.push(ConnectedBridgeTargetInfo {
+            id: dm.to_string(),
+            label: format!("Owner DM ({dm})"),
+        });
+    }
+    for cid in &policy.allowed_channel_ids {
+        let trimmed = cid.trim();
+        if !trimmed.is_empty() && !targets.iter().any(|t| t.id == trimmed) {
+            targets.push(ConnectedBridgeTargetInfo {
+                id: trimmed.to_string(),
+                label: format!("Channel ({trimmed})"),
+            });
+        }
+    }
+    targets
+}
+
+pub(crate) fn list_connected_integrations_for_session(
+    state: &AppState,
+    project_id: &str,
+    parent_session_id: &str,
+) -> Result<ConnectedIntegrationsReport, String> {
+    let accounts = state
+        .db
+        .list_connector_accounts()
+        .map_err(|err| err.to_string())?;
+    let bindings = state
+        .db
+        .list_connector_bindings()
+        .map_err(|err| err.to_string())?;
+
+    let mut by_connector: BTreeMap<String, Vec<ConnectorAccountRecord>> = BTreeMap::new();
+    for acc in accounts {
+        if acc.enabled {
+            by_connector
+                .entry(acc.connector_id.clone())
+                .or_default()
+                .push(acc);
+        }
+    }
+
+    let mut connected_integrations = Vec::new();
+    for desc in state.connectors_registry.descriptors() {
+        let Some(conn_accounts) = by_connector.remove(&desc.id) else {
+            continue;
+        };
+        let mut account_views = Vec::with_capacity(conn_accounts.len());
+        for acc in conn_accounts {
+            let effective_kind = effective_connector_thread_kind(&desc, Some(&acc));
+            let account_read_only = parse_account_read_only(&acc.config_json);
+            let account_bindings: Vec<&ConnectorBindingRecord> =
+                bindings.iter().filter(|b| b.account_id == acc.id).collect();
+            let bound_to_project = account_bindings.iter().any(|b| {
+                b.enabled
+                    && b.project_id == project_id
+                    && matches!(
+                        (effective_kind, b.kind),
+                        (
+                            IntegrationThreadKind::McpThread,
+                            ConnectorBindingKind::Tools
+                        ) | (IntegrationThreadKind::Bridge, ConnectorBindingKind::Channel)
+                    )
+            });
+
+            let mut bridge_targets = Vec::new();
+            let mut implicit_private_owner = false;
+            let mut existing_bridge_parent_id = None;
+            if effective_kind == IntegrationThreadKind::Bridge {
+                if let Some(channel_binding) = account_bindings
+                    .iter()
+                    .find(|b| b.kind == ConnectorBindingKind::Channel)
+                {
+                    let policy =
+                        BridgeRoutingPolicy::from_json(&channel_binding.routing_policy_json);
+                    implicit_private_owner = policy.implicit_private_owner;
+                    bridge_targets = collect_bridge_targets_for_policy(&policy);
+                    existing_bridge_parent_id = policy
+                        .parent_sessions_by_project
+                        .get(project_id)
+                        .cloned()
+                        .or_else(|| {
+                            (channel_binding.project_id == project_id)
+                                .then(|| policy.parent_session_id.clone())
+                                .flatten()
+                        });
+                }
+            }
+
+            let status_lower = acc.status.trim().to_ascii_lowercase();
+            let (ready, not_ready_reason) = if status_lower != "connected" {
+                (
+                    false,
+                    Some(if status_lower.is_empty() {
+                        "disconnected".to_string()
+                    } else {
+                        status_lower
+                    }),
+                )
+            } else if effective_kind == IntegrationThreadKind::Bridge
+                && bridge_targets.is_empty()
+                && !implicit_private_owner
+            {
+                (false, Some("needs_pairing".to_string()))
+            } else {
+                (true, None)
+            };
+
+            account_views.push(ConnectedIntegrationAccountSummary {
+                account_id: acc.id,
+                label: acc.label,
+                masked_hint: acc.masked_hint,
+                status: acc.status,
+                auth_kind: acc.auth_kind,
+                effective_kind,
+                ready,
+                not_ready_reason,
+                account_read_only,
+                bound_to_project,
+                bridge_targets,
+                implicit_private_owner,
+                existing_bridge_parent_id,
+            });
+        }
+        connected_integrations.push(ConnectedIntegrationSummary {
+            connector_id: desc.id.clone(),
+            display_name: desc.display_name.clone(),
+            category: format!("{:?}", desc.category).to_ascii_lowercase(),
+            accounts: account_views,
+        });
+    }
+    connected_integrations.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+
+    let workspace_roots: Vec<std::path::PathBuf> = state
+        .db
+        .get_project(project_id)
+        .ok()
+        .flatten()
+        .map(|p| p.roots.into_iter().map(std::path::PathBuf::from).collect())
+        .unwrap_or_default();
+    let mut effective = state
+        .plugins
+        .resolve_effective_extensions(&state.db, project_id, &workspace_roots)
+        .unwrap_or_default();
+    crate::extensions::merge_user_mcp_servers(state, &mut effective.mcp_servers);
+
+    let mut custom_mcp_servers = Vec::with_capacity(effective.mcp_servers.len());
+    for spec in effective.mcp_servers {
+        let is_stdio = matches!(
+            spec.transport,
+            seri_extensions::McpTransportConfig::Stdio { .. }
+        );
+        let approved = seri_extensions::is_server_approved(&state.db, &spec).unwrap_or(false);
+        let ready = !is_stdio || approved;
+        custom_mcp_servers.push(ConnectedCustomMcpSummary {
+            connector_id: format!(
+                "{}{}",
+                seri_connectors::CUSTOM_MCP_CONNECTOR_PREFIX,
+                spec.name
+            ),
+            server_name: spec.name,
+            transport: if is_stdio {
+                "stdio".to_string()
+            } else {
+                "http".to_string()
+            },
+            approved,
+            ready,
+            not_ready_reason: (!ready).then(|| "needs_approval".to_string()),
+        });
+    }
+    custom_mcp_servers.sort_by(|a, b| a.server_name.cmp(&b.server_name));
+
+    let attached_children = state
+        .db
+        .list_child_integration_threads(parent_session_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|child| {
+            let meta = child.integration_thread?;
+            Some(AttachedChildIntegrationSummary {
+                session_id: child.id,
+                connector_id: meta.connector_id,
+                account_id: meta.account_id,
+                scope_label: if meta.scope_label.trim().is_empty() {
+                    child.title
+                } else {
+                    meta.scope_label
+                },
+                kind: meta.kind,
+                scoped_tools_only: meta.scoped_tools_only,
+                read_only: meta.read_only,
+                watch_interval_mins: meta.watch_interval_mins,
+            })
+        })
+        .collect();
+
+    Ok(ConnectedIntegrationsReport {
+        project_id: project_id.to_string(),
+        connected_integrations,
+        custom_mcp_servers,
+        attached_children,
+    })
+}
+
 pub async fn attach_integration_thread_impl(
     state: &AppState,
     input: AttachIntegrationThreadInput,
@@ -1504,6 +2241,7 @@ pub async fn attach_integration_thread_impl(
             })
             .map_err(|err| err.to_string())?;
         sync_integration_watch_schedule(state, &created);
+        state.emit_session_upserted(&created);
         return Ok(created);
     }
 
@@ -1531,11 +2269,7 @@ pub async fn attach_integration_thread_impl(
             .find(|acc| acc.connector_id == input.connector_id && acc.enabled),
     };
 
-    let kind = if desc.capabilities.chat_channel {
-        IntegrationThreadKind::Bridge
-    } else {
-        IntegrationThreadKind::McpThread
-    };
+    let kind = effective_connector_thread_kind(&desc, resolved_account.as_ref());
     let scoped_tools_only = input
         .scoped_tools_only
         .unwrap_or(kind == IntegrationThreadKind::McpThread);
@@ -1675,6 +2409,7 @@ pub async fn attach_integration_thread_impl(
 
     sync_integration_watch_schedule(state, &created);
     state.reconcile_connectors().await;
+    state.emit_session_upserted(&created);
     Ok(created)
 }
 
@@ -1963,4 +2698,205 @@ pub fn delete_tree_blueprint_impl(state: &AppState, blueprint_id: &str) -> Resul
         .db
         .delete_tree_blueprint(blueprint_id)
         .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod dedupe_tests {
+    use super::*;
+    use seri_storage::secrets::MemorySecretStore;
+    use tempfile::tempdir;
+
+    fn test_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempdir().unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        (dir, state)
+    }
+
+    #[test]
+    fn dedupe_matches_same_secret_external_id_public_mcp_and_preserves_distinct_accounts() {
+        let (_dir, state) = test_state();
+
+        // 1. Secret token dedup (e.g. GitHub CLI / PAT re-imported with same token)
+        let gh_key = SecretKey::connector_credential("conn-github-1").unwrap();
+        state.secrets.set(&gh_key, "gho_same_token_12345").unwrap();
+        let gh_acc = state
+            .db
+            .create_connector_account(CreateConnectorAccountInput {
+                id: None,
+                connector_id: "github".to_string(),
+                label: "GitHub (@lioarce)".to_string(),
+                auth_kind: "gh-cli".to_string(),
+                secret_id: "conn-github-1".to_string(),
+                masked_hint: Some("gho_...2345".to_string()),
+                external_identity_json: serde_json::to_string(&VerifiedIdentity {
+                    external_id: "github:lioarce".to_string(),
+                    display_name: "GitHub (10 tools)".to_string(),
+                    workspace_name: Some("GitHub (@lioarce)".to_string()),
+                    masked_hint: None,
+                })
+                .unwrap(),
+                config_json: "{}".to_string(),
+                enabled: true,
+                status: ConnectorStatus::Connected.as_str().to_string(),
+            })
+            .unwrap();
+
+        // Same token matches even without external_id
+        let matched_by_secret = find_matching_existing_account(
+            &state,
+            &DedupeProbe {
+                connector_id: "github",
+                auth_kind: "gh-cli",
+                exclude_account_id: None,
+                external_id: None,
+                primary_secret: Some("gho_same_token_12345"),
+                mcp_url: None,
+                read_only: None,
+                label: None,
+            },
+        );
+        assert_eq!(matched_by_secret.map(|a| a.id), Some(gh_acc.id.clone()));
+
+        // Rotated token for the same GitHub user matches via external_id
+        let matched_by_ext_id = find_matching_existing_account(
+            &state,
+            &DedupeProbe {
+                connector_id: "github",
+                auth_kind: "pat",
+                exclude_account_id: None,
+                external_id: Some("GITHUB:LioArce"),
+                primary_secret: Some("ghp_rotated_token_99999"),
+                mcp_url: None,
+                read_only: None,
+                label: None,
+            },
+        );
+        assert_eq!(matched_by_ext_id.map(|a| a.id), Some(gh_acc.id));
+
+        // Different GitHub user with different token is NOT deduplicated (multi-account preserved)
+        let distinct_user = find_matching_existing_account(
+            &state,
+            &DedupeProbe {
+                connector_id: "github",
+                auth_kind: "pat",
+                exclude_account_id: None,
+                external_id: Some("github:work-org-bot"),
+                primary_secret: Some("ghp_work_token_77777"),
+                mcp_url: None,
+                read_only: None,
+                label: None,
+            },
+        );
+        assert!(distinct_user.is_none());
+
+        // 2. Public MCP dedup (e.g. DeepWiki)
+        let dw_acc = state
+            .db
+            .create_connector_account(CreateConnectorAccountInput {
+                id: None,
+                connector_id: "deepwiki".to_string(),
+                label: "DeepWiki".to_string(),
+                auth_kind: "public-mcp".to_string(),
+                secret_id: "public-deepwiki-1".to_string(),
+                masked_hint: Some("Public MCP".to_string()),
+                external_identity_json: "{}".to_string(),
+                config_json: serde_json::to_string(&McpConnectorAccountConfig {
+                    mcp_url: "https://mcp.deepwiki.com/mcp".to_string(),
+                    read_only: false,
+                    oauth: None,
+                    auth_header_name: None,
+                    auth_header_prefix: None,
+                })
+                .unwrap(),
+                enabled: true,
+                status: ConnectorStatus::Connected.as_str().to_string(),
+            })
+            .unwrap();
+        let matched_public = find_matching_existing_account(
+            &state,
+            &DedupeProbe {
+                connector_id: "deepwiki",
+                auth_kind: "public-mcp",
+                exclude_account_id: None,
+                external_id: None,
+                primary_secret: None,
+                mcp_url: Some("https://mcp.deepwiki.com/mcp/"),
+                read_only: Some(false),
+                label: Some("DeepWiki"),
+            },
+        );
+        assert_eq!(matched_public.map(|a| a.id), Some(dw_acc.id));
+
+        // 3. JWT subject extraction + opaque MCP OAuth label dedup
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(r#"{"iss":"https://clerk.example","sub":"user_42","org_id":"org_9"}"#);
+        let fake_jwt = format!("eyJhbGciOiJub25lIn0.{payload}.sig");
+        assert_eq!(
+            extract_jwt_identity_key(&fake_jwt).as_deref(),
+            Some("jwt:https://clerk.example:user_42:org_9")
+        );
+        assert!(extract_jwt_identity_key("opaque_token_without_dots").is_none());
+
+        let upstash_acc = state
+            .db
+            .create_connector_account(CreateConnectorAccountInput {
+                id: None,
+                connector_id: "upstash".to_string(),
+                label: "Upstash".to_string(),
+                auth_kind: "mcp-oauth".to_string(),
+                secret_id: "conn-upstash-1".to_string(),
+                masked_hint: Some("OAuth 2.1".to_string()),
+                external_identity_json: "{}".to_string(),
+                config_json: serde_json::to_string(&McpConnectorAccountConfig {
+                    mcp_url: "https://mcp.upstash.com/mcp".to_string(),
+                    read_only: false,
+                    oauth: None,
+                    auth_header_name: None,
+                    auth_header_prefix: None,
+                })
+                .unwrap(),
+                enabled: true,
+                status: ConnectorStatus::Connected.as_str().to_string(),
+            })
+            .unwrap();
+
+        // Same default label + opaque token updates in place
+        assert_eq!(
+            find_matching_existing_account(
+                &state,
+                &DedupeProbe {
+                    connector_id: "upstash",
+                    auth_kind: "mcp-oauth",
+                    exclude_account_id: None,
+                    external_id: None,
+                    primary_secret: None,
+                    mcp_url: Some("https://mcp.upstash.com/mcp"),
+                    read_only: Some(false),
+                    label: Some("Upstash"),
+                },
+            )
+            .map(|a| a.id),
+            Some(upstash_acc.id)
+        );
+
+        // Distinct label ("Upstash Work") allows adding a second opaque-token workspace
+        assert!(find_matching_existing_account(
+            &state,
+            &DedupeProbe {
+                connector_id: "upstash",
+                auth_kind: "mcp-oauth",
+                exclude_account_id: None,
+                external_id: None,
+                primary_secret: None,
+                mcp_url: Some("https://mcp.upstash.com/mcp"),
+                read_only: Some(false),
+                label: Some("Upstash Work"),
+            },
+        )
+        .is_none());
+    }
 }

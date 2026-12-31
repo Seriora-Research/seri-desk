@@ -491,7 +491,7 @@ export function GeneralSettings() {
             </button>
           </div>
 
-          <div className="flex flex-col gap-2.5 pt-3">
+          <div data-testid="app-updates-row" className="flex flex-col gap-3 py-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                 {updateInstalledVersion ? (
@@ -568,7 +568,11 @@ export function GeneralSettings() {
                     );
                   })()
                 ) : (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Download
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]"
+                      strokeWidth={1.5}
+                    />
                     <span className="text-xs font-medium text-[var(--ds-text-primary)]">
                       App updates
                     </span>
@@ -655,7 +659,7 @@ export function GeneralSettings() {
             {isUpdating && (
               <div
                 data-testid="update-progress-bar"
-                className="flex flex-col gap-1.5 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2"
+                className="mb-1 flex flex-col gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2.5"
               >
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span className="font-medium text-[var(--ds-text-primary)]">
@@ -706,7 +710,7 @@ export function GeneralSettings() {
               <div
                 role="alert"
                 data-testid="update-install-error"
-                className="flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-2.5 py-1.5 text-[11px] text-[var(--ds-danger-text)]"
+                className="mb-1 flex items-center gap-2 rounded-[6px] bg-[var(--ds-danger-bg)] px-3 py-2 text-[11px] text-[var(--ds-danger-text)]"
               >
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
                 <span>{updateInstallError}</span>

@@ -442,28 +442,44 @@ function TurnFooter({
 
 function ImageAttachments({
   images,
+  variant = "assistant",
 }: {
   images: readonly { sha256: string; mime: string; url: string }[];
+  variant?: "user-strip" | "assistant";
 }) {
   const [preview, setPreview] = useState<{ url: string; title: string } | null>(null);
   if (images.length === 0) {
     return null;
   }
+  const isUserStrip = variant === "user-strip";
   return (
-    <div className="mt-2 flex flex-wrap gap-2">
+    <div
+      data-testid={isUserStrip ? "user-image-attachments-strip" : "assistant-image-attachments"}
+      className={
+        isUserStrip ? "flex max-w-[85%] flex-wrap justify-end gap-2" : "mt-2 flex flex-wrap gap-2.5"
+      }
+    >
       {images.map((img) => (
         <button
           key={img.sha256}
           type="button"
           data-testid="message-image-attachment"
           onClick={() => setPreview({ url: img.url, title: `Attached ${img.mime}` })}
-          className="ds-border ds-focus-ring block cursor-pointer overflow-hidden rounded-[6px] bg-[var(--ds-bg-recessed)] transition-opacity hover:opacity-95"
+          className={
+            isUserStrip
+              ? "ds-focus-ring group/thumb block h-[72px] w-[72px] cursor-pointer overflow-hidden rounded-[12px] border border-[var(--ds-border-subtle)] bg-[var(--ds-bg-recessed)] shadow-[0_2px_8px_rgba(0,0,0,0.16)] transition-all duration-150 hover:border-[var(--ds-border-strong)] hover:brightness-105"
+              : "ds-border ds-focus-ring block cursor-pointer overflow-hidden rounded-[12px] bg-[var(--ds-bg-recessed)] transition-opacity hover:opacity-95"
+          }
           title="Click to enlarge"
         >
           <img
             src={img.url}
             alt={`Attached ${img.mime}`}
-            className="max-h-48 max-w-[240px] object-contain"
+            className={
+              isUserStrip
+                ? "h-full w-full object-cover"
+                : "max-h-56 max-w-[280px] rounded-[12px] object-contain"
+            }
           />
         </button>
       ))}
@@ -757,7 +773,7 @@ export const MessageBubble = memo(function MessageBubble({
     return (
       <div
         data-testid={`message-user-${message.seq}`}
-        className="group flex flex-col items-end gap-1"
+        className="group flex flex-col items-end gap-1.5"
       >
         {parsedExternal && (
           <div
@@ -775,12 +791,12 @@ export const MessageBubble = memo(function MessageBubble({
             <span>· via {formatIntegrationDisplayName(parsedExternal.connector)}</span>
           </div>
         )}
-        <div className="ds-border max-w-[85%] rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--ds-text-primary)]">
-          {displayUserText.length > 0 && (
+        <ImageAttachments images={imageParts} variant="user-strip" />
+        {displayUserText.length > 0 && (
+          <div className="ds-border max-w-[85%] rounded-[14px] bg-[var(--ds-bg-recessed)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--ds-text-primary)]">
             <div className="whitespace-pre-wrap break-words">{displayUserText}</div>
-          )}
-          <ImageAttachments images={imageParts} />
-        </div>
+          </div>
+        )}
 
         <div
           className={`relative flex items-center gap-1 transition-opacity ${
@@ -919,12 +935,14 @@ export function OptimisticUserBubble({
   return (
     <div
       data-testid={badge ? "injected-user-bubble" : undefined}
-      className="flex flex-col items-end gap-1"
+      className="flex flex-col items-end gap-1.5"
     >
-      <div className="ds-border max-w-[85%] rounded-[12px] bg-[var(--ds-bg-recessed)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--ds-text-primary)]">
-        {text && text.length > 0 && <div className="whitespace-pre-wrap break-words">{text}</div>}
-        <ImageAttachments images={attachments} />
-      </div>
+      <ImageAttachments images={attachments} variant="user-strip" />
+      {text && text.length > 0 && (
+        <div className="ds-border max-w-[85%] rounded-[14px] bg-[var(--ds-bg-recessed)] px-4 py-2.5 text-[14.5px] leading-[1.6] tracking-[-0.006em] text-[var(--ds-text-primary)]">
+          <div className="whitespace-pre-wrap break-words">{text}</div>
+        </div>
+      )}
       {badge && (
         <span className="font-mono text-[10.5px] text-[var(--ds-text-muted)]">{badge}</span>
       )}

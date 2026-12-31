@@ -18,7 +18,8 @@ use seri_core::{
     AgentRegistry, CoreError, DenialKind, InterruptGate, ModelStreamer, ProviderModelStreamer,
     ResolvedChildRoute, RoleRouteOverride, RoleRouteTable, StreamFuture, SubagentDispatchContext,
     SubagentRouteResolver, SummaryGenerator, ToolCallContext, ToolExecutionOutcome, ToolExecutor,
-    TurnConfig, TurnEvent, ASK_USER_TOOL_NAME, DISPATCH_SUBAGENTS_TOOL_NAME,
+    TurnConfig, TurnEvent, ASK_USER_TOOL_NAME, ATTACH_INTEGRATION_THREAD_TOOL_NAME,
+    DISPATCH_SUBAGENTS_TOOL_NAME, LIST_CONNECTED_INTEGRATIONS_TOOL_NAME,
     LIST_PROJECT_SESSIONS_TOOL_NAME, READ_SESSION_SUMMARY_TOOL_NAME,
     SEND_SESSION_MESSAGE_TOOL_NAME, SPAWN_AGENT_SESSION_TOOL_NAME, SUBMIT_PLAN_TOOL_NAME,
     TODO_TOOL_NAME,
@@ -50,6 +51,7 @@ use super::automation_tools::{
     is_automation_chat_tool,
 };
 use super::coordinator::{
+    execute_attach_integration_thread, execute_list_connected_integrations,
     execute_list_project_sessions, execute_read_session_summary, execute_send_session_message,
     execute_spawn_agent_session, SessionRouteSnapshot,
 };
@@ -288,7 +290,12 @@ pub(crate) async fn discover_turn_mcp_tools(
             tools
                 .into_iter()
                 .filter(|tool| {
-                    seri_connectors::infer_tool_read_only(&tool.name, tool.read_only_hint, false)
+                    seri_connectors::infer_tool_read_only_with_schema(
+                        &tool.name,
+                        &tool.input_schema,
+                        tool.read_only_hint,
+                        false,
+                    )
                 })
                 .collect()
         } else {
@@ -300,8 +307,12 @@ pub(crate) async fn discover_turn_mcp_tools(
             if registry.by_qualified_name.contains_key(&qualified) {
                 continue;
             }
-            let read_only =
-                seri_connectors::infer_tool_read_only(&tool.name, tool.read_only_hint, false);
+            let read_only = seri_connectors::infer_tool_read_only_with_schema(
+                &tool.name,
+                &tool.input_schema,
+                tool.read_only_hint,
+                false,
+            );
             registry.by_qualified_name.insert(
                 qualified,
                 RegisteredMcpTool {
@@ -622,6 +633,10 @@ pub(super) struct AgentToolRouter {
     pub(super) interrupts: Arc<InterruptGate>,
     pub(super) emit_event: Arc<dyn Fn(TurnEvent) + Send + Sync>,
     pub(super) plan_mode: bool,
+    pub(super) read_only_mode: bool,
+    pub(super) is_integration_subthread: bool,
+    pub(super) scoped_integration_tools_only: bool,
+    pub(super) turn_origin: seri_tools::TurnOrigin,
     pub(super) skills: Vec<SkillEntry>,
     pub(super) rule_injector: StdMutex<RuleInjector>,
     pub(super) mcp: McpClient,
@@ -741,6 +756,16 @@ impl AgentToolRouter {
                 message: format!("Unknown MCP tool \"{qualified_name}\"."),
             };
         };
+        if self.read_only_mode && !entry.read_only {
+            return ToolExecutionOutcome::Denied {
+                kind: DenialKind::Blocked,
+                reason: format!(
+                    "Mutating MCP tool \"{qualified_name}\" is disabled in Read-Only mode."
+                ),
+                is_destructive: false,
+                withhold_arguments: false,
+            };
+        }
         if cancel.is_cancelled() {
             return ToolExecutionOutcome::Error {
                 message: format!("MCP tool \"{qualified_name}\" was cancelled."),
@@ -865,12 +890,19 @@ impl AgentToolRouter {
                 message: format!("Unknown connector tool \"{qualified_name}\"."),
             };
         };
-        if self.plan_mode && !entry.spec.read_only {
+        if (self.plan_mode || self.read_only_mode) && !entry.spec.read_only {
+            let reason = if self.plan_mode {
+                format!(
+                    "Mutating connector tool \"{qualified_name}\" is disabled while Plan Mode is active."
+                )
+            } else {
+                format!(
+                    "Mutating connector tool \"{qualified_name}\" is disabled in Read-Only mode."
+                )
+            };
             return ToolExecutionOutcome::Denied {
                 kind: DenialKind::Blocked,
-                reason: format!(
-                    "Mutating connector tool \"{qualified_name}\" is disabled while Plan Mode is active."
-                ),
+                reason,
                 is_destructive: false,
                 withhold_arguments: false,
             };
@@ -1006,18 +1038,62 @@ impl AgentToolRouter {
 
 impl ToolExecutor for AgentToolRouter {
     fn definitions(&self) -> Vec<ToolDefinition> {
-        let mut defs = self.base.definitions();
+        let mut defs = if self.scoped_integration_tools_only {
+            Vec::new()
+        } else {
+            self.base.definitions()
+        };
         defs.push(ask_user_tool_definition());
         defs.push(todo_tool_definition());
-        if let Some(skill_def) = skill_tool_definition(&self.skills) {
-            defs.push(skill_def);
+        if !self.scoped_integration_tools_only {
+            if let Some(skill_def) = skill_tool_definition(&self.skills) {
+                defs.push(skill_def);
+            }
         }
-        defs.extend(coordinator_tool_definitions());
-        if self.allow_automation_tools {
+        defs.extend(coordinator_tool_definitions().into_iter().filter(|def| {
+            if self.is_integration_subthread
+                && matches!(
+                    def.name.as_str(),
+                    SPAWN_AGENT_SESSION_TOOL_NAME | ATTACH_INTEGRATION_THREAD_TOOL_NAME
+                )
+            {
+                return false;
+            }
+            if self.turn_origin != seri_tools::TurnOrigin::LocalDesktop
+                && def.name == ATTACH_INTEGRATION_THREAD_TOOL_NAME
+            {
+                return false;
+            }
+            if self.scoped_integration_tools_only
+                && def.name == LIST_CONNECTED_INTEGRATIONS_TOOL_NAME
+            {
+                return false;
+            }
+            true
+        }));
+        if self.allow_automation_tools
+            && !self.is_integration_subthread
+            && !self.scoped_integration_tools_only
+        {
             defs.extend(automation_tool_definitions());
         }
-        if self.plan_mode {
-            defs.push(submit_plan_tool_definition());
+        if self.plan_mode || self.read_only_mode {
+            if self.plan_mode {
+                defs.push(submit_plan_tool_definition());
+            } else if self.mcp_allowed_by_policy {
+                defs.extend(
+                    self.mcp_tools
+                        .definitions
+                        .iter()
+                        .filter(|d| {
+                            self.mcp_tools
+                                .by_qualified_name
+                                .get(&d.name)
+                                .is_some_and(|e| e.read_only)
+                        })
+                        .cloned(),
+                );
+            }
             defs.extend(
                 self.connector_tools
                     .definitions
@@ -1031,10 +1107,13 @@ impl ToolExecutor for AgentToolRouter {
                     .cloned(),
             );
             strip_mutating_tool_definitions(defs, |name| {
-                self.is_read_only(name) && !name.starts_with("browser_")
+                (self.is_read_only(name) || matches!(name, "web_search" | "web_fetch"))
+                    && !name.starts_with("browser_")
             })
         } else {
-            defs.push(dispatch_subagents_tool_definition(&self.subagent_registry));
+            if !self.scoped_integration_tools_only {
+                defs.push(dispatch_subagents_tool_definition(&self.subagent_registry));
+            }
             if self.mcp_allowed_by_policy {
                 defs.extend(self.mcp_tools.definitions.iter().cloned());
             }
@@ -1053,6 +1132,11 @@ impl ToolExecutor for AgentToolRouter {
             || is_coordinator_read_only_tool(name)
             || is_automation_chat_read_only_tool(name)
             || matches!(name, TODO_TOOL_NAME | SKILL_TOOL_NAME)
+            || self
+                .mcp_tools
+                .by_qualified_name
+                .get(name)
+                .is_some_and(|entry| entry.read_only)
             || self
                 .connector_tools
                 .by_name
@@ -1112,17 +1196,43 @@ impl ToolExecutor for AgentToolRouter {
                     },
                 }
             }),
-            SKILL_TOOL_NAME => Box::pin(async move { self.execute_skill(arguments) }),
-            SPAWN_AGENT_SESSION_TOOL_NAME => Box::pin(async move {
-                if self.plan_mode {
+            SKILL_TOOL_NAME => Box::pin(async move {
+                if self.scoped_integration_tools_only {
                     return ToolExecutionOutcome::Denied {
                         kind: DenialKind::Blocked,
-                        reason: "spawn_agent_session is disabled while Plan Mode is active."
+                        reason: "skill is disabled in scoped integration sub-thread mode."
                             .to_string(),
                         is_destructive: false,
                         withhold_arguments: false,
                     };
                 }
+                self.execute_skill(arguments)
+            }),
+            SPAWN_AGENT_SESSION_TOOL_NAME => Box::pin(async move {
+                if self.is_integration_subthread {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "spawn_agent_session is disabled inside integration sub-threads."
+                            .to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+                if self.plan_mode || self.read_only_mode {
+                    let reason = if self.plan_mode {
+                        "spawn_agent_session is disabled while Plan Mode is active."
+                    } else {
+                        "spawn_agent_session is disabled in Read-Only mode."
+                    };
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: reason.to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+                let sender_tainted = self.base.is_tainted_untrusted().await
+                    || self.turn_origin != seri_tools::TurnOrigin::LocalDesktop;
                 execute_spawn_agent_session(
                     &self.app_state,
                     &ctx,
@@ -1131,24 +1241,33 @@ impl ToolExecutor for AgentToolRouter {
                     self.current_hop_depth,
                     self.correlation_id.as_deref(),
                     &self.spawns_this_turn,
+                    sender_tainted,
                 )
             }),
             SEND_SESSION_MESSAGE_TOOL_NAME => Box::pin(async move {
-                if self.plan_mode {
+                if self.plan_mode || self.read_only_mode {
+                    let reason = if self.plan_mode {
+                        "send_session_message is disabled while Plan Mode is active."
+                    } else {
+                        "send_session_message is disabled in Read-Only mode."
+                    };
                     return ToolExecutionOutcome::Denied {
                         kind: DenialKind::Blocked,
-                        reason: "send_session_message is disabled while Plan Mode is active."
-                            .to_string(),
+                        reason: reason.to_string(),
                         is_destructive: false,
                         withhold_arguments: false,
                     };
                 }
+                let sender_tainted = self.base.is_tainted_untrusted().await
+                    || self.turn_origin != seri_tools::TurnOrigin::LocalDesktop
+                    || self.is_integration_subthread;
                 execute_send_session_message(
                     &self.app_state,
                     &ctx,
                     arguments,
                     self.current_hop_depth,
                     self.correlation_id.as_deref(),
+                    sender_tainted,
                 )
             }),
             LIST_PROJECT_SESSIONS_TOOL_NAME => {
@@ -1159,11 +1278,84 @@ impl ToolExecutor for AgentToolRouter {
                     async move { execute_read_session_summary(&self.app_state, &ctx, arguments) },
                 )
             }
-            DISPATCH_SUBAGENTS_TOOL_NAME => Box::pin(async move {
-                if self.plan_mode {
+            LIST_CONNECTED_INTEGRATIONS_TOOL_NAME => Box::pin(async move {
+                if self.scoped_integration_tools_only {
                     return ToolExecutionOutcome::Denied {
                         kind: DenialKind::Blocked,
-                        reason: "Subagent dispatch is disabled in Plan Mode.".to_string(),
+                        reason: "list_connected_integrations is disabled in scoped integration sub-thread mode.".to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+                execute_list_connected_integrations(&self.app_state, &ctx)
+            }),
+            ATTACH_INTEGRATION_THREAD_TOOL_NAME => {
+                Box::pin(async move {
+                    if self.is_integration_subthread {
+                        return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "attach_integration_thread is disabled inside integration sub-threads.".to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                    }
+                    if self.turn_origin != seri_tools::TurnOrigin::LocalDesktop {
+                        return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: "attach_integration_thread is only available during interactive desktop sessions.".to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                    }
+                    if self.plan_mode || self.read_only_mode {
+                        let reason = if self.plan_mode {
+                            "attach_integration_thread is disabled while Plan Mode is active."
+                        } else {
+                            "attach_integration_thread is disabled in Read-Only mode."
+                        };
+                        return ToolExecutionOutcome::Denied {
+                            kind: DenialKind::Blocked,
+                            reason: reason.to_string(),
+                            is_destructive: false,
+                            withhold_arguments: false,
+                        };
+                    }
+                    let sender_tainted = self.base.is_tainted_untrusted().await;
+                    execute_attach_integration_thread(
+                        &self.app_state,
+                        &self.interrupts,
+                        &self.emit_event,
+                        &ctx,
+                        arguments,
+                        self.current_hop_depth,
+                        self.correlation_id.as_deref(),
+                        &self.spawns_this_turn,
+                        sender_tainted,
+                        &cancel,
+                    )
+                    .await
+                })
+            }
+            DISPATCH_SUBAGENTS_TOOL_NAME => Box::pin(async move {
+                if self.scoped_integration_tools_only {
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason:
+                            "Subagent dispatch is disabled in scoped integration sub-thread mode."
+                                .to_string(),
+                        is_destructive: false,
+                        withhold_arguments: false,
+                    };
+                }
+                if self.plan_mode || self.read_only_mode {
+                    let reason = if self.plan_mode {
+                        "Subagent dispatch is disabled in Plan Mode."
+                    } else {
+                        "Subagent dispatch is disabled in Read-Only mode."
+                    };
+                    return ToolExecutionOutcome::Denied {
+                        kind: DenialKind::Blocked,
+                        reason: reason.to_string(),
                         is_destructive: false,
                         withhold_arguments: false,
                     };
@@ -1192,14 +1384,36 @@ impl ToolExecutor for AgentToolRouter {
                 }
             }),
             other => {
-                if self.allow_automation_tools && is_automation_chat_tool(other) {
-                    if self.plan_mode && !is_automation_chat_read_only_tool(other) {
+                if is_automation_chat_tool(other) {
+                    if !self.allow_automation_tools
+                        || self.is_integration_subthread
+                        || self.scoped_integration_tools_only
+                    {
                         return Box::pin(async move {
                             ToolExecutionOutcome::Denied {
                                 kind: DenialKind::Blocked,
                                 reason: format!(
-                                    "Automation tool \"{other}\" is disabled while Plan Mode is active."
+                                    "Automation tool \"{other}\" is disabled in this session."
                                 ),
+                                is_destructive: false,
+                                withhold_arguments: false,
+                            }
+                        });
+                    }
+                    if (self.plan_mode || self.read_only_mode)
+                        && !is_automation_chat_read_only_tool(other)
+                    {
+                        let reason = if self.plan_mode {
+                            format!(
+                                "Automation tool \"{other}\" is disabled while Plan Mode is active."
+                            )
+                        } else {
+                            format!("Automation tool \"{other}\" is disabled in Read-Only mode.")
+                        };
+                        return Box::pin(async move {
+                            ToolExecutionOutcome::Denied {
+                                kind: DenialKind::Blocked,
+                                reason,
                                 is_destructive: false,
                                 withhold_arguments: false,
                             }
@@ -1227,13 +1441,32 @@ impl ToolExecutor for AgentToolRouter {
                 if self.connector_tools.by_name.contains_key(other) {
                     return Box::pin(self.execute_connector_tool(other, arguments, ctx, cancel));
                 }
-                if self.plan_mode && !self.base.is_read_only(other) {
+                if self.scoped_integration_tools_only {
                     return Box::pin(async move {
                         ToolExecutionOutcome::Denied {
                             kind: DenialKind::Blocked,
                             reason: format!(
-                                "Tool \"{other}\" is disabled while Plan Mode is active."
+                                "Local tool \"{other}\" is disabled in scoped integration sub-thread mode (scoped_tools_only)."
                             ),
+                            is_destructive: false,
+                            withhold_arguments: false,
+                        }
+                    });
+                }
+                if (self.plan_mode || self.read_only_mode)
+                    && ((!self.base.is_read_only(other)
+                        && !matches!(other, "web_search" | "web_fetch"))
+                        || other.starts_with("browser_"))
+                {
+                    let reason = if self.plan_mode {
+                        format!("Tool \"{other}\" is disabled while Plan Mode is active.")
+                    } else {
+                        format!("Tool \"{other}\" is disabled in Read-Only mode.")
+                    };
+                    return Box::pin(async move {
+                        ToolExecutionOutcome::Denied {
+                            kind: DenialKind::Blocked,
+                            reason,
                             is_destructive: false,
                             withhold_arguments: false,
                         }

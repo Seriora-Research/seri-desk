@@ -441,20 +441,34 @@ pub fn parse_terminal_tool_dir(
     raw: Option<&str>,
     workspace_roots: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
-    let primary = workspace_roots
-        .first()
-        .ok_or_else(|| "No workspace root configured for this project.".to_string())?;
-    let Some(raw_dir) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(primary.clone());
-    };
-    let resolved = crate::safety::resolve_against_root(primary, Path::new(raw_dir));
-    if !crate::safety::is_inside_roots(&resolved, workspace_roots) {
-        return Err(format!(
-            "Terminal working_dir \"{}\" is outside authorized workspace roots.",
-            resolved.display()
-        ));
+    if let Some(primary) = workspace_roots.first() {
+        let Some(raw_dir) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(primary.clone());
+        };
+        let resolved = crate::safety::resolve_against_root(primary, Path::new(raw_dir));
+        if !crate::safety::is_inside_roots(&resolved, workspace_roots) {
+            return Err(format!(
+                "Terminal working_dir \"{}\" is outside authorized workspace roots.",
+                resolved.display()
+            ));
+        }
+        return Ok(resolved);
     }
-    Ok(resolved)
+
+    let fallback = crate::safety::general_workspace_fallback_dir();
+    let Some(raw_dir) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback.ok_or_else(|| {
+            "Terminal requires a workspace root or \"working_dir\" argument.".to_string()
+        });
+    };
+    let path = Path::new(raw_dir);
+    if path.is_absolute() {
+        Ok(crate::safety::normalize_lexical(path))
+    } else if let Some(home) = fallback {
+        Ok(crate::safety::resolve_against_root(&home, path))
+    } else {
+        Err("Terminal requires an absolute \"working_dir\" when no workspace root or home directory is available.".to_string())
+    }
 }
 
 pub fn parse_json_u16(args: &Value, key: &str) -> Option<u16> {
@@ -516,5 +530,37 @@ mod tests {
         assert!(env.contains("[security notice: Stripped 3 concealed/camouflaged"));
         assert!(env.contains("<\\/terminal_output>"));
         assert_eq!(env.matches("</terminal_output>").count(), 1);
+    }
+
+    #[test]
+    fn parse_terminal_tool_dir_enforces_workspace_roots_and_supports_general_workspace() {
+        let root = std::env::temp_dir().join("seri-term-root-test");
+        let roots = vec![root.clone()];
+
+        assert_eq!(parse_terminal_tool_dir(None, &roots).unwrap(), root);
+        assert_eq!(
+            parse_terminal_tool_dir(Some("sub/dir"), &roots).unwrap(),
+            root.join("sub").join("dir")
+        );
+        let escaped = parse_terminal_tool_dir(Some(".."), &roots);
+        assert!(
+            escaped
+                .as_ref()
+                .is_err_and(|e| e.contains("outside authorized workspace roots")),
+            "expected workspace boundary error, got {escaped:?}"
+        );
+
+        if let Some(home) = crate::safety::general_workspace_fallback_dir() {
+            assert_eq!(parse_terminal_tool_dir(None, &[]).unwrap(), home);
+            assert_eq!(
+                parse_terminal_tool_dir(Some("Desktop"), &[]).unwrap(),
+                home.join("Desktop")
+            );
+        }
+        let abs = std::env::temp_dir();
+        assert_eq!(
+            parse_terminal_tool_dir(Some(abs.to_str().unwrap()), &[]).unwrap(),
+            crate::safety::normalize_lexical(&abs)
+        );
     }
 }

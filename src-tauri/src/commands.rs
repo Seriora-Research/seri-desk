@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use seri_core::{InterruptResponse, QueuedMessage, SendEarlyResult, TrajectoryConfig, TurnEvent};
 use seri_extensions::{
@@ -32,6 +33,7 @@ use seri_tools::{
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -410,32 +412,61 @@ pub async fn prune_orphan_worktrees(state: State<'_, AppState>) -> Result<u32, S
     run_blocking(&state, move |state| prune_orphan_worktrees_impl(&state)).await
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    state.turns.cancel_session(&id);
-    state.message_queue.clear_session(&id);
-    state.interrupts.cancel_session(&id).await;
-    state.set_compaction_hold(&id, None);
-    state.stop_browser_screencast_task(&id).await;
-    state.browser.close_session(&id).await;
-    state.terminals.close_for_session(&id).await;
-    run_blocking(&state, move |state| {
-        cleanup_session_worktree_best_effort(&state, &id);
-        delete_session_permission_mode(&state.db, &id);
-        if state
-            .db
-            .delete_session(&id)
-            .map_err(|err| err.to_string())?
-        {
-            state
-                .artifacts
-                .delete_session_artifacts(&id)
-                .map_err(|err| err.to_string())?;
+pub(crate) async fn delete_session_impl(state: &AppState, id: &str) -> Result<(), String> {
+    let target_id = id.trim().to_string();
+    let child_ids = {
+        let app_state = state.clone();
+        let tid = target_id.clone();
+        tokio::task::spawn_blocking(move || {
+            app_state
+                .db
+                .list_all_child_integration_thread_ids(&tid)
+                .map_err(|err| err.to_string())
+        })
+        .await
+        .map_err(|err| format!("Background task failed: {err}"))??
+    };
+
+    let mut sessions_to_delete = child_ids;
+    sessions_to_delete.push(target_id);
+
+    for sid in &sessions_to_delete {
+        state.turns.cancel_session(sid);
+        state.message_queue.clear_session(sid);
+        state.interrupts.cancel_session(sid).await;
+        state.set_compaction_hold(sid, None);
+        state.stop_browser_screencast_task(sid).await;
+        state.browser.close_session(sid).await;
+        state.terminals.close_for_session(sid).await;
+    }
+
+    let app_state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        for sid in &sessions_to_delete {
+            cleanup_session_worktree_best_effort(&app_state, sid);
+            delete_session_permission_mode(&app_state.db, sid);
+            let _ = app_state.db.delete_schedules_for_target_session(sid);
+            if app_state
+                .db
+                .delete_session(sid)
+                .map_err(|err| err.to_string())?
+            {
+                app_state
+                    .artifacts
+                    .delete_session_artifacts(sid)
+                    .map_err(|err| err.to_string())?;
+            }
         }
         Ok(())
     })
     .await
+    .map_err(|err| format!("Background task failed: {err}"))?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    delete_session_impl(&state, &id).await
 }
 
 #[tauri::command]
@@ -1324,7 +1355,9 @@ const BLOCKED_OS_OPEN_EXTENSIONS: &[&str] = &[
 ];
 
 const ALLOWED_DATA_DIR_OS_OPEN_SUBDIRS: &[&str] = &["memories", "artifacts", "exports"];
+const IMAGE_PREVIEW_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
 const MAX_FILE_PREVIEW_BYTES: usize = 1_048_576;
+const MAX_IMAGE_PREVIEW_BYTES: usize = 20 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -1339,6 +1372,108 @@ pub struct WorkspaceFilePreview {
     pub size_bytes: u32,
     pub truncated: bool,
     pub is_binary: bool,
+    #[serde(default)]
+    pub image_mime: Option<String>,
+    #[serde(default)]
+    pub image_data_url: Option<String>,
+}
+
+fn strip_windows_verbatim_prefix(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy().to_string();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
+fn is_image_extension(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| IMAGE_PREVIEW_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn read_verified_image_bytes(
+    canonical: &std::path::Path,
+) -> Result<(&'static str, Vec<u8>), String> {
+    if !is_image_extension(canonical) {
+        return Err("File is not a supported image format.".to_string());
+    }
+    let meta = std::fs::metadata(canonical)
+        .map_err(|err| format!("Failed reading image metadata: {err}"))?;
+    if meta.len() > MAX_IMAGE_PREVIEW_BYTES as u64 {
+        return Err(format!(
+            "Image exceeds maximum preview size of {} MB.",
+            MAX_IMAGE_PREVIEW_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(canonical).map_err(|err| {
+        format!(
+            "Failed reading image '{}': {err}",
+            strip_windows_verbatim_prefix(canonical)
+        )
+    })?;
+    let mime = seri_storage::artifacts::sniff_image_mime(&bytes).ok_or_else(|| {
+        format!(
+            "'{}' is not a valid PNG, JPEG, GIF, or WebP image.",
+            strip_windows_verbatim_prefix(canonical)
+        )
+    })?;
+    Ok((mime, bytes))
+}
+
+fn normalize_local_path_input(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(parsed) = Url::parse(trimmed) {
+        if parsed.scheme().eq_ignore_ascii_case("file") {
+            if let Ok(pb) = parsed.to_file_path() {
+                return pb.to_string_lossy().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn push_unique_root(roots: &mut Vec<std::path::PathBuf>, candidate: std::path::PathBuf) {
+    let canon = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+    if !roots.iter().any(|existing| existing == &canon) {
+        roots.push(canon);
+    }
+}
+
+fn collect_user_media_roots(extra_roots: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    for extra in extra_roots {
+        push_unique_root(&mut roots, extra.clone());
+    }
+    push_unique_root(&mut roots, std::env::temp_dir());
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from);
+    if let Some(home_dir) = home {
+        for sub in ["Pictures", "Downloads", "Desktop", "Documents", "OneDrive"] {
+            let p = home_dir.join(sub);
+            if p.exists() {
+                push_unique_root(&mut roots, p);
+            }
+        }
+    }
+    roots
+}
+
+fn app_user_media_roots(app: &AppHandle) -> Vec<std::path::PathBuf> {
+    let resolver = app.path();
+    let mut out = Vec::new();
+    for dir in [
+        resolver.picture_dir(),
+        resolver.download_dir(),
+        resolver.desktop_dir(),
+        resolver.document_dir(),
+        resolver.temp_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.push(dir);
+    }
+    out
 }
 
 fn collect_authorized_file_roots(
@@ -1371,6 +1506,18 @@ fn collect_authorized_file_roots(
     }
 
     (preferred, all_allowed)
+}
+
+fn collect_authorized_image_roots(
+    state: &AppState,
+    preferred_project_id: Option<&str>,
+    extra_roots: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
+    let (_, mut roots) = collect_authorized_file_roots(state, preferred_project_id);
+    for media_root in collect_user_media_roots(extra_roots) {
+        push_unique_root(&mut roots, media_root);
+    }
+    roots
 }
 
 fn detect_preview_language(path: &std::path::Path) -> String {
@@ -1410,17 +1557,29 @@ fn detect_preview_language(path: &std::path::Path) -> String {
         Some("java") => "java",
         Some("c" | "h") => "c",
         Some("cpp" | "cc" | "cxx" | "hpp") => "cpp",
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif") => "image",
         _ => "text",
     }
     .to_string()
 }
 
+#[cfg(test)]
 pub(crate) fn read_workspace_file_preview_impl(
     state: &AppState,
     project_id: Option<&str>,
     raw_path: &str,
 ) -> Result<WorkspaceFilePreview, String> {
-    let trimmed = raw_path.trim();
+    read_workspace_file_preview_with_roots(state, project_id, raw_path, &[])
+}
+
+fn read_workspace_file_preview_with_roots(
+    state: &AppState,
+    project_id: Option<&str>,
+    raw_path: &str,
+    extra_image_roots: &[std::path::PathBuf],
+) -> Result<WorkspaceFilePreview, String> {
+    let normalized_raw = normalize_local_path_input(raw_path);
+    let trimmed = normalized_raw.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err("File path cannot be empty.".to_string());
     }
@@ -1446,20 +1605,85 @@ pub(crate) fn read_workspace_file_preview_impl(
             .ok_or_else(|| format!("File '{trimmed}' was not found in the active workspace."))?
     };
 
+    let clean_abs = strip_windows_verbatim_prefix(&canonical);
+
     if !canonical.exists() {
-        return Err(format!("File '{}' does not exist.", canonical.display()));
+        return Err(format!("File '{clean_abs}' does not exist."));
     }
     if canonical.is_dir() {
+        return Err(format!("'{clean_abs}' is a directory, not a file."));
+    }
+
+    let inside_workspace = seri_tools::safety::is_inside_roots(&canonical, &all_allowed);
+    let image_roots = if !inside_workspace && is_image_extension(&canonical) {
+        Some(collect_authorized_image_roots(
+            state,
+            project_id,
+            extra_image_roots,
+        ))
+    } else {
+        None
+    };
+
+    let allowed_as_media_image = image_roots
+        .as_ref()
+        .is_some_and(|roots| seri_tools::safety::is_inside_roots(&canonical, roots));
+
+    if !inside_workspace && !allowed_as_media_image {
         return Err(format!(
-            "'{}' is a directory, not a file.",
-            canonical.display()
+            "Refusing to read '{clean_abs}' outside authorized project workspaces."
         ));
     }
-    if !seri_tools::safety::is_inside_roots(&canonical, &all_allowed) {
-        return Err(format!(
-            "Refusing to read '{}' outside authorized project workspaces.",
-            canonical.display()
-        ));
+
+    let file_name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(trimmed)
+        .to_string();
+
+    let mut matched_root: Option<&std::path::PathBuf> = None;
+    for root in preferred_roots.iter().chain(all_allowed.iter()) {
+        if canonical.starts_with(root) {
+            matched_root = Some(root);
+            break;
+        }
+    }
+    let root_name = matched_root
+        .and_then(|r| r.file_name())
+        .and_then(|n| n.to_str())
+        .map(str::to_string);
+    let relative_path = matched_root
+        .and_then(|r| canonical.strip_prefix(r).ok())
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| clean_abs.replace('\\', "/"));
+
+    if is_image_extension(&canonical) {
+        match read_verified_image_bytes(&canonical) {
+            Ok((mime, bytes)) => {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                return Ok(WorkspaceFilePreview {
+                    path: clean_abs,
+                    relative_path,
+                    root_name,
+                    file_name,
+                    language: "image".to_string(),
+                    content: String::new(),
+                    line_count: 0,
+                    size_bytes: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+                    truncated: false,
+                    is_binary: true,
+                    image_mime: Some(mime.to_string()),
+                    image_data_url: Some(format!("data:{mime};base64,{b64}")),
+                });
+            }
+            Err(err) if !inside_workspace => {
+                // Reject spoofed non-image files outside authorized project workspaces.
+                return Err(err);
+            }
+            Err(_) => {
+                // Inside an authorized project workspace, fall back to standard preview handling.
+            }
+        }
     }
 
     let meta = std::fs::metadata(&canonical)
@@ -1468,7 +1692,7 @@ pub(crate) fn read_workspace_file_preview_impl(
 
     use std::io::Read as _;
     let mut file = std::fs::File::open(&canonical)
-        .map_err(|err| format!("Failed opening file '{}': {err}", canonical.display()))?;
+        .map_err(|err| format!("Failed opening file '{clean_abs}': {err}"))?;
     let mut buf = Vec::with_capacity(
         usize::try_from(total_size)
             .unwrap_or(MAX_FILE_PREVIEW_BYTES)
@@ -1477,7 +1701,7 @@ pub(crate) fn read_workspace_file_preview_impl(
     file.by_ref()
         .take((MAX_FILE_PREVIEW_BYTES + 1) as u64)
         .read_to_end(&mut buf)
-        .map_err(|err| format!("Failed reading file '{}': {err}", canonical.display()))?;
+        .map_err(|err| format!("Failed reading file '{clean_abs}': {err}"))?;
 
     let truncated = buf.len() > MAX_FILE_PREVIEW_BYTES;
     if truncated {
@@ -1500,34 +1724,7 @@ pub(crate) fn read_workspace_file_preview_impl(
         (normalized, count)
     };
 
-    let mut matched_root: Option<&std::path::PathBuf> = None;
-    for root in preferred_roots.iter().chain(all_allowed.iter()) {
-        if canonical.starts_with(root) {
-            matched_root = Some(root);
-            break;
-        }
-    }
-
-    let root_name = matched_root
-        .and_then(|r| r.file_name())
-        .and_then(|n| n.to_str())
-        .map(str::to_string);
-    let relative_path = matched_root
-        .and_then(|r| canonical.strip_prefix(r).ok())
-        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|| canonical.to_string_lossy().replace('\\', "/"));
-    let file_name = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(trimmed)
-        .to_string();
     let language = detect_preview_language(&canonical);
-
-    // Strip Windows extended-length verbatim prefix (\\?\) for clean UI display/copy.
-    let clean_abs = {
-        let s = canonical.to_string_lossy().to_string();
-        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
-    };
 
     Ok(WorkspaceFilePreview {
         path: clean_abs,
@@ -1540,35 +1737,50 @@ pub(crate) fn read_workspace_file_preview_impl(
         size_bytes: u32::try_from(total_size).unwrap_or(u32::MAX),
         truncated,
         is_binary,
+        image_mime: None,
+        image_data_url: None,
     })
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn read_workspace_file_preview(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: Option<String>,
     path: String,
 ) -> Result<WorkspaceFilePreview, String> {
+    let extra_roots = app_user_media_roots(&app);
     run_blocking(&state, move |state| {
-        read_workspace_file_preview_impl(&state, project_id.as_deref(), &path)
+        read_workspace_file_preview_with_roots(&state, project_id.as_deref(), &path, &extra_roots)
     })
     .await
 }
 
+#[cfg(test)]
 pub(crate) fn validate_open_path_in_os(
     state: &AppState,
     path: &str,
 ) -> Result<std::path::PathBuf, String> {
-    let trimmed = path.trim();
+    validate_open_path_in_os_with_roots(state, path, &[])
+}
+
+fn validate_open_path_in_os_with_roots(
+    state: &AppState,
+    path: &str,
+    extra_image_roots: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, String> {
+    let normalized = normalize_local_path_input(path);
+    let trimmed = normalized.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err("Path cannot be empty.".to_string());
     }
     let candidate = std::path::PathBuf::from(trimmed);
     let canonical = std::fs::canonicalize(&candidate)
         .map_err(|err| format!("Cannot open path '{}': {err}", candidate.display()))?;
+    let clean_abs = strip_windows_verbatim_prefix(&canonical);
     if !canonical.exists() {
-        return Err(format!("Path '{}' does not exist.", canonical.display()));
+        return Err(format!("Path '{clean_abs}' does not exist."));
     }
 
     if let Some(ext) = canonical
@@ -1583,38 +1795,23 @@ pub(crate) fn validate_open_path_in_os(
         }
     }
 
-    let mut allowed_roots: Vec<std::path::PathBuf> = Vec::new();
-    let base_data_dir =
-        std::fs::canonicalize(&state.data_dir).unwrap_or_else(|_| state.data_dir.clone());
-    for subdir in ALLOWED_DATA_DIR_OS_OPEN_SUBDIRS {
-        let sub = base_data_dir.join(subdir);
-        if let Ok(canon) = std::fs::canonicalize(&sub) {
-            allowed_roots.push(canon);
-        } else {
-            allowed_roots.push(sub);
-        }
+    let (_, allowed_roots) = collect_authorized_file_roots(state, None);
+    if seri_tools::safety::is_inside_roots(&canonical, &allowed_roots) {
+        return Ok(canonical);
     }
-    if let Ok(projects) = state.db.list_projects(true) {
-        for project in projects {
-            for root in project.roots {
-                let pb = std::path::PathBuf::from(&root);
-                if let Ok(canon) = std::fs::canonicalize(&pb) {
-                    allowed_roots.push(canon);
-                } else {
-                    allowed_roots.push(pb);
-                }
-            }
+
+    if is_image_extension(&canonical) {
+        let image_roots = collect_authorized_image_roots(state, None, extra_image_roots);
+        if seri_tools::safety::is_inside_roots(&canonical, &image_roots)
+            && read_verified_image_bytes(&canonical).is_ok()
+        {
+            return Ok(canonical);
         }
     }
 
-    if !seri_tools::safety::is_inside_roots(&canonical, &allowed_roots) {
-        return Err(format!(
-            "Refusing to open path '{}' outside authorized project workspaces or Seri data directory.",
-            canonical.display()
-        ));
-    }
-
-    Ok(canonical)
+    Err(format!(
+        "Refusing to open path '{clean_abs}' outside authorized project workspaces or Seri data directory."
+    ))
 }
 
 #[tauri::command]
@@ -1624,8 +1821,11 @@ pub async fn open_path_in_os(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<(), String> {
-    let canonical =
-        run_blocking(&state, move |state| validate_open_path_in_os(&state, &path)).await?;
+    let extra_roots = app_user_media_roots(&app);
+    let canonical = run_blocking(&state, move |state| {
+        validate_open_path_in_os_with_roots(&state, &path, &extra_roots)
+    })
+    .await?;
     let disabled = std::env::var("SERI_DISABLE_BROWSER_OPEN")
         .map(|v| {
             let t = v.trim();
@@ -1635,9 +1835,156 @@ pub async fn open_path_in_os(
     if disabled {
         return Ok(());
     }
+    let clean = strip_windows_verbatim_prefix(&canonical);
     app.opener()
-        .open_path(canonical.to_string_lossy().as_ref(), None::<&str>)
+        .open_path(&clean, None::<&str>)
         .map_err(|err| format!("Failed to open path in OS: {err}"))
+}
+
+fn mime_default_extension(mime: &str) -> &'static str {
+    match mime.to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "bin",
+    }
+}
+
+pub(crate) fn resolve_downloadable_file_bytes(
+    state: &AppState,
+    project_id: Option<&str>,
+    source: &str,
+    suggested_name: Option<&str>,
+    extra_image_roots: &[std::path::PathBuf],
+) -> Result<(String, Vec<u8>), String> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Source path cannot be empty.".to_string());
+    }
+
+    if let Some((session_id, sha256)) = crate::state::parse_artifact_uri(trimmed) {
+        let (mime, bytes) = state
+            .artifacts
+            .read_artifact(&state.db, session_id, sha256)
+            .map_err(|err| format!("Artifact not found: {err}"))?;
+        let ext = mime_default_extension(&mime);
+        let fallback_name = format!("seri-image-{}.{ext}", &sha256[..8.min(sha256.len())]);
+        let name = suggested_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or(fallback_name);
+        return Ok((name, bytes));
+    }
+
+    let normalized = normalize_local_path_input(trimmed);
+    let raw_pb = std::path::PathBuf::from(normalized.trim());
+    let (preferred_roots, all_allowed) = collect_authorized_file_roots(state, project_id);
+
+    let canonical = if raw_pb.is_absolute() {
+        std::fs::canonicalize(&raw_pb)
+            .map_err(|err| format!("Cannot read file '{}': {err}", raw_pb.display()))?
+    } else {
+        let mut resolved = None;
+        for root in preferred_roots.iter().chain(all_allowed.iter()) {
+            let candidate = root.join(&raw_pb);
+            if let Ok(canon) = std::fs::canonicalize(&candidate) {
+                resolved = Some(canon);
+                break;
+            }
+        }
+        resolved.ok_or_else(|| format!("File '{trimmed}' was not found."))?
+    };
+
+    let clean_abs = strip_windows_verbatim_prefix(&canonical);
+    let inside_workspace = seri_tools::safety::is_inside_roots(&canonical, &all_allowed);
+    let bytes = if inside_workspace {
+        std::fs::read(&canonical)
+            .map_err(|err| format!("Failed reading file '{clean_abs}': {err}"))?
+    } else if is_image_extension(&canonical) {
+        let image_roots = collect_authorized_image_roots(state, project_id, extra_image_roots);
+        if !seri_tools::safety::is_inside_roots(&canonical, &image_roots) {
+            return Err(format!(
+                "Refusing to export '{clean_abs}' outside authorized project workspaces."
+            ));
+        }
+        let (_, img_bytes) = read_verified_image_bytes(&canonical)?;
+        img_bytes
+    } else {
+        return Err(format!(
+            "Refusing to export '{clean_abs}' outside authorized project workspaces."
+        ));
+    };
+
+    let default_name = suggested_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            canonical
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| "download".to_string());
+
+    Ok((default_name, bytes))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_local_file_as(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+    source: String,
+    suggested_name: Option<String>,
+) -> Result<Option<String>, String> {
+    let extra_roots = app_user_media_roots(&app);
+    let (default_name, bytes) = run_blocking(&state, move |state| {
+        resolve_downloadable_file_bytes(
+            &state,
+            project_id.as_deref(),
+            &source,
+            suggested_name.as_deref(),
+            &extra_roots,
+        )
+    })
+    .await?;
+
+    let app_for_dialog = app.clone();
+    let chosen = tokio::task::spawn_blocking(move || {
+        let mut dialog = app_for_dialog.dialog().file().set_file_name(&default_name);
+        if let Some(ext) = std::path::Path::new(&default_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+        {
+            dialog = dialog.add_filter(ext.to_ascii_uppercase(), &[ext]);
+        }
+        dialog.blocking_save_file()
+    })
+    .await
+    .map_err(|err| format!("Save dialog failed: {err}"))?;
+
+    let Some(file_path) = chosen else {
+        return Ok(None);
+    };
+    let dest = match file_path {
+        FilePath::Path(pb) => pb,
+        FilePath::Url(url) => url
+            .to_file_path()
+            .map_err(|_| "Unsupported destination URI from save dialog.".to_string())?,
+    };
+
+    let dest_clone = dest.clone();
+    tokio::task::spawn_blocking(move || seri_storage::fs::atomic_write(&dest_clone, &bytes))
+        .await
+        .map_err(|err| format!("Failed saving file: {err}"))?
+        .map_err(|err| format!("Failed writing file: {err}"))?;
+
+    Ok(Some(strip_windows_verbatim_prefix(&dest)))
 }
 
 #[tauri::command]

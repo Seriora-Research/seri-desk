@@ -20,14 +20,14 @@ use seri_storage::Database;
 use tauri::AppHandle;
 
 use crate::chat::{
-    attach_session_image_impl, cancel_turn_impl, cleanup_session_worktree_best_effort,
-    compact_session_impl, create_agent_session_impl, enqueue_chat_message_impl, fork_session_impl,
-    generate_session_title_impl, list_checkpoints_impl, list_queued_messages_impl,
-    list_session_mail_activity_impl, list_session_mail_impl, load_session_transcript_impl,
-    pop_next_queued_message_impl, remove_queued_message_impl, resolve_interrupt_impl,
-    send_chat_message_impl, send_queued_message_early_impl, send_session_mail_impl,
-    update_queued_message_impl, update_session_title_impl, CreateAgentSessionRequest,
-    EnqueueChatMessageInput, GenerateSessionTitleInput, SendChatInput, SendSessionMailRequest,
+    attach_session_image_impl, cancel_turn_impl, compact_session_impl, create_agent_session_impl,
+    enqueue_chat_message_impl, fork_session_impl, generate_session_title_impl,
+    list_checkpoints_impl, list_queued_messages_impl, list_session_mail_activity_impl,
+    list_session_mail_impl, load_session_transcript_impl, pop_next_queued_message_impl,
+    remove_queued_message_impl, resolve_interrupt_impl, send_chat_message_impl,
+    send_queued_message_early_impl, send_session_mail_impl, update_queued_message_impl,
+    update_session_title_impl, CreateAgentSessionRequest, EnqueueChatMessageInput,
+    GenerateSessionTitleInput, SendChatInput, SendSessionMailRequest,
 };
 use crate::commands::{
     app_info, get_model_visibility_impl, list_catalog_models_impl, UpdateSessionRouteInput,
@@ -45,9 +45,7 @@ use crate::extensions::{
     list_plugins_impl, list_session_plans_impl, reject_review_proposal_impl,
     save_memory_content_impl,
 };
-use crate::permissions::{
-    delete_session_permission_mode, get_permission_policy_impl, get_session_permission_mode_impl,
-};
+use crate::permissions::{get_permission_policy_impl, get_session_permission_mode_impl};
 use crate::recovery::get_recovery_state_impl;
 use crate::settings::{get_subagent_role_routes_impl, get_web_search_config_impl};
 use crate::state::AppState;
@@ -152,8 +150,11 @@ impl RemoteHostBridge for AppRemoteHostBridge {
 
         if let Some(ref handle) = self.app_handle {
             if let Some(asset) = handle.asset_resolver().get(normalized.to_string()) {
+                let mime = known_mime_from_path(normalized)
+                    .map(str::to_string)
+                    .unwrap_or(asset.mime_type);
                 return Some(StaticAsset {
-                    mime: asset.mime_type,
+                    mime,
                     bytes: asset.bytes,
                 });
             }
@@ -198,29 +199,35 @@ impl RemoteHostBridge for AppRemoteHostBridge {
     }
 }
 
-fn mime_from_path(path: &str) -> &'static str {
+fn known_mime_from_path(path: &str) -> Option<&'static str> {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".html") {
-        "text/html; charset=utf-8"
+        Some("text/html; charset=utf-8")
     } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
-        "application/javascript; charset=utf-8"
+        Some("application/javascript; charset=utf-8")
     } else if lower.ends_with(".css") {
-        "text/css; charset=utf-8"
-    } else if lower.ends_with(".webmanifest") || lower.ends_with(".json") {
-        "application/manifest+json; charset=utf-8"
+        Some("text/css; charset=utf-8")
+    } else if lower.ends_with(".webmanifest") {
+        Some("application/manifest+json; charset=utf-8")
+    } else if lower.ends_with(".json") {
+        Some("application/json; charset=utf-8")
     } else if lower.ends_with(".svg") {
-        "image/svg+xml"
+        Some("image/svg+xml")
     } else if lower.ends_with(".png") {
-        "image/png"
+        Some("image/png")
     } else if lower.ends_with(".ico") {
-        "image/x-icon"
+        Some("image/x-icon")
     } else if lower.ends_with(".woff2") {
-        "font/woff2"
+        Some("font/woff2")
     } else if lower.ends_with(".woff") {
-        "font/woff"
+        Some("font/woff")
     } else {
-        "application/octet-stream"
+        None
     }
+}
+
+fn mime_from_path(path: &str) -> &'static str {
+    known_mime_from_path(path).unwrap_or("application/octet-stream")
 }
 
 fn to_json<T: Serialize>(value: T) -> Result<Value, String> {
@@ -324,23 +331,7 @@ async fn dispatch_remote_rpc(
         }
         "delete_session" => {
             let id: String = req_field(&params, "id")?;
-            state.turns.cancel_session(&id);
-            state.message_queue.clear_session(&id);
-            state.interrupts.cancel_session(&id).await;
-            state.set_compaction_hold(&id, None);
-            state.stop_browser_screencast_task(&id).await;
-            state.browser.close_session(&id).await;
-            blocking(&state, move |s| {
-                cleanup_session_worktree_best_effort(&s, &id);
-                delete_session_permission_mode(&s.db, &id);
-                if s.db.delete_session(&id).map_err(|err| err.to_string())? {
-                    s.artifacts
-                        .delete_session_artifacts(&id)
-                        .map_err(|err| err.to_string())?;
-                }
-                Ok(())
-            })
-            .await?;
+            crate::commands::delete_session_impl(&state, &id).await?;
             Ok(Value::Null)
         }
         "load_session_transcript" => {
@@ -913,5 +904,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(created["title"], "Phone chat");
+    }
+
+    #[test]
+    fn known_mime_from_path_returns_correct_pwa_content_types() {
+        assert_eq!(
+            known_mime_from_path("manifest.webmanifest"),
+            Some("application/manifest+json; charset=utf-8")
+        );
+        assert_eq!(
+            known_mime_from_path("sw.js"),
+            Some("application/javascript; charset=utf-8")
+        );
+        assert_eq!(
+            known_mime_from_path("icon-maskable-512.png"),
+            Some("image/png")
+        );
+        assert_eq!(
+            known_mime_from_path("data.json"),
+            Some("application/json; charset=utf-8")
+        );
+        assert_eq!(known_mime_from_path("README"), None);
     }
 }

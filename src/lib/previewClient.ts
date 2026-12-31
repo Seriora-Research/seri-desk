@@ -240,6 +240,11 @@ export interface PreviewSeed {
   ) => RestoreOutcome | Promise<RestoreOutcome>;
   onUndoLastCheckpoint?: (sessionId: string) => RestoreOutcome | Promise<RestoreOutcome>;
   onOpenPathInOs?: (path: string) => void | Promise<void>;
+  onSaveLocalFileAs?: (
+    projectId: string | null,
+    source: string,
+    suggestedName: string | null,
+  ) => string | null | Promise<string | null>;
   workspaceFiles?: Record<string, string | WorkspaceFilePreview>;
   plansBySession?: Record<string, PlanRecord_Serialize[]>;
   todosBySession?: Record<string, TodoItem[]>;
@@ -1042,7 +1047,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       todos: (todosBySession.get(sessionId) ?? []).map((t) => ({ ...t })),
       compactWindowStart: windowStart,
       estimatedWindowTokens: estimatePreviewTokens(sessionMessages, windowStart),
-      permissionMode: sessionPermissionModes.get(sessionId) ?? null,
+      permissionMode: resolveEffectiveSessionMode(sessionId),
     };
   };
 
@@ -1453,6 +1458,18 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
   for (const [pid, pol] of Object.entries(seed.projectPermissionPolicies ?? {})) {
     projectPermissionPolicies.set(pid, clonePolicy(pol));
   }
+  const resolveEffectiveSessionMode = (sid: string): PermissionMode | null => {
+    const trimmed = sid.trim();
+    if (trimmed.length === 0) return null;
+    const direct = sessionPermissionModes.get(trimmed);
+    if (direct) return direct;
+    const session = sessions.get(trimmed);
+    if (session?.integrationThread?.kind === "bridge" && session.parentSessionId) {
+      return sessionPermissionModes.get(session.parentSessionId) ?? null;
+    }
+    return null;
+  };
+
   const sessionPermissionModes = new Map<string, PermissionMode>();
 
   const checkpointsBySession = new Map<string, CheckpointRecord[]>();
@@ -3437,6 +3454,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         correlationId: nextId("corr"),
         body: input.body.trim(),
         contextRefs: input.contextRefs ?? [],
+        isTainted: false,
         status: "unread",
         createdAtMs: now,
         deliveredAtMs: null,
@@ -3524,16 +3542,24 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       return 0;
     },
     async deleteSession(id) {
-      activeTurnControllers.get(id)?.abort();
-      activeTurnControllers.delete(id);
-      activeTurnEventForwarders.delete(id);
-      queuedMessagesBySession.delete(id);
-      compactWindowStarts.delete(id);
-      sessionPermissionModes.delete(id);
-      sessions.delete(id);
-      for (const key of Array.from(attachedImages.keys())) {
-        if (key.startsWith(`${id}::`)) {
-          attachedImages.delete(key);
+      const idsToDelete = [
+        ...Array.from(sessions.values())
+          .filter((s) => s.integrationThread != null && s.parentSessionId === id)
+          .map((s) => s.id),
+        id,
+      ];
+      for (const sid of idsToDelete) {
+        activeTurnControllers.get(sid)?.abort();
+        activeTurnControllers.delete(sid);
+        activeTurnEventForwarders.delete(sid);
+        queuedMessagesBySession.delete(sid);
+        compactWindowStarts.delete(sid);
+        sessionPermissionModes.delete(sid);
+        sessions.delete(sid);
+        for (const key of Array.from(attachedImages.keys())) {
+          if (key.startsWith(`${sid}::`)) {
+            attachedImages.delete(key);
+          }
         }
       }
       for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
@@ -4856,8 +4882,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       return clonePolicy(globalPermissionPolicy);
     },
     async getSessionPermissionMode(sessionId) {
-      const sid = sessionId.trim();
-      return sid.length > 0 ? (sessionPermissionModes.get(sid) ?? null) : null;
+      return resolveEffectiveSessionMode(sessionId);
     },
     async setSessionPermissionMode(sessionId, mode) {
       const sid = sessionId.trim();
@@ -4968,6 +4993,12 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     async openPathInOs(path) {
       await seed.onOpenPathInOs?.(path);
     },
+    async saveLocalFileAs(projectId, source, suggestedName = null) {
+      if (seed.onSaveLocalFileAs) {
+        return seed.onSaveLocalFileAs(projectId, source, suggestedName ?? null);
+      }
+      return suggestedName ?? source.split(/[\\/]/).pop() ?? "download";
+    },
     async readWorkspaceFilePreview(_projectId, rawPath) {
       const normalized = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
       const stripped = normalized.replace(/^\/+/, "");
@@ -5016,6 +5047,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         sizeBytes: content.length,
         truncated: false,
         isBinary: false,
+        imageMime: null,
+        imageDataUrl: null,
       };
     },
     async listSessionPlans(sessionId) {
@@ -8004,17 +8037,25 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         authorizeUrl: `https://auth.example.test/${input.connectorId}`,
       });
       const now = Date.now();
-      const id = `conn-acc-${connectorSeq++}`;
       const authKind =
         input.authModeId === "public-mcp"
           ? "public-mcp"
           : input.authModeId === "oauth-pkce"
             ? "oauth-pkce"
             : "mcp-oauth";
+      const label = input.label?.trim() || desc.displayName;
+      const existing = Array.from(connectorAccounts.values()).find(
+        (acc) =>
+          acc.connectorId === input.connectorId &&
+          acc.authKind === authKind &&
+          (authKind === "public-mcp" ||
+            acc.label.trim().toLowerCase() === label.trim().toLowerCase()),
+      );
+      const id = existing ? existing.id : `conn-acc-${connectorSeq++}`;
       const account: ConnectorAccountView_Serialize = {
         id,
         connectorId: input.connectorId,
-        label: input.label?.trim() || desc.displayName,
+        label: existing ? existing.label : label,
         authKind,
         maskedHint:
           authKind === "public-mcp"
@@ -8024,28 +8065,34 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
               : "OAuth 2.1 (CIMD)",
         externalIdentityJson: JSON.stringify({
           displayName: `${desc.displayName} (3 tools)`,
-          workspaceName: input.label?.trim() || desc.displayName,
+          workspaceName: existing ? existing.label : label,
         }),
         configJson: JSON.stringify({ readOnly: Boolean(input.readOnly) }),
         enabled: true,
         status: "connected",
         lastError: null,
-        createdAtMs: now,
+        createdAtMs: existing ? existing.createdAtMs : now,
         updatedAtMs: now,
       };
       connectorAccounts.set(id, account);
-      const bindingId = `conn-bind-${connectorSeq++}`;
-      connectorBindings.set(bindingId, {
-        id: bindingId,
-        accountId: id,
-        projectId: input.projectId?.trim() || GENERAL_PROJECT_ID,
-        kind: "tools",
-        enabled: true,
-        externalScopeJson: "{}",
-        routingPolicyJson: "{}",
-        createdAtMs: now,
-        updatedAtMs: now,
-      });
+      const targetProject = input.projectId?.trim() || GENERAL_PROJECT_ID;
+      const hasBinding = Array.from(connectorBindings.values()).some(
+        (b) => b.accountId === id && b.projectId === targetProject && b.kind === "tools",
+      );
+      if (!hasBinding) {
+        const bindingId = `conn-bind-${connectorSeq++}`;
+        connectorBindings.set(bindingId, {
+          id: bindingId,
+          accountId: id,
+          projectId: targetProject,
+          kind: "tools",
+          enabled: true,
+          externalScopeJson: "{}",
+          routingPolicyJson: "{}",
+          createdAtMs: now,
+          updatedAtMs: now,
+        });
+      }
       emitConnectorStatus({
         accountId: id,
         connectorId: account.connectorId,
@@ -8065,13 +8112,21 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const firstSecret = Object.values(input.secrets ?? {}).find((v) => v && v.trim().length > 0);
       if (!firstSecret) throw new Error("At least one secret credential value is required.");
       const now = Date.now();
-      const id = `conn-acc-${connectorSeq++}`;
+      const maskedHint = `${firstSecret.slice(0, 4)}••••${firstSecret.slice(-4)}`;
+      const existing = Array.from(connectorAccounts.values()).find(
+        (acc) =>
+          acc.connectorId === input.connectorId &&
+          acc.authKind !== "public-mcp" &&
+          acc.authKind !== "mcp-oauth" &&
+          acc.maskedHint === maskedHint,
+      );
+      const id = existing ? existing.id : `conn-acc-${connectorSeq++}`;
       const account: ConnectorAccountView_Serialize = {
         id,
         connectorId: input.connectorId,
-        label: input.label?.trim() || desc.displayName,
-        authKind: input.authModeId,
-        maskedHint: `${firstSecret.slice(0, 4)}••••${firstSecret.slice(-4)}`,
+        label: existing ? existing.label : input.label?.trim() || desc.displayName,
+        authKind: existing ? existing.authKind : input.authModeId,
+        maskedHint,
         externalIdentityJson: JSON.stringify({
           displayName: `${desc.displayName} (2 tools)`,
         }),
@@ -8079,22 +8134,28 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         enabled: true,
         status: "connected",
         lastError: null,
-        createdAtMs: now,
+        createdAtMs: existing ? existing.createdAtMs : now,
         updatedAtMs: now,
       };
       connectorAccounts.set(id, account);
-      const bindingId = `conn-bind-${connectorSeq++}`;
-      connectorBindings.set(bindingId, {
-        id: bindingId,
-        accountId: id,
-        projectId: input.projectId?.trim() || GENERAL_PROJECT_ID,
-        kind: "tools",
-        enabled: true,
-        externalScopeJson: "{}",
-        routingPolicyJson: "{}",
-        createdAtMs: now,
-        updatedAtMs: now,
-      });
+      const targetProject = input.projectId?.trim() || GENERAL_PROJECT_ID;
+      const hasBinding = Array.from(connectorBindings.values()).some(
+        (b) => b.accountId === id && b.projectId === targetProject && b.kind === "tools",
+      );
+      if (!hasBinding) {
+        const bindingId = `conn-bind-${connectorSeq++}`;
+        connectorBindings.set(bindingId, {
+          id: bindingId,
+          accountId: id,
+          projectId: targetProject,
+          kind: "tools",
+          enabled: true,
+          externalScopeJson: "{}",
+          routingPolicyJson: "{}",
+          createdAtMs: now,
+          updatedAtMs: now,
+        });
+      }
       emitConnectorStatus({
         accountId: id,
         connectorId: account.connectorId,
@@ -8107,34 +8168,50 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const desc = connectorDescriptors.find((d) => d.id === input.connectorId);
       if (!desc) throw new Error(`Unknown connector '${input.connectorId}'`);
       const now = Date.now();
-      const id = `conn-acc-${connectorSeq++}`;
+      const existing = Array.from(connectorAccounts.values()).find(
+        (acc) =>
+          acc.connectorId === input.connectorId &&
+          acc.authKind !== "public-mcp" &&
+          acc.authKind !== "mcp-oauth" &&
+          acc.maskedHint === "gho_••••9999",
+      );
+      const id = existing ? existing.id : `conn-acc-${connectorSeq++}`;
       const account: ConnectorAccountView_Serialize = {
         id,
         connectorId: input.connectorId,
-        label: input.label?.trim() || "GitHub CLI",
-        authKind: input.authModeId,
+        label: existing ? existing.label : input.label?.trim() || "GitHub CLI",
+        authKind: existing ? existing.authKind : input.authModeId,
         maskedHint: "gho_••••9999",
-        externalIdentityJson: JSON.stringify({ displayName: "GitHub (4 tools)" }),
+        externalIdentityJson: JSON.stringify({
+          externalId: "github:preview-user",
+          displayName: "GitHub (4 tools)",
+        }),
         configJson: "{}",
         enabled: true,
         status: "connected",
         lastError: null,
-        createdAtMs: now,
+        createdAtMs: existing ? existing.createdAtMs : now,
         updatedAtMs: now,
       };
       connectorAccounts.set(id, account);
-      const bindingId = `conn-bind-${connectorSeq++}`;
-      connectorBindings.set(bindingId, {
-        id: bindingId,
-        accountId: id,
-        projectId: input.projectId?.trim() || GENERAL_PROJECT_ID,
-        kind: "tools",
-        enabled: true,
-        externalScopeJson: "{}",
-        routingPolicyJson: "{}",
-        createdAtMs: now,
-        updatedAtMs: now,
-      });
+      const targetProject = input.projectId?.trim() || GENERAL_PROJECT_ID;
+      const hasBinding = Array.from(connectorBindings.values()).some(
+        (b) => b.accountId === id && b.projectId === targetProject && b.kind === "tools",
+      );
+      if (!hasBinding) {
+        const bindingId = `conn-bind-${connectorSeq++}`;
+        connectorBindings.set(bindingId, {
+          id: bindingId,
+          accountId: id,
+          projectId: targetProject,
+          kind: "tools",
+          enabled: true,
+          externalScopeJson: "{}",
+          routingPolicyJson: "{}",
+          createdAtMs: now,
+          updatedAtMs: now,
+        });
+      }
       emitConnectorStatus({
         accountId: id,
         connectorId: account.connectorId,
@@ -8291,6 +8368,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         allowedChannelIds?: string[];
         implicitPrivateOwner?: boolean;
         remoteApprovalsEnabled?: boolean;
+        respectChatPermissions?: boolean;
       } = {};
       if (existing) {
         try {
@@ -8325,6 +8403,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           allowedChannelIds: nextChannels,
           implicitPrivateOwner: Boolean(prevPolicy.implicitPrivateOwner),
           remoteApprovalsEnabled: prevPolicy.remoteApprovalsEnabled !== false,
+          respectChatPermissions: prevPolicy.respectChatPermissions !== false,
         }),
         createdAtMs: existing?.createdAtMs ?? now,
         updatedAtMs: now,

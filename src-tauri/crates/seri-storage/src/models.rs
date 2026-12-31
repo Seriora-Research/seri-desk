@@ -527,6 +527,8 @@ pub struct SessionMailRecord {
     pub correlation_id: Option<String>,
     pub body: String,
     pub context_refs: Vec<MailboxContextRef>,
+    #[serde(default)]
+    pub is_tainted: bool,
     pub status: MailboxMessageStatus,
     #[specta(type = Number)]
     pub created_at_ms: i64,
@@ -547,6 +549,8 @@ pub struct NewSessionMailInput {
     pub correlation_id: Option<String>,
     pub body: String,
     pub context_refs: Vec<MailboxContextRef>,
+    #[serde(default)]
+    pub is_tainted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

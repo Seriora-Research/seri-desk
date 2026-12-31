@@ -232,11 +232,13 @@ export function buildMergedTranscriptItems(
     const reasoningParts: string[] = [];
 
     for (const msg of pendingAssistantRun) {
-      for (const part of msg.parts) {
-        if (part.type === "text" && part.text.trim().length > 0) {
-          textChunks.push(part.text);
-        } else if (part.type === "artifactImage") {
-          images.push(part);
+      if (msg.role === "assistant") {
+        for (const part of msg.parts) {
+          if (part.type === "text" && part.text.trim().length > 0) {
+            textChunks.push(part.text);
+          } else if (part.type === "artifactImage") {
+            images.push(part);
+          }
         }
       }
       const meta = sessionTurnMeta[msg.seq];

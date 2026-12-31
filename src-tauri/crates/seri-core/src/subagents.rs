@@ -1258,9 +1258,8 @@ fn strip_parent_interactive_overlays(parent_system: &str) -> String {
         }
         if trimmed.starts_with("# Asking the user")
             || trimmed.starts_with("# Plan Mode (Read-Only)")
-            || trimmed.starts_with("# Planning & Checklists")
-            || trimmed.starts_with("# Multi-session")
-            || trimmed.starts_with("# Subagent")
+            || trimmed.starts_with("# Mid-turn user messages")
+            || trimmed.starts_with("# Live Web Operator")
         {
             continue;
         }

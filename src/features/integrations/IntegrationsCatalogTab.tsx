@@ -259,22 +259,27 @@ export function IntegrationsCatalogTab({
                         </button>
 
                         <div className="flex shrink-0 items-center gap-0.5">
-                          <button
-                            type="button"
-                            data-testid={`connector-connect-btn-${desc.id}`}
-                            aria-label={
-                              connectedCount > 0
-                                ? `Add another ${desc.displayName} account`
-                                : `Connect ${desc.displayName}`
-                            }
-                            title={connectedCount > 0 ? "Add another account" : "Connect"}
-                            onClick={() => onConnectConnector(desc.id)}
-                            className={`ds-focus-ring inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)] ${
-                              connectedCount > 0 ? "opacity-55 group-hover:opacity-100" : ""
-                            }`}
-                          >
-                            <Plus className="h-4 w-4" strokeWidth={1.75} />
-                          </button>
+                          {!(
+                            connectedCount > 0 &&
+                            desc.authModes.every((m) => m.flow.kind === "public-mcp")
+                          ) && (
+                            <button
+                              type="button"
+                              data-testid={`connector-connect-btn-${desc.id}`}
+                              aria-label={
+                                connectedCount > 0
+                                  ? `Add another ${desc.displayName} account`
+                                  : `Connect ${desc.displayName}`
+                              }
+                              title={connectedCount > 0 ? "Add another account" : "Connect"}
+                              onClick={() => onConnectConnector(desc.id)}
+                              className={`ds-focus-ring inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--ds-text-muted)] transition-colors hover:bg-[var(--ds-bg-active)] hover:text-[var(--ds-text-primary)] ${
+                                connectedCount > 0 ? "opacity-55 group-hover:opacity-100" : ""
+                              }`}
+                            >
+                              <Plus className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                          )}
                           {primaryAccount && (
                             <button
                               type="button"
