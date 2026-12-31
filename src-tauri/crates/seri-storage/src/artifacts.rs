@@ -366,6 +366,7 @@ fn normalize_mime_and_extension(raw_mime: &str) -> Result<(String, &'static str)
         "application/pdf" => "pdf",
         "text/plain" => "txt",
         "text/markdown" => "md",
+        "text/html" => "html",
         "application/json" => "json",
         _ => "bin",
     };

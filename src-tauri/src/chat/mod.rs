@@ -147,6 +147,8 @@ pub enum MessagePartView {
         content: String,
         is_error: bool,
         diff: Option<FileDiff>,
+        #[serde(default)]
+        mcp_app: Option<Box<crate::mcp_apps::McpAppViewSummary>>,
     },
 }
 
@@ -244,6 +246,7 @@ pub(crate) fn load_session_transcript_impl(
         .map_err(|err| err.to_string())?;
     let todos = todo_list_from_messages(&archive.messages);
 
+    let mcp_apps_by_call = load_mcp_apps_by_call_id(state, session_id);
     let messages = archive
         .messages
         .into_iter()
@@ -256,6 +259,7 @@ pub(crate) fn load_session_transcript_impl(
                 row.created_at_ms,
                 msg,
                 false,
+                Some(&mcp_apps_by_call),
             )
         })
         .collect();
@@ -296,6 +300,7 @@ pub(super) fn build_transcript_view_from_archive(
         .map(|idx| archive.message_created_at_ms(idx).unwrap_or(fallback_now))
         .collect();
 
+    let mcp_apps_by_call = load_mcp_apps_by_call_id(state, session_id);
     let messages = archive
         .messages
         .into_iter()
@@ -310,6 +315,7 @@ pub(super) fn build_transcript_view_from_archive(
                 created_at_ms,
                 msg,
                 true,
+                Some(&mcp_apps_by_call),
             )
         })
         .collect();
@@ -2113,6 +2119,17 @@ fn rule_injection_separator() -> &'static str {
         .as_str()
 }
 
+fn load_mcp_apps_by_call_id(
+    state: &AppState,
+    session_id: &str,
+) -> HashMap<String, crate::mcp_apps::McpAppViewSummary> {
+    crate::mcp_apps::list_session_mcp_app_views_impl(state, session_id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|view| (view.tool_call_id.clone(), view))
+        .collect()
+}
+
 fn chat_message_to_view(
     session_id: &str,
     seq: u32,
@@ -2120,6 +2137,7 @@ fn chat_message_to_view(
     created_at_ms: i64,
     msg: ChatMessage,
     apply_redaction: bool,
+    mcp_apps_by_call: Option<&HashMap<String, crate::mcp_apps::McpAppViewSummary>>,
 ) -> ChatMessageView {
     let empty_withheld = HashSet::new();
     let mut parts = Vec::with_capacity(msg.parts.len());
@@ -2194,11 +2212,16 @@ fn chat_message_to_view(
                         None
                     }
                 };
+                let mcp_app = mcp_apps_by_call
+                    .and_then(|map| map.get(&tool_call_id))
+                    .cloned()
+                    .map(Box::new);
                 parts.push(MessagePartView::ToolResult {
                     tool_call_id,
                     content,
                     is_error,
                     diff,
+                    mcp_app,
                 });
             }
             ContentPart::Image { media_type, .. } => {
@@ -2236,6 +2259,7 @@ fn stored_message_to_view(session_id: &str, row: StoredMessage) -> Result<ChatMe
         row.created_at_ms,
         msg,
         false,
+        None,
     ))
 }
 

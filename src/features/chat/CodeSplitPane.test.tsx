@@ -275,7 +275,14 @@ describe("File link parsing, clickable chat file chips, and CodeSplitPane", () =
         role: "tool",
         createdAtMs: 1_700_000_002_000,
         parts: [
-          { type: "toolResult", toolCallId: "c1", content: "ok", isError: false, diff: null },
+          {
+            type: "toolResult",
+            toolCallId: "c1",
+            content: "ok",
+            isError: false,
+            diff: null,
+            mcpApp: null,
+          },
           { type: "text", text: "[Image: image/png]" },
         ],
       },

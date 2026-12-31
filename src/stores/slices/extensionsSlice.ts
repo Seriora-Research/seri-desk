@@ -795,6 +795,10 @@ export const createExtensionsSlice: SliceCreator<ExtensionsSlice> = (ctx) => {
       return tools;
     },
 
+    async openMcpAppLink(url) {
+      return client.openMcpAppLink(url);
+    },
+
     async saveUserMcpServer(projectId, input) {
       set({ error: null });
       const saved = await client.saveUserMcpServer(input);

@@ -760,6 +760,8 @@ export function createRemoteClient(
     setPluginEnabled: () => desktopOnlyError("Managing plugins"),
     uninstallPlugin: () => desktopOnlyError("Uninstalling plugins"),
     listMcpServers: (projectId) => rpc<McpServerStatusView[]>("list_mcp_servers", { projectId }),
+    listSessionMcpAppViews: (sessionId) => rpc("list_session_mcp_app_views", { sessionId }),
+    openMcpAppLink: () => desktopOnlyError("Opening MCP App external links"),
     approveMcpStdioServer: () => desktopOnlyError("Approving local MCP servers"),
     refreshMcpServerTools: () => desktopOnlyError("Refreshing MCP servers"),
     saveUserMcpServer: () => desktopOnlyError("Managing MCP servers"),

@@ -66,6 +66,9 @@ const LiveTurnRegion = memo(function LiveTurnRegion({
   const liveToolEvents = useLiveStreamSelector(
     (s) => s.toolEventsBySession[sessionId] ?? EMPTY_ARRAY,
   );
+  const liveMcpApps = useLiveStreamSelector(
+    (s) => s.liveMcpAppsBySession[sessionId] ?? EMPTY_ARRAY,
+  );
   const arenaLivePhase = useLiveStreamSelector(
     (s) => s.arenaLiveProgressBySession[sessionId]?.phase ?? "",
   );
@@ -111,6 +114,7 @@ const LiveTurnRegion = memo(function LiveTurnRegion({
           <StreamingAssistantBubble
             stream={streamState}
             toolEvents={liveToolEvents}
+            liveMcpApps={liveMcpApps}
             onOpenFile={onOpenFile}
             onContentGrowth={onLiveContentChange}
           />

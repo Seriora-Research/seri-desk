@@ -2750,3 +2750,50 @@ pub enum SyncMessageApplyOutcome {
         remote_first_hlc: String,
     },
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAppViewRecord {
+    pub id: String,
+    pub session_id: String,
+    pub project_id: String,
+    pub tool_call_id: String,
+    pub source_kind: String,
+    pub server_key: String,
+    pub connector_id: Option<String>,
+    pub account_id: Option<String>,
+    pub tool_name: String,
+    pub resource_uri: String,
+    pub title: String,
+    pub html_sha256: String,
+    pub input_json: String,
+    pub result_json: String,
+    pub csp_json: String,
+    pub permissions_json: String,
+    pub prefers_border: bool,
+    pub is_error: bool,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertMcpAppViewInput {
+    pub id: Option<String>,
+    pub session_id: String,
+    pub project_id: String,
+    pub tool_call_id: String,
+    pub source_kind: String,
+    pub server_key: String,
+    pub connector_id: Option<String>,
+    pub account_id: Option<String>,
+    pub tool_name: String,
+    pub resource_uri: String,
+    pub title: String,
+    pub html_sha256: String,
+    pub input_json: String,
+    pub result_json: String,
+    pub csp_json: String,
+    pub permissions_json: String,
+    pub prefers_border: bool,
+    pub is_error: bool,
+}

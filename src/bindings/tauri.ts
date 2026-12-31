@@ -107,6 +107,8 @@ export const commands = {
 	setPluginEnabled: (pluginId: string, scopeKey: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("set_plugin_enabled", { pluginId, scopeKey, enabled }, options),
 	uninstallPlugin: (pluginId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("uninstall_plugin", { pluginId }, options),
 	listMcpServers: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView_Serialize[]>("list_mcp_servers", { projectId }, options),
+	listSessionMcpAppViews: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpAppViewSummary_Serialize[]>("list_session_mcp_app_views", { sessionId }, options),
+	openMcpAppLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("open_mcp_app_link", { url }, options),
 	approveMcpStdioServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("approve_mcp_stdio_server", { projectId, serverName }, options),
 	refreshMcpServerTools: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpToolDescriptor_Serialize[]>("refresh_mcp_server_tools", { projectId, serverName }, options),
 	saveUserMcpServer: (input: SaveUserMcpServerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView_Serialize>("save_user_mcp_server", { input }, options),
@@ -2178,6 +2180,48 @@ export type MarkReadOutcome = {
 	integrationThreadsCleared: number,
 };
 
+export type McpAppViewSummary = McpAppViewSummary_Serialize | McpAppViewSummary_Deserialize;
+
+export type McpAppViewSummary_Deserialize = {
+	id: string,
+	sessionId: string,
+	projectId: string,
+	toolCallId: string,
+	sourceKind: string,
+	serverKey: string,
+	connectorId?: string | null,
+	accountId?: string | null,
+	toolName: string,
+	resourceUri: string,
+	title: string,
+	frameUrl: string,
+	inputJson: string,
+	resultJson: string,
+	prefersBorder: boolean,
+	isError: boolean,
+	createdAtMs: number,
+};
+
+export type McpAppViewSummary_Serialize = {
+	id: string,
+	sessionId: string,
+	projectId: string,
+	toolCallId: string,
+	sourceKind: string,
+	serverKey: string,
+	connectorId: string | null,
+	accountId: string | null,
+	toolName: string,
+	resourceUri: string,
+	title: string,
+	frameUrl: string,
+	inputJson: string,
+	resultJson: string,
+	prefersBorder: boolean,
+	isError: boolean,
+	createdAtMs: number,
+};
+
 export type McpKeyValueInput = McpKeyValueInput_Serialize | McpKeyValueInput_Deserialize;
 
 export type McpKeyValueInput_Deserialize = {
@@ -2361,9 +2405,9 @@ export type MemoryContentsView_Serialize = {
 
 export type MessagePartView = MessagePartView_Serialize | MessagePartView_Deserialize;
 
-export type MessagePartView_Deserialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff?: FileDiff_Deserialize | null };
+export type MessagePartView_Deserialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff?: FileDiff_Deserialize | null; mcpApp?: McpAppViewSummary_Deserialize | null };
 
-export type MessagePartView_Serialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff: FileDiff_Serialize | null };
+export type MessagePartView_Serialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff: FileDiff_Serialize | null; mcpApp: McpAppViewSummary_Serialize | null };
 
 export type MessageSearchHit = {
 	sessionId: string,

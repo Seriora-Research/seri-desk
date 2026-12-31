@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 32;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 33;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -1048,6 +1048,36 @@ pub(super) const MIGRATION_V32_SQL: &str = r#"
 ALTER TABLE session_mailbox ADD COLUMN is_tainted INTEGER NOT NULL DEFAULT 0;
 "#;
 
+pub(super) const MIGRATION_V33_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS mcp_app_views (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    tool_call_id TEXT NOT NULL,
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('mcp', 'connector')),
+    server_key TEXT NOT NULL,
+    connector_id TEXT,
+    account_id TEXT,
+    tool_name TEXT NOT NULL,
+    resource_uri TEXT NOT NULL,
+    title TEXT NOT NULL,
+    html_sha256 TEXT NOT NULL,
+    input_json TEXT NOT NULL DEFAULT '{}',
+    result_json TEXT NOT NULL DEFAULT '{}',
+    csp_json TEXT NOT NULL DEFAULT '{}',
+    permissions_json TEXT NOT NULL DEFAULT '{}',
+    prefers_border INTEGER NOT NULL DEFAULT 1,
+    is_error INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_app_views_session_call
+    ON mcp_app_views(session_id, tool_call_id);
+
+CREATE INDEX IF NOT EXISTS idx_mcp_app_views_session_recent
+    ON mcp_app_views(session_id, created_at_ms DESC);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1323,6 +1353,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V32_SQL)?;
         tx.pragma_update(None, "user_version", 32i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 33 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V33_SQL)?;
+        tx.pragma_update(None, "user_version", 33i64)?;
         tx.commit()?;
         migrated = true;
     }

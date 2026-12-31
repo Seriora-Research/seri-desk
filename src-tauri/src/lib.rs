@@ -21,6 +21,7 @@ pub mod daemon;
 pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
+pub mod mcp_apps;
 pub mod mode_runner;
 pub mod permissions;
 pub mod persistent;
@@ -142,6 +143,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::set_plugin_enabled,
             commands::uninstall_plugin,
             commands::list_mcp_servers,
+            commands::list_session_mcp_app_views,
+            commands::open_mcp_app_link,
             commands::approve_mcp_stdio_server,
             commands::refresh_mcp_server_tools,
             commands::save_user_mcp_server,
@@ -478,6 +481,36 @@ pub fn run() {
                                     "artifact worker failed",
                                 ),
                             },
+                        },
+                    };
+                    responder.respond(response);
+                });
+            },
+        )
+        .register_asynchronous_uri_scheme_protocol(
+            "seri-mcp-app",
+            move |ctx, request, responder| {
+                let app_handle = ctx.app_handle().clone();
+                let uri = request.uri().to_string();
+                tauri::async_runtime::spawn(async move {
+                    let response = match app_handle
+                        .try_state::<state::AppState>()
+                        .map(|s| s.inner().clone())
+                    {
+                        None => mcp_apps::mcp_app_error_response(
+                            tauri::http::StatusCode::SERVICE_UNAVAILABLE,
+                            "application state unavailable",
+                        ),
+                        Some(app_state) => match tokio::task::spawn_blocking(move || {
+                            mcp_apps::handle_mcp_app_request(&app_state, &uri)
+                        })
+                        .await
+                        {
+                            Ok(resp) => resp,
+                            Err(_) => mcp_apps::mcp_app_error_response(
+                                tauri::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                "MCP App protocol worker failed",
+                            ),
                         },
                     };
                     responder.respond(response);
