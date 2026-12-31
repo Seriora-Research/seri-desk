@@ -116,16 +116,26 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
       expect(store.getState().activeSessionId).toBe(parent.id);
     });
 
-    // Parent now shows slim top rail with both child chips, and hides redundant empty-state / quiet attach buttons.
-    const parentRail = await screen.findByTestId("composer-integration-rail");
-    expect(within(parentRail).getByTestId(`composer-child-chip-${linearId}`)).toBeInTheDocument();
-    expect(within(parentRail).getByTestId(`composer-child-chip-${telegramId}`)).toBeInTheDocument();
-    expect(within(parentRail).getByTestId("composer-rail-attach-btn")).toBeInTheDocument();
+    // Parent keeps the composer clean without a duplicated integration strip; header synced popover is the single home.
+    expect(screen.queryByTestId("composer-integration-rail")).not.toBeInTheDocument();
     expect(screen.queryByTestId("composer-quiet-attach-btn")).not.toBeInTheDocument();
     expect(screen.queryByTestId("empty-attach-integration-btn")).not.toBeInTheDocument();
 
-    // Clicking a child chip in the composer rail jumps directly to that child.
-    fireEvent.click(within(parentRail).getByTestId(`composer-child-chip-${linearId}`));
+    // Header synced popover lists both children + Attach action, and clicking a row jumps directly to that child.
+    expect(screen.getByTestId("connected-threads-pill")).toHaveTextContent("2 synced");
+    fireEvent.click(screen.getByTestId("connected-threads-pill"));
+    const parentPopover = await screen.findByTestId("connected-threads-popover");
+    expect(
+      within(parentPopover).getByTestId(`connected-thread-row-${linearId}`),
+    ).toBeInTheDocument();
+    expect(
+      within(parentPopover).getByTestId(`connected-thread-row-${telegramId}`),
+    ).toBeInTheDocument();
+    expect(
+      within(parentPopover).getByTestId("connected-threads-popover-attach"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(parentPopover).getByTestId(`connected-thread-row-${linearId}`));
     await waitFor(() => {
       expect(store.getState().activeSessionId).toBe(linearId);
     });

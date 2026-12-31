@@ -77,6 +77,15 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
     (sum, child) => sum + (child.integrationThread?.unreadCount ?? 0),
     0,
   );
+  const workingCount = attachedChildren.filter((child) => child.agentState === "working").length;
+  const previewIconKeys: string[] = [];
+  for (const child of attachedChildren) {
+    const key = child.integrationThread?.connectorId ?? "";
+    if (!previewIconKeys.includes(key)) {
+      previewIconKeys.push(key);
+      if (previewIconKeys.length === 3) break;
+    }
+  }
 
   return (
     <div ref={containerRef} className="relative mr-1.5">
@@ -85,19 +94,28 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
         data-testid="connected-threads-pill"
         aria-expanded={open}
         aria-haspopup="menu"
-        title={`View ${attachedChildren.length} connected integration sub-thread(s)`}
+        title={
+          workingCount > 0
+            ? `${workingCount} integration sub-thread(s) working — click to view all ${attachedChildren.length}`
+            : `View ${attachedChildren.length} connected integration sub-thread(s)`
+        }
         onClick={() => setOpen((prev) => !prev)}
         className="ds-focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--ds-bg-recessed)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-primary)] transition-colors hover:bg-[var(--ds-bg-hover)]"
       >
         <span
           aria-hidden="true"
-          className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"
+          data-testid="connected-threads-status-dot"
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+            workingCount > 0
+              ? "animate-pulse bg-[var(--ds-status-blue)]"
+              : "bg-[var(--ds-status-green-mid)]"
+          }`}
         />
         <span className="inline-flex items-center gap-1">
-          {attachedChildren.slice(0, 3).map((child) => (
+          {previewIconKeys.map((iconKey) => (
             <ConnectorIcon
-              key={child.id}
-              iconKey={child.integrationThread?.connectorId ?? ""}
+              key={iconKey}
+              iconKey={iconKey}
               variant="brand"
               className="h-3 w-3 shrink-0"
             />
@@ -175,6 +193,14 @@ export const ConnectedThreadsPopover = memo(function ConnectedThreadsPopover({
                         <span className="shrink-0 rounded-[4px] bg-[var(--ds-bg-recessed)] px-1 py-0.5 font-mono text-[9px] leading-none text-[var(--ds-text-muted)]">
                           {meta.kind === "bridge" ? "Live" : meta.readOnly ? "RO" : "MCP"}
                         </span>
+                        {child.agentState === "working" && (
+                          <span
+                            aria-hidden="true"
+                            data-testid={`connected-thread-working-${child.id}`}
+                            title={`${child.title} working`}
+                            className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--ds-status-blue)]"
+                          />
+                        )}
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         {meta.unreadCount > 0 && (
