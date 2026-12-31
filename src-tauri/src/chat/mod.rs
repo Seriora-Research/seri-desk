@@ -590,18 +590,22 @@ where
         } else {
             format!(" scoped to `{}`", meta.scope_label.trim())
         };
-        let mode_note = match meta.kind {
-            seri_storage::models::IntegrationThreadKind::Bridge => {
-                "This is a live bidirectional chat bridge sub-thread. Keep replies concise and clear."
-            }
+        let (mode_note, efficiency_note) = match meta.kind {
+            seri_storage::models::IntegrationThreadKind::Bridge => (
+                "This is a live bidirectional chat bridge sub-thread. Keep replies concise and clear.",
+                None,
+            ),
             seri_storage::models::IntegrationThreadKind::McpThread => {
-                if meta.read_only {
-                    "This is a dedicated read-only integration sub-thread. Inspect data safely without performing mutating writes."
-                } else if meta.scoped_tools_only {
-                    "This is a dedicated integration sub-thread with tools scoped to this connector to keep context focused."
-                } else {
-                    "This is a dedicated integration sub-thread with access to project tools."
-                }
+                let scope = match (meta.read_only, meta.scoped_tools_only) {
+                    (true, true) => "This is a dedicated read-only integration sub-thread with tools scoped to this source. Inspect data safely without performing mutating writes.",
+                    (true, false) => "This is a dedicated read-only integration sub-thread. Inspect data safely without performing mutating writes.",
+                    (false, true) => "This is a dedicated integration sub-thread with tools scoped to this source to keep context focused.",
+                    (false, false) => "This is a dedicated integration sub-thread with access to project tools.",
+                };
+                (
+                    scope,
+                    Some("For open-ended checks or reviews, start with 1 list/overview call and summarize clearly first; only fetch per-item details when requested or for a small relevant subset (<= 5 items, using batch/array parameters or parallel read-only calls), and skip `todo` for straightforward lookups."),
+                )
             }
         };
         let (source_kind, source_name) =
@@ -610,8 +614,11 @@ where
             } else {
                 ("Connector", meta.connector_id.as_str())
             };
+        let efficiency_line = efficiency_note
+            .map(|note| format!("\n{note}"))
+            .unwrap_or_default();
         format!(
-            "# Attached Integration Sub-Thread ({}){}\n\n{}: `{}`{}.\n{}\nYour progress is automatically indexed for the parent conversation.",
+            "# Attached Integration Sub-Thread ({}){}\n\n{}: `{}`{}.\n{}{}\nYour progress is automatically indexed for the parent conversation.",
             meta.kind.as_str(),
             if parent_ref.is_empty() {
                 String::new()
@@ -621,7 +628,8 @@ where
             source_kind,
             source_name,
             scope_note,
-            mode_note
+            mode_note,
+            efficiency_line
         )
     });
     let child_integrations_digest = {
@@ -703,17 +711,29 @@ where
     let effective_policy =
         resolve_effective_policy_for_session(&state.db, &session.project_id, &session_id)?;
 
+    let session_read_only = session
+        .integration_thread
+        .as_ref()
+        .is_some_and(|meta| meta.read_only);
+    let turn_read_only = input.plan_mode
+        || effective_policy.mode == seri_tools::PermissionMode::ReadOnly
+        || session_read_only;
+
     let memory_tier = state
         .memories
         .render_memory_tier(Some(&session.project_id))
         .ok()
         .filter(|text| !text.trim().is_empty());
+    let unattended_turn = origin.is_background_mailbox
+        || matches!(origin.tool_turn_origin, seri_tools::TurnOrigin::Scheduled);
     let overlay = if input.plan_mode {
-        PLAN_MODE_OVERLAY
+        Some(PLAN_MODE_OVERLAY)
+    } else if unattended_turn {
+        None
     } else {
-        ASK_USER_OVERLAY
+        Some(ASK_USER_OVERLAY)
     };
-    let prompt_mode = if input.plan_mode {
+    let prompt_mode = if turn_read_only {
         PromptMode::ReadOnly
     } else {
         PromptMode::Interactive
@@ -725,6 +745,11 @@ where
 
     let turn_model_tier = target.model_tier;
     let policy_tier = state.policies.read_active_for_prompt(turn_model_tier);
+    let effective_permission_label = if turn_read_only {
+        "read-only"
+    } else {
+        effective_policy.mode.as_str()
+    };
     let system_prompt = build_system_prompt(&PromptTiers {
         stable: build_stable_tier(prompt_mode),
         session_context,
@@ -739,10 +764,10 @@ where
             workspace_roots: &workspace_roots,
             user_home_dir: user_home.as_deref(),
             git_branch: git_branch.as_deref(),
-            permission_mode: Some(effective_policy.mode.as_str()),
+            permission_mode: Some(effective_permission_label),
             memory: memory_tier.as_deref(),
             policy: policy_tier.as_deref(),
-            overlay: Some(overlay),
+            overlay,
         }),
     });
 
@@ -1024,29 +1049,27 @@ where
         .as_ref()
         .is_some_and(|meta| meta.scoped_tools_only && custom_mcp_target.is_none());
 
-    let mcp_scope_filter = session.integration_thread.as_ref().and_then(|meta| {
-        if let Some(ref target_server) = custom_mcp_target {
-            if meta.scoped_tools_only || meta.read_only {
+    let mcp_scope_filter = match session.integration_thread.as_ref() {
+        Some(meta) if custom_mcp_target.is_some() => {
+            if meta.scoped_tools_only || turn_read_only {
                 Some(McpToolScopeFilter {
                     server_name: if meta.scoped_tools_only {
-                        Some(target_server.clone())
+                        custom_mcp_target.clone()
                     } else {
                         None
                     },
-                    read_only_only: meta.read_only,
+                    read_only_only: turn_read_only,
                 })
             } else {
                 None
             }
-        } else if meta.read_only {
-            Some(McpToolScopeFilter {
-                server_name: None,
-                read_only_only: true,
-            })
-        } else {
-            None
         }
-    });
+        _ if turn_read_only => Some(McpToolScopeFilter {
+            server_name: None,
+            read_only_only: true,
+        }),
+        _ => None,
+    };
 
     let mcp_tools =
         if input.plan_mode || !mcp_allowed_by_policy || skip_custom_mcp_for_scoped_connector {
@@ -1087,15 +1110,15 @@ where
         .as_ref()
         .is_some_and(|meta| meta.scoped_tools_only && custom_mcp_target.is_some());
 
-    let connector_scope_filter = session.integration_thread.as_ref().and_then(|meta| {
-        if custom_mcp_target.is_some() {
-            meta.read_only
-                .then_some(seri_connectors::ConnectorToolScopeFilter {
-                    account_id: None,
-                    connector_id: None,
-                    read_only_only: true,
-                })
-        } else if meta.scoped_tools_only || meta.read_only {
+    let connector_scope_filter = match session.integration_thread.as_ref() {
+        Some(_) if custom_mcp_target.is_some() => {
+            turn_read_only.then_some(seri_connectors::ConnectorToolScopeFilter {
+                account_id: None,
+                connector_id: None,
+                read_only_only: true,
+            })
+        }
+        Some(meta) if meta.scoped_tools_only || turn_read_only => {
             Some(seri_connectors::ConnectorToolScopeFilter {
                 account_id: if meta.scoped_tools_only {
                     meta.account_id.clone()
@@ -1107,12 +1130,16 @@ where
                 } else {
                     None
                 },
-                read_only_only: meta.read_only,
+                read_only_only: turn_read_only,
             })
-        } else {
-            None
         }
-    });
+        _ if turn_read_only => Some(seri_connectors::ConnectorToolScopeFilter {
+            account_id: None,
+            connector_id: None,
+            read_only_only: true,
+        }),
+        _ => None,
+    };
     let connector_tools = if skip_managed_connectors_for_scoped_mcp {
         seri_connectors::ProjectConnectorTools::default()
     } else {
@@ -1139,6 +1166,7 @@ where
         interrupts: Arc::clone(&state.interrupts),
         emit_event: router_emit,
         plan_mode: input.plan_mode,
+        read_only_mode: turn_read_only,
         skills: effective_extensions.skills,
         rule_injector: StdMutex::new(rule_injector),
         mcp: state.mcp.clone(),

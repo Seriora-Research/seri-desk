@@ -156,7 +156,8 @@ pub async fn discover_session_connector_tools(
         }
     }
 
-    discover_connector_tools_from_accounts(env, active_accounts, false).await
+    let read_only_only = scope.is_some_and(|filter| filter.read_only_only);
+    discover_connector_tools_from_accounts(env, active_accounts, read_only_only).await
 }
 
 /// Lazily discovers connector tools ONLY for an explicit list of connector account IDs.
