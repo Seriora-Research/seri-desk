@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use seri_core::{load_agents_md, ProviderModelStreamer, ProviderSummaryGenerator};
+use seri_core::{ProviderModelStreamer, ProviderSummaryGenerator};
 use seri_extensions::{
     approve_mcp_server, count_policy_rules, download_github_tarball, is_server_approved,
-    parse_github_plugin_source, preview_evolve_run, redact_mcp_text,
+    load_sanitized_agents_md, parse_github_plugin_source, preview_evolve_run, redact_mcp_text,
     requires_explicit_server_approval, run_evolver_pass_with_progress,
     run_memory_consolidation_pass, scan_for_injection, sync_server_trust, verify_tool_fingerprint,
     ArchivistApprovalMode, ArchivistConfig, ArchivistDirectMemoryWrite, ArchivistModelContext,
@@ -779,8 +779,8 @@ pub(crate) async fn consolidate_memory_impl(
         .and_then(|pid| state.db.get_project(pid).ok().flatten())
         .map(|proj| proj.roots.into_iter().map(PathBuf::from).collect())
         .unwrap_or_default();
-    let workspace_context =
-        load_agents_md(&workspace_roots).map(|txt| crate::mode_runner::truncate_chars(&txt, 3_000));
+    let workspace_context = load_sanitized_agents_md(&workspace_roots)
+        .map(|txt| crate::mode_runner::truncate_chars(&txt, 3_000));
 
     let mut model_ctx = ArchivistModelContext::new(
         base_request,

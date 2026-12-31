@@ -43,12 +43,18 @@ pub(crate) fn build_body(req: &StreamRequest) -> Value {
         json!({ "include_usage": true }),
     );
 
+    let sys_role = system_message_role(&req.model_id, &req.base_url);
     let mut messages = Vec::new();
     if let Some(system) = req.system_prompt.as_deref().filter(|s| !s.is_empty()) {
-        messages.push(json!({ "role": "system", "content": system }));
+        messages.push(json!({ "role": sys_role, "content": system }));
     }
     for msg in &req.messages {
-        encode_message(msg, req.capabilities.supports_vision, &mut messages);
+        encode_message(
+            msg,
+            req.capabilities.supports_vision,
+            sys_role,
+            &mut messages,
+        );
     }
     body.insert("messages".to_string(), Value::Array(messages));
 
@@ -172,12 +178,71 @@ pub(crate) fn build_body(req: &StreamRequest) -> Value {
     Value::Object(body)
 }
 
-fn encode_message(msg: &ChatMessage, supports_vision: bool, out: &mut Vec<Value>) {
+pub(crate) fn system_message_role(model_id: &str, base_url: &str) -> &'static str {
+    if is_openai_developer_role_model(model_id) && host_supports_developer_role(base_url) {
+        "developer"
+    } else {
+        "system"
+    }
+}
+
+fn is_openai_developer_role_model(model_id: &str) -> bool {
+    let trimmed = model_id.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let bare = if let Some((prefix, rest)) = lower.rsplit_once('/') {
+        if prefix != "openai" {
+            return false;
+        }
+        rest
+    } else {
+        lower.as_str()
+    };
+
+    if matches!(bare, "o1-preview" | "o1-mini")
+        || bare.starts_with("o1-preview-")
+        || bare.starts_with("o1-mini-")
+    {
+        return false;
+    }
+
+    bare.starts_with("gpt-5")
+        || bare == "codex"
+        || bare.starts_with("codex-")
+        || matches!(bare, "o1" | "o3" | "o4")
+        || bare.starts_with("o1-")
+        || bare.starts_with("o1.")
+        || bare.starts_with("o3-")
+        || bare.starts_with("o3.")
+        || bare.starts_with("o4-")
+        || bare.starts_with("o4.")
+}
+
+fn host_supports_developer_role(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url.trim()) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    host == "openai.com"
+        || host.ends_with(".openai.com")
+        || host.ends_with(".openai.azure.com")
+        || host == "openrouter.ai"
+        || host.ends_with(".openrouter.ai")
+}
+
+fn encode_message(
+    msg: &ChatMessage,
+    supports_vision: bool,
+    system_role: &str,
+    out: &mut Vec<Value>,
+) {
     match msg.role {
         MessageRole::System => {
             let text = join_text_parts(&msg.parts);
             if !text.is_empty() {
-                out.push(json!({ "role": "system", "content": text }));
+                out.push(json!({ "role": system_role, "content": text }));
             }
         }
         MessageRole::User => {
@@ -525,5 +590,58 @@ fn map_finish_reason(raw: &str) -> FinishReason {
         "length" => FinishReason::Length,
         "content_filter" | "refusal" => FinishReason::Refusal,
         other => FinishReason::Other(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_developer_role_for_openai_reasoning_and_gpt5_on_compatible_hosts() {
+        assert_eq!(
+            system_message_role("gpt-5.4", "https://api.openai.com/v1"),
+            "developer"
+        );
+        assert_eq!(
+            system_message_role("gpt-5-codex", "https://my-res.openai.azure.com/openai/v1"),
+            "developer"
+        );
+        assert_eq!(
+            system_message_role("openai/o3-mini", "https://openrouter.ai/api/v1"),
+            "developer"
+        );
+        assert_eq!(
+            system_message_role("o4-mini", "https://api.openai.com/v1"),
+            "developer"
+        );
+        assert_eq!(
+            system_message_role("codex-mini-latest", "https://api.openai.com/v1"),
+            "developer"
+        );
+    }
+
+    #[test]
+    fn keeps_system_role_for_older_models_and_third_party_endpoints() {
+        assert_eq!(
+            system_message_role("gpt-4o", "https://api.openai.com/v1"),
+            "system"
+        );
+        assert_eq!(
+            system_message_role("o1-mini", "https://api.openai.com/v1"),
+            "system"
+        );
+        assert_eq!(
+            system_message_role("anthropic/claude-sonnet-4", "https://openrouter.ai/api/v1"),
+            "system"
+        );
+        assert_eq!(
+            system_message_role("gpt-5.4", "http://localhost:11434/v1"),
+            "system"
+        );
+        assert_eq!(
+            system_message_role("gpt-5.4", "https://proxy.example.internal/v1"),
+            "system"
+        );
     }
 }
