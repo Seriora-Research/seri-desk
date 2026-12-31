@@ -261,11 +261,13 @@ async fn discover_connector_tools_from_accounts(
                     spec.description
                 )
             };
-            result.definitions.push(ToolDefinition {
-                name: qualified_name.clone(),
-                description,
-                parameters: normalize_schema(&spec.input_schema),
-            });
+            if spec.is_visible_to_model() {
+                result.definitions.push(ToolDefinition {
+                    name: qualified_name.clone(),
+                    description,
+                    parameters: normalize_schema(&spec.input_schema),
+                });
+            }
             result.by_name.insert(
                 qualified_name.clone(),
                 DiscoveredConnectorTool {

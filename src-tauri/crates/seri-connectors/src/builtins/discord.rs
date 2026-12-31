@@ -655,6 +655,7 @@ impl ToolAdapter for DiscordConnector {
                     fingerprint: compute_tool_fingerprint(name, desc, &schema),
                     input_schema: schema,
                     read_only,
+                    ui_meta: None,
                 })
                 .collect())
         })
@@ -698,14 +699,14 @@ impl ToolAdapter for DiscordConnector {
                                 format!("- `{id}` #{name}")
                             })
                             .collect();
-                        Ok(ConnectorToolResult {
-                            text: if lines.is_empty() {
+                        Ok(ConnectorToolResult::plain(
+                            if lines.is_empty() {
                                 "No accessible channels found in guild.".to_string()
                             } else {
                                 lines.join("\n")
                             },
-                            is_error: false,
-                        })
+                            false,
+                        ))
                     } else {
                         let res = discord_api_request(
                             &ctx.http,
@@ -727,15 +728,15 @@ impl ToolAdapter for DiscordConnector {
                                 format!("- guild `{id}` — {name}")
                             })
                             .collect();
-                        Ok(ConnectorToolResult {
-                            text: if lines.is_empty() {
+                        Ok(ConnectorToolResult::plain(
+                            if lines.is_empty() {
                                 "Bot is not in any Discord servers yet (DMs still work directly)."
                                     .to_string()
                             } else {
                                 lines.join("\n")
                             },
-                            is_error: false,
-                        })
+                            false,
+                        ))
                     }
                 }
                 "read_messages" => {
@@ -778,14 +779,14 @@ impl ToolAdapter for DiscordConnector {
                             format!("[{id}] @{author}: {content}")
                         })
                         .collect();
-                    Ok(ConnectorToolResult {
-                        text: if lines.is_empty() {
+                    Ok(ConnectorToolResult::plain(
+                        if lines.is_empty() {
                             "No messages found.".to_string()
                         } else {
                             lines.join("\n")
                         },
-                        is_error: false,
-                    })
+                        false,
+                    ))
                 }
                 "send_message" => {
                     let text = arguments
@@ -837,13 +838,13 @@ impl ToolAdapter for DiscordConnector {
                         cancel,
                     )
                     .await?;
-                    Ok(ConnectorToolResult {
-                        text: format!(
+                    Ok(ConnectorToolResult::plain(
+                        format!(
                             "Sent Discord message {} to channel {channel_id}.",
                             receipt.external_message_id
                         ),
-                        is_error: false,
-                    })
+                        false,
+                    ))
                 }
                 _ => Err(ConnectorError::NotFound(format!(
                     "Unknown Discord tool '{tool_name}'"

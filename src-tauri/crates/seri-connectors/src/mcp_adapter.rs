@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_extensions::{
-    compute_tool_fingerprint, McpOAuthConfig, McpServerSpec, McpTransportConfig,
+    compute_tool_fingerprint_with_ui, McpOAuthConfig, McpServerSpec, McpTransportConfig,
+    McpUiResource,
 };
 use seri_storage::secrets::{mask_secret, SecretKey};
 use tokio_util::sync::CancellationToken;
@@ -623,14 +624,19 @@ impl ToolAdapter for McpBackedConnector {
                 if resolved.account_read_only && !read_only {
                     continue;
                 }
-                let fp =
-                    compute_tool_fingerprint(&desc.name, &desc.description, &desc.input_schema);
+                let fp = compute_tool_fingerprint_with_ui(
+                    &desc.name,
+                    &desc.description,
+                    &desc.input_schema,
+                    desc.ui_meta.as_ref(),
+                );
                 out.push(ConnectorToolSpec {
                     name: desc.name,
                     description: desc.description,
                     input_schema: desc.input_schema,
                     read_only,
                     fingerprint: fp,
+                    ui_meta: desc.ui_meta,
                 });
             }
             Ok(out)
@@ -667,7 +673,34 @@ impl ToolAdapter for McpBackedConnector {
             Ok(ConnectorToolResult {
                 text,
                 is_error: call_res.is_error,
+                structured_content: call_res.structured_content,
+                meta: call_res.meta,
             })
+        })
+    }
+
+    fn read_ui_resource<'a>(
+        &'a self,
+        ctx: &'a ConnectorContext,
+        uri: &'a str,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<McpUiResource, ConnectorError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(ConnectorError::Cancelled);
+            }
+            let resolved = self.resolve_spec(ctx)?;
+            let client = if ctx.allow_http_loopback {
+                ctx.mcp.clone().allow_http_loopback(true)
+            } else {
+                ctx.mcp.clone()
+            };
+            let resource = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(ConnectorError::Cancelled),
+                res = client.read_ui_resource(&ctx.db, &resolved.spec, uri) => res?,
+            };
+            Ok(resource)
         })
     }
 }

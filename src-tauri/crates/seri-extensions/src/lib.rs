@@ -59,13 +59,17 @@ pub use injection_scan::{
 };
 pub use mcp::{
     approve_mcp_server, approve_stdio_server, cache_server_catalog, canonical_json_string,
-    compute_server_identity, compute_tool_fingerprint, expand_env_refs, filter_valid_mcp_grants,
-    is_server_approved, is_stdio_approved, is_valid_mcp_server_name, mcp_grant_key, mcp_tool_name,
+    compute_server_identity, compute_tool_fingerprint, compute_tool_fingerprint_with_ui,
+    expand_env_refs, filter_valid_mcp_grants, is_mcp_app_mime_type, is_server_approved,
+    is_stdio_approved, is_valid_mcp_server_name, is_valid_mcp_ui_uri, mcp_grant_key, mcp_tool_name,
     mcp_tools_to_definitions, parse_mcp_grant_key, parse_mcp_servers_file,
-    parse_mcp_servers_file_with_env, redact_mcp_text, requires_explicit_server_approval,
-    sync_server_trust, verify_tool_fingerprint, McpClient, McpEndpoint, McpOAuthConfig,
-    McpServerSpec, McpServersParseResult, McpToolCallResult, McpToolDescriptor, McpTransportConfig,
-    DEFAULT_MCP_TIMEOUT, MCP_PROTOCOL_VERSION, MCP_TOOL_PREFIX, TOOL_FINGERPRINT_HEX_LEN,
+    parse_mcp_servers_file_with_env, parse_tool_ui_meta, parse_ui_resource_meta, redact_mcp_text,
+    requires_explicit_server_approval, sync_server_trust, verify_tool_fingerprint, McpClient,
+    McpEndpoint, McpOAuthConfig, McpServerSpec, McpServersParseResult, McpToolCallResult,
+    McpToolDescriptor, McpToolUiMeta, McpToolVisibility, McpTransportConfig, McpUiCsp,
+    McpUiPermissions, McpUiResource, McpUiResourceMeta, DEFAULT_MCP_TIMEOUT,
+    MAX_MCP_UI_RESOURCE_BYTES, MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE, MCP_PROTOCOL_VERSION,
+    MCP_TOOL_PREFIX, TOOL_FINGERPRINT_HEX_LEN,
 };
 pub use memory::{
     compute_operation, format_archivist_memory, format_memory_tier, LoadedMemories, MemoryDocument,
@@ -115,8 +119,9 @@ mod specta_tests {
 
     use super::{
         HookEvent, HookFileChangeKind, HookFileReviewEntry, HooksSource, HooksTrustStatus,
-        HooksTrustStatusView, McpOAuthConfig, McpToolDescriptor, PluginManifest, PluginProvides,
-        PluginSummary,
+        HooksTrustStatusView, McpOAuthConfig, McpToolDescriptor, McpToolUiMeta, McpToolVisibility,
+        McpUiCsp, McpUiPermissions, McpUiResource, McpUiResourceMeta, PluginManifest,
+        PluginProvides, PluginSummary,
     };
 
     struct PassthroughFormat;
@@ -143,6 +148,12 @@ mod specta_tests {
             .register::<McpTrustRecord>()
             .register::<UpsertMcpTrustInput>()
             .register::<McpOAuthConfig>()
+            .register::<McpToolVisibility>()
+            .register::<McpToolUiMeta>()
+            .register::<McpUiCsp>()
+            .register::<McpUiPermissions>()
+            .register::<McpUiResourceMeta>()
+            .register::<McpUiResource>()
             .register::<McpToolDescriptor>()
             .register::<PluginProvides>()
             .register::<PluginManifest>()

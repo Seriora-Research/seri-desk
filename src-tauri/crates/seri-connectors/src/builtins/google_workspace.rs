@@ -617,6 +617,7 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                     fingerprint: compute_tool_fingerprint(name, desc, &schema),
                     input_schema: schema,
                     read_only,
+                    ui_meta: None,
                 })
                 .collect())
         })
@@ -675,10 +676,10 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                         })
                         .unwrap_or_default();
                     if ids.is_empty() {
-                        return Ok(ConnectorToolResult {
-                            text: "No Gmail messages matched that query.".to_string(),
-                            is_error: false,
-                        });
+                        return Ok(ConnectorToolResult::plain(
+                            "No Gmail messages matched that query.",
+                            false,
+                        ));
                     }
                     let mut lines = Vec::new();
                     for id in ids.into_iter().take(10) {
@@ -710,10 +711,7 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                             ));
                         }
                     }
-                    Ok(ConnectorToolResult {
-                        text: lines.join("\n"),
-                        is_error: false,
-                    })
+                    Ok(ConnectorToolResult::plain(lines.join("\n"), false))
                 }
                 "gmail_get_message" => {
                     let base = resolve_base(ctx, &cfg, DEFAULT_GMAIL_API_BASE)?;
@@ -743,12 +741,12 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                     let body = decode_gmail_body(&payload);
                     let fallback = msg.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
                     let content = if body.is_empty() { fallback } else { &body };
-                    Ok(ConnectorToolResult {
-                        text: format!(
+                    Ok(ConnectorToolResult::plain(
+                        format!(
                             "Subject: {subject}\nFrom: {from}\nTo: {to}\nDate: {date}\n\n{content}"
                         ),
-                        is_error: false,
-                    })
+                        false,
+                    ))
                 }
                 "gmail_create_draft" => {
                     let base = resolve_base(ctx, &cfg, DEFAULT_GMAIL_API_BASE)?;
@@ -794,10 +792,10 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                     )
                     .await?;
                     let draft_id = res.get("id").and_then(|v| v.as_str()).unwrap_or("unknown");
-                    Ok(ConnectorToolResult {
-                        text: format!("Saved Gmail draft `{draft_id}` to {to} (not sent)."),
-                        is_error: false,
-                    })
+                    Ok(ConnectorToolResult::plain(
+                        format!("Saved Gmail draft `{draft_id}` to {to} (not sent)."),
+                        false,
+                    ))
                 }
                 "calendar_list_events" => {
                     let base = resolve_base(ctx, &cfg, DEFAULT_CALENDAR_API_BASE)?;
@@ -848,14 +846,14 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                             format!("- `{id}` {start} — {summary}")
                         })
                         .collect();
-                    Ok(ConnectorToolResult {
-                        text: if lines.is_empty() {
+                    Ok(ConnectorToolResult::plain(
+                        if lines.is_empty() {
                             "No calendar events found.".to_string()
                         } else {
                             lines.join("\n")
                         },
-                        is_error: false,
-                    })
+                        false,
+                    ))
                 }
                 "calendar_create_event" => {
                     let base = resolve_base(ctx, &cfg, DEFAULT_CALENDAR_API_BASE)?;
@@ -899,10 +897,10 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                         google_api_json(&ctx.http, Method::POST, &url, &token, Some(body), cancel)
                             .await?;
                     let id = res.get("id").and_then(|v| v.as_str()).unwrap_or("unknown");
-                    Ok(ConnectorToolResult {
-                        text: format!("Created calendar event `{id}`: {summary} ({start_iso})."),
-                        is_error: false,
-                    })
+                    Ok(ConnectorToolResult::plain(
+                        format!("Created calendar event `{id}`: {summary} ({start_iso})."),
+                        false,
+                    ))
                 }
                 "drive_search_files" => {
                     let base = resolve_base(ctx, &cfg, DEFAULT_DRIVE_API_BASE)?;
@@ -942,14 +940,14 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                             format!("- `{id}` {name} ({mime})")
                         })
                         .collect();
-                    Ok(ConnectorToolResult {
-                        text: if lines.is_empty() {
+                    Ok(ConnectorToolResult::plain(
+                        if lines.is_empty() {
                             "No Drive files matched.".to_string()
                         } else {
                             lines.join("\n")
                         },
-                        is_error: false,
-                    })
+                        false,
+                    ))
                 }
                 "drive_read_file" => {
                     let base = resolve_base(ctx, &cfg, DEFAULT_DRIVE_API_BASE)?;
@@ -1008,10 +1006,7 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                     if truncated {
                         text.push_str("\n...[truncated at 512 KB]");
                     }
-                    Ok(ConnectorToolResult {
-                        text,
-                        is_error: false,
-                    })
+                    Ok(ConnectorToolResult::plain(text, false))
                 }
                 "tasks_list" => {
                     let base = resolve_base(ctx, &cfg, DEFAULT_TASKS_API_BASE)?;
@@ -1047,14 +1042,14 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                             format!("- [{mark}] `{id}` {title}")
                         })
                         .collect();
-                    Ok(ConnectorToolResult {
-                        text: if lines.is_empty() {
+                    Ok(ConnectorToolResult::plain(
+                        if lines.is_empty() {
                             "No tasks found.".to_string()
                         } else {
                             lines.join("\n")
                         },
-                        is_error: false,
-                    })
+                        false,
+                    ))
                 }
                 "tasks_create" => {
                     let base = resolve_base(ctx, &cfg, DEFAULT_TASKS_API_BASE)?;
@@ -1079,10 +1074,10 @@ impl ToolAdapter for GoogleWorkspaceConnector {
                         google_api_json(&ctx.http, Method::POST, &url, &token, Some(body), cancel)
                             .await?;
                     let id = res.get("id").and_then(|v| v.as_str()).unwrap_or("unknown");
-                    Ok(ConnectorToolResult {
-                        text: format!("Created Google Task `{id}`: {title}"),
-                        is_error: false,
-                    })
+                    Ok(ConnectorToolResult::plain(
+                        format!("Created Google Task `{id}`: {title}"),
+                        false,
+                    ))
                 }
                 _ => Err(ConnectorError::NotFound(format!(
                     "Unknown Google Workspace tool '{tool_name}'"

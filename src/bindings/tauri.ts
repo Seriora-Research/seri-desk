@@ -2273,6 +2273,7 @@ export type McpToolDescriptor_Deserialize = {
 	inputSchema: unknown,
 	fingerprint: string,
 	readOnlyHint?: boolean | null,
+	uiMeta?: McpToolUiMeta_Deserialize | null,
 };
 
 export type McpToolDescriptor_Serialize = {
@@ -2282,7 +2283,22 @@ export type McpToolDescriptor_Serialize = {
 	inputSchema: unknown,
 	fingerprint: string,
 	readOnlyHint: boolean | null,
+	uiMeta: McpToolUiMeta_Serialize | null,
 };
+
+export type McpToolUiMeta = McpToolUiMeta_Serialize | McpToolUiMeta_Deserialize;
+
+export type McpToolUiMeta_Deserialize = {
+	resourceUri: string,
+	visibility?: McpToolVisibility[],
+};
+
+export type McpToolUiMeta_Serialize = {
+	resourceUri: string,
+	visibility: McpToolVisibility[],
+};
+
+export type McpToolVisibility = "model" | "app";
 
 export type MemoryAutoWriteRecord = MemoryAutoWriteRecord_Serialize | MemoryAutoWriteRecord_Deserialize;
 
