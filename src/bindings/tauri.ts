@@ -1307,7 +1307,7 @@ export type ConnectorCapabilities = {
 	reactions: boolean,
 };
 
-export type ConnectorCategory = "messaging" | "team-chat" | "issue-tracking" | "knowledge" | "dev-ops" | "productivity" | "business" | "design" | "research" | "custom-mcp";
+export type ConnectorCategory = "messaging" | "team-chat" | "issue-tracking" | "knowledge" | "dev-ops" | "productivity" | "finance" | "business" | "design" | "research" | "custom-mcp";
 
 export type ConnectorDescriptor = ConnectorDescriptor_Serialize | ConnectorDescriptor_Deserialize;
 

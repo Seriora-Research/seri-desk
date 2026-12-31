@@ -80,6 +80,66 @@ const BUILTIN_CONNECTOR_LABELS: Readonly<Record<string, string>> = {
   huggingface: "Hugging Face",
   tavily: "Tavily",
   deepwiki: "DeepWiki",
+  lapyme: "La Pyme",
+  mercadopago: "Mercado Pago",
+  wise: "Wise",
+  holded: "Holded",
+  paddle: "Paddle",
+  orb: "Orb",
+  chartmogul: "ChartMogul",
+  baremetrics: "Baremetrics",
+  remote: "Remote",
+  plaid: "Plaid",
+  mercury: "Mercury",
+  ramp: "Ramp",
+  expensify: "Expensify",
+  polar: "Polar",
+  revenuecat: "RevenueCat",
+  mollie: "Mollie",
+  airwallex: "Airwallex",
+  gusto: "Gusto",
+  deel: "Deel",
+  tiendanube: "Tiendanube",
+  attio: "Attio",
+  clay: "Clay",
+  helpscout: "Help Scout",
+  brevo: "Brevo",
+  customerio: "Customer.io",
+  ahrefs: "Ahrefs",
+  semrush: "Semrush",
+  make: "Make",
+  pipedrive: "Pipedrive",
+  close: "Close",
+  apollo: "Apollo.io",
+  pandadoc: "PandaDoc",
+  trello: "Trello",
+  coda: "Coda",
+  tally: "Tally",
+  jotform: "Jotform",
+  fireflies: "Fireflies.ai",
+  "read-ai": "Read AI",
+  basecamp: "Basecamp",
+  bamboohr: "BambooHR",
+  shortcut: "Shortcut",
+  productboard: "Productboard",
+  lucid: "Lucid",
+  whimsical: "Whimsical",
+  wix: "Wix",
+  contentful: "Contentful",
+  cloudinary: "Cloudinary",
+  dovetail: "Dovetail",
+  incidentio: "incident.io",
+  launchdarkly: "LaunchDarkly",
+  snyk: "Snyk",
+  axiom: "Axiom",
+  betterstack: "Better Stack",
+  newrelic: "New Relic",
+  circleci: "CircleCI",
+  buildkite: "Buildkite",
+  algolia: "Algolia",
+  jam: "Jam",
+  hex: "Hex",
+  flyio: "Fly.io",
 };
 
 export function formatIntegrationDisplayName(
@@ -178,6 +238,66 @@ export const CONNECTOR_BRAND_THEMES: Readonly<Record<string, ConnectorBrandTheme
   huggingface: { fg: "#FBBF24", tint: "rgba(255, 210, 30, 0.16)" },
   tavily: { fg: "#38BDF8", tint: "rgba(56, 189, 248, 0.15)" },
   deepwiki: { fg: "#22D3EE", tint: "rgba(34, 211, 238, 0.15)" },
+  lapyme: { fg: "#38BDF8", tint: "rgba(56, 189, 248, 0.15)" },
+  mercadopago: { fg: "#38BDF8", tint: "rgba(0, 177, 234, 0.16)" },
+  wise: { fg: "#22C55E", tint: "rgba(34, 197, 94, 0.14)" },
+  holded: { fg: "#FB7185", tint: "rgba(251, 113, 133, 0.15)" },
+  paddle: { fg: "#EAB308", tint: "rgba(234, 179, 8, 0.15)" },
+  orb: { fg: "#A78BFA", tint: "rgba(167, 139, 250, 0.15)" },
+  chartmogul: { fg: "#38BDF8", tint: "rgba(56, 189, 248, 0.15)" },
+  baremetrics: { fg: "#60A5FA", tint: "rgba(96, 165, 250, 0.15)" },
+  remote: { fg: "#818CF8", tint: "rgba(129, 140, 248, 0.15)" },
+  plaid: { fg: "#22D3EE", tint: "rgba(34, 211, 238, 0.15)" },
+  mercury: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  ramp: { fg: "#EAB308", tint: "rgba(234, 179, 8, 0.15)" },
+  expensify: { fg: "#4ADE80", tint: "rgba(74, 222, 128, 0.15)" },
+  polar: { fg: "#38BDF8", tint: "rgba(56, 189, 248, 0.15)" },
+  revenuecat: { fg: "#F87171", tint: "rgba(248, 113, 113, 0.15)" },
+  mollie: { fg: "#60A5FA", tint: "rgba(96, 165, 250, 0.15)" },
+  airwallex: { fg: "#FB7185", tint: "rgba(251, 113, 133, 0.15)" },
+  gusto: { fg: "#FB7185", tint: "rgba(244, 93, 72, 0.15)" },
+  deel: { fg: "#60A5FA", tint: "rgba(96, 165, 250, 0.15)" },
+  tiendanube: { fg: "#38BDF8", tint: "rgba(56, 189, 248, 0.15)" },
+  attio: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  clay: { fg: "#F472B6", tint: "rgba(244, 114, 182, 0.15)" },
+  helpscout: { fg: "#38BDF8", tint: "rgba(18, 146, 238, 0.15)" },
+  brevo: { fg: "#34D399", tint: "rgba(11, 153, 110, 0.16)" },
+  customerio: { fg: "#4ADE80", tint: "rgba(74, 222, 128, 0.15)" },
+  ahrefs: { fg: "#FB923C", tint: "rgba(251, 146, 60, 0.15)" },
+  semrush: { fg: "#F97316", tint: "rgba(255, 100, 45, 0.16)" },
+  make: { fg: "#C084FC", tint: "rgba(168, 85, 247, 0.15)" },
+  pipedrive: { fg: "#4ADE80", tint: "rgba(38, 182, 92, 0.16)" },
+  close: { fg: "#60A5FA", tint: "rgba(96, 165, 250, 0.15)" },
+  apollo: { fg: "#FACC15", tint: "rgba(250, 204, 21, 0.15)" },
+  pandadoc: { fg: "#4ADE80", tint: "rgba(71, 185, 114, 0.16)" },
+  trello: { fg: "#38BDF8", tint: "rgba(0, 121, 191, 0.16)" },
+  coda: { fg: "#FB7185", tint: "rgba(244, 106, 84, 0.15)" },
+  tally: { fg: "#F472B6", tint: "rgba(244, 114, 182, 0.15)" },
+  jotform: { fg: "#FB923C", tint: "rgba(255, 97, 0, 0.15)" },
+  fireflies: { fg: "#A78BFA", tint: "rgba(167, 139, 250, 0.15)" },
+  "read-ai": { fg: "#38BDF8", tint: "rgba(56, 189, 248, 0.15)" },
+  basecamp: { fg: "#4ADE80", tint: "rgba(29, 179, 89, 0.16)" },
+  bamboohr: { fg: "#4ADE80", tint: "rgba(115, 196, 29, 0.16)" },
+  shortcut: { fg: "#818CF8", tint: "rgba(129, 140, 248, 0.15)" },
+  productboard: { fg: "#60A5FA", tint: "rgba(59, 130, 246, 0.15)" },
+  lucid: { fg: "#FB923C", tint: "rgba(249, 115, 22, 0.15)" },
+  whimsical: { fg: "#C084FC", tint: "rgba(168, 85, 247, 0.15)" },
+  wix: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  contentful: { fg: "#38BDF8", tint: "rgba(56, 189, 248, 0.15)" },
+  cloudinary: { fg: "#60A5FA", tint: "rgba(52, 72, 197, 0.18)" },
+  dovetail: { fg: "#A78BFA", tint: "rgba(167, 139, 250, 0.15)" },
+  incidentio: { fg: "#F97316", tint: "rgba(249, 115, 22, 0.15)" },
+  launchdarkly: { fg: "#60A5FA", tint: "rgba(64, 91, 255, 0.16)" },
+  snyk: { fg: "#A78BFA", tint: "rgba(124, 58, 237, 0.16)" },
+  axiom: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  betterstack: { fg: "#818CF8", tint: "rgba(129, 140, 248, 0.15)" },
+  newrelic: { fg: "#2DD4BF", tint: "rgba(28, 231, 131, 0.15)" },
+  circleci: { fg: "var(--ds-text-primary)", tint: "var(--ds-bg-hover)" },
+  buildkite: { fg: "#34D399", tint: "rgba(20, 204, 128, 0.15)" },
+  algolia: { fg: "#60A5FA", tint: "rgba(0, 61, 255, 0.16)" },
+  jam: { fg: "#F472B6", tint: "rgba(244, 114, 182, 0.15)" },
+  hex: { fg: "#F472B6", tint: "rgba(244, 114, 182, 0.15)" },
+  flyio: { fg: "#A78BFA", tint: "rgba(167, 139, 250, 0.15)" },
 };
 
 export function getConnectorBrandTheme(iconKey: string): ConnectorBrandTheme {
@@ -1006,6 +1126,862 @@ function renderBrandSvg(iconKey: string, className: string) {
         >
           <path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v16.5H7a2.5 2.5 0 0 0-2.5 2.5V5.5Z" />
           <path d="M8.5 8h7M8.5 11.5h5" />
+        </svg>
+      );
+    case "lapyme":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="4" y="3.5" width="16" height="17" rx="2.5" />
+          <path d="M8 8.5h8M8 12.5h5M8 16.5h8" />
+          <circle cx="15.8" cy="12.5" r="1.2" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "mercadopago":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <ellipse cx="12" cy="12" rx="9" ry="6.5" />
+          <path d="M6.5 12c1.8-2 3.8-2 5.5 0s3.7 2 5.5 0" />
+        </svg>
+      );
+    case "wise":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M7.5 4h11l-3.4 4.8L18 12H10.5l-1.3 2h7.3l-5.5 6H7.2l4.4-5.2H6.5l3.5-4.4L7.5 4Z" />
+        </svg>
+      );
+    case "holded":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M6.5 5v14M17.5 5v14M6.5 12h11" />
+        </svg>
+      );
+    case "paddle":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M7 19.5V4.5h6a4.5 4.5 0 0 1 0 9H7" />
+        </svg>
+      );
+    case "orb":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="8.5" />
+          <circle cx="12" cy="12" r="4.2" />
+          <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "chartmogul":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M4 17.5 9 11l4 3.5L20 6.5" />
+          <path d="M15.5 6.5H20V11" />
+        </svg>
+      );
+    case "baremetrics":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M5 19v-5M10 19v-9M15 19v-6.5M20 19V7" />
+          <path d="M4 11.5 9.5 7l5 3 5.5-5" />
+        </svg>
+      );
+    case "remote":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="8.5" />
+          <ellipse cx="12" cy="12" rx="3.8" ry="8.5" />
+          <path d="M4 12h16" />
+        </svg>
+      );
+    case "plaid":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="4" y="4" width="6.5" height="6.5" rx="1" />
+          <rect x="13.5" y="4" width="6.5" height="6.5" rx="1" />
+          <rect x="4" y="13.5" width="6.5" height="6.5" rx="1" />
+          <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1" />
+        </svg>
+      );
+    case "mercury":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="8" />
+          <circle cx="12" cy="12" r="3.2" />
+          <path d="M12 4v4.8M12 15.2V20" />
+        </svg>
+      );
+    case "ramp":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M18.5 5H13c-.8 5.2-3.4 8.5-8.5 9.8V19h14V5Z" />
+        </svg>
+      );
+    case "expensify":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M6 3.5h12v17l-2.5-1.8L13 20.5 11 18.7 8.5 20.5 6 18.7V3.5Z" />
+          <path d="M9.5 8.5h5M9.5 12h4M9.5 15.5h5" />
+        </svg>
+      );
+    case "polar":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="8.5" />
+          <ellipse cx="12" cy="12" rx="4" ry="8.5" transform="rotate(28 12 12)" />
+        </svg>
+      );
+    case "revenuecat":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M5 10 6.5 4.5 10 7.5h4l3.5-3L19 10v4.5a6.5 6.5 0 0 1-14 0V10Z" />
+          <circle cx="9.5" cy="12.5" r="1" fill="currentColor" stroke="none" />
+          <circle cx="14.5" cy="12.5" r="1" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "mollie":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M4.5 17V9.5a3 3 0 0 1 6 0V17m0-7.5a3 3 0 0 1 6 0V17" />
+          <circle cx="19.5" cy="16" r="1.4" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "airwallex":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M4 17.5 10.5 6l4.5 8 5-7.5" />
+          <path d="M7.5 14h6.5" />
+        </svg>
+      );
+    case "gusto":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M18.5 8.5A7.5 7.5 0 1 0 19.5 13h-7" />
+        </svg>
+      );
+    case "deel":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="10.5" cy="14" r="4.5" />
+          <path d="M15 4.5v14" />
+          <circle cx="19" cy="17.5" r="1.4" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "tiendanube":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M7.5 16.5a4.5 4.5 0 1 1 2.2-8.4c1.2.7 2.2 2 3.3 3.4 1.1 1.4 2.1 2.7 3.3 3.4a4.5 4.5 0 1 0 0-7.8c-1.2.7-2.2 2-3.3 3.4-1.1 1.4-2.1 2.7-3.3 3.4a4.5 4.5 0 0 1-2.2 2.6Z" />
+        </svg>
+      );
+    case "attio":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M12 4 4.5 19.5h4.2l1.6-3.5h3.4l1.6 3.5h4.2L12 4Zm-1.2 9 1.2-2.8 1.2 2.8h-2.4Z" />
+        </svg>
+      );
+    case "clay":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 3.5 20 8l-8 4.5L4 8l8-4.5Z" />
+          <path d="M4 12.5 12 17l8-4.5M4 16.5 12 21l8-4.5" />
+        </svg>
+      );
+    case "helpscout":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M6.5 14 14 6.5M9.5 17l7.5-7.5M14 17.5l3.5-3.5" />
+        </svg>
+      );
+    case "brevo":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M7 4.5h6a3.5 3.5 0 0 1 0 7H7V4.5Zm0 7h7a4 4 0 0 1 0 8H7v-8Z" />
+        </svg>
+      );
+    case "customerio":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M16.5 7.5A6.8 6.8 0 1 0 16.5 16.5" />
+          <circle cx="17.5" cy="12" r="2.2" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "ahrefs":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M5.5 19 12 4.5 18.5 19M8 14h8" />
+        </svg>
+      );
+    case "semrush":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="14.5" cy="12" r="5.5" />
+          <path d="M4 9.5h5M3.5 12.5h5.5M5 15.5h4.5" />
+        </svg>
+      );
+    case "make":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <rect x="4" y="6" width="3.8" height="12" rx="1.2" transform="rotate(-14 5.9 12)" />
+          <rect x="10.2" y="6" width="3.8" height="12" rx="1.2" transform="rotate(-14 12.1 12)" />
+          <rect x="16.4" y="6" width="3.8" height="12" rx="1.2" transform="rotate(-14 18.3 12)" />
+        </svg>
+      );
+    case "pipedrive":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12.5" cy="10" r="4.5" />
+          <path d="M8 10v9.5" />
+        </svg>
+      );
+    case "close":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="9.2" cy="12" r="4.8" />
+          <circle cx="14.8" cy="12" r="4.8" />
+        </svg>
+      );
+    case "apollo":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="4.2" />
+          <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" />
+        </svg>
+      );
+    case "pandadoc":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M6 3.5h8.5L19 8v12.5H6V3.5Z" />
+          <path d="m9.5 14 2 2 4-4.5" />
+        </svg>
+      );
+    case "trello":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="3.5" y="3.5" width="17" height="17" rx="3" />
+          <rect x="7" y="7" width="3.8" height="9.5" rx="1" fill="currentColor" stroke="none" />
+          <rect x="13.2" y="7" width="3.8" height="6" rx="1" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "coda":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M6 4h11v4.5a3.5 3.5 0 0 0 0 7V20H6V4Z" />
+        </svg>
+      );
+    case "tally":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.3"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M6 6h12M12 6v13M7.5 19h9" />
+        </svg>
+      );
+    case "jotform":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="m14.5 4.5 5 5-9.5 9.5H5v-5l9.5-9.5Z" />
+          <path d="m12 7 5 5" />
+        </svg>
+      );
+    case "fireflies":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M5 12v3M9 8v8M13 5v14M17 9v6M20.5 11v2" />
+        </svg>
+      );
+    case "read-ai":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="4" y="4" width="16" height="16" rx="3.5" />
+          <path d="M8 9h8M8 12.5h6M8 16h4" />
+        </svg>
+      );
+    case "basecamp":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M3.5 17.5C4.5 10.5 8 5.5 12 5.5s7.5 5 8.5 12H3.5Z" />
+          <path d="m8.5 14 2.5-2.5 2 2 2.5-3" />
+        </svg>
+      );
+    case "bamboohr":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 4v16" />
+          <path d="M12 9c2.8-2.5 5.5-2 6.5-1.5-.5 2.5-2.8 4-6.5 3.5" />
+          <path d="M12 13.5c-2.8-2.2-5.5-1.8-6.5-1.2.5 2.4 2.8 3.7 6.5 3.2" />
+        </svg>
+      );
+    case "shortcut":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="4" y="6" width="11" height="4.5" rx="1.5" />
+          <rect x="9" y="13.5" width="11" height="4.5" rx="1.5" />
+        </svg>
+      );
+    case "productboard":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M12 3.5 20 8l-8 4.5L4 8l8-4.5Zm-8 8.3 8 4.5 8-4.5v4.2l-8 4.5-8-4.5v-4.2Z" />
+        </svg>
+      );
+    case "lucid":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M6 4h4.5v11.5H19V20H6V4Z" />
+        </svg>
+      );
+    case "whimsical":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="4" y="4.5" width="6" height="5" rx="1.2" />
+          <rect x="14" y="4.5" width="6" height="5" rx="1.2" />
+          <rect x="9" y="14.5" width="6" height="5" rx="1.2" />
+          <path d="M7 9.5V12h10V9.5M12 12v2.5" />
+        </svg>
+      );
+    case "wix":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="m3.5 7.5 3.2 9 3.3-6.5 3.3 6.5 3.2-9" />
+          <path d="M20 7.5v9" />
+        </svg>
+      );
+    case "contentful":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M16.5 7.5a6.5 6.5 0 1 0 0 9" />
+          <circle cx="16.8" cy="7.2" r="2" fill="currentColor" stroke="none" />
+          <circle cx="16.8" cy="16.8" r="2" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "cloudinary":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M7 18h10.5a3.5 3.5 0 0 0 .4-7 5 5 0 0 0-9.7-1.4A4 4 0 0 0 7 18Z" />
+          <path d="M12 16v-5m0 0-2 2m2-2 2 2" />
+        </svg>
+      );
+    case "dovetail":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M4.5 5.5 11.5 9v6l-7 3.5v-13Zm15 0-7 3.5v6l7 3.5v-13Z" />
+        </svg>
+      );
+    case "incidentio":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 8v5" />
+          <circle cx="12" cy="16.2" r="1.2" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "launchdarkly":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M6 4.5v15" />
+          <path d="M6 5.5h11l-2.8 4.2L17 14H6" />
+        </svg>
+      );
+    case "snyk":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 3.5 5 6.5v5.5c0 4.5 3 7.5 7 8.5 4-1 7-4 7-8.5V6.5l-7-3Z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+      );
+    case "axiom":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M12 3.5 4 19.5h3.8l4.2-8.6 4.2 8.6H20L12 3.5Z" />
+        </svg>
+      );
+    case "betterstack":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M4.5 7.5h15M4.5 12h15M4.5 16.5h10" />
+          <circle cx="18.5" cy="16.5" r="1.5" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "newrelic":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 3.5 19.5 7.8v8.4L12 20.5l-7.5-4.3V7.8L12 3.5Z" />
+          <path d="M12 12v8.5M12 12 19.5 7.8M12 12 4.5 7.8" />
+        </svg>
+      );
+    case "circleci":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M4.2 9.5a8.5 8.5 0 1 1 0 5" />
+          <circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "buildkite":
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+          <path d="M3.5 7 9.5 10v7l-6-3V7Zm6 3 6-3 5 2.5-5 2.5v5l-6-3v-4Z" />
+        </svg>
+      );
+    case "algolia":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <circle cx="12" cy="13" r="7.5" />
+          <path d="M10 3.5h4M12 13l3.5-3.5" />
+        </svg>
+      );
+    case "jam":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <rect x="4" y="4.5" width="16" height="15" rx="3.5" />
+          <path d="m10.5 9.2 4.5 2.8-4.5 2.8V9.2Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "hex":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 3.5 19.5 7.8v8.4L12 20.5l-7.5-4.3V7.8L12 3.5Z" />
+          <path d="M12 7.5 16 9.8v4.4L12 16.5l-4-2.3V9.8L12 7.5Z" />
+        </svg>
+      );
+    case "flyio":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={className}
+        >
+          <path d="M12 3.5c4.2 0 7.5 3.1 7.5 7.2 0 3.8-3.4 6.5-7.5 9.8-4.1-3.3-7.5-6-7.5-9.8 0-4.1 3.3-7.2 7.5-7.2Z" />
+          <circle cx="12" cy="10.5" r="2.2" />
         </svg>
       );
     default:

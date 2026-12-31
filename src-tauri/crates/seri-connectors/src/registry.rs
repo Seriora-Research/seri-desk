@@ -60,7 +60,7 @@ mod tests {
             "slack",
             "discord",
             "whatsapp",
-            // Productivity & Knowledge (12)
+            // Productivity & Knowledge (22)
             "google-workspace",
             "linear",
             "notion",
@@ -73,18 +73,60 @@ mod tests {
             "granola",
             "dropbox",
             "box",
-            // Business & Support (10)
+            "pandadoc",
+            "trello",
+            "coda",
+            "tally",
+            "fireflies",
+            "jotform",
+            "read-ai",
+            "basecamp",
+            "bamboohr",
+            "shortcut",
+            // Finance & Billing (22)
             "stripe",
+            "lapyme",
+            "mercadopago",
+            "wise",
+            "paypal",
+            "square",
+            "holded",
+            "paddle",
+            "orb",
+            "chartmogul",
+            "baremetrics",
+            "remote",
+            "plaid",
+            "mercury",
+            "ramp",
+            "expensify",
+            "polar",
+            "revenuecat",
+            "mollie",
+            "airwallex",
+            "gusto",
+            "deel",
+            // Business, Sales & Support (19)
             "hubspot",
             "intercom",
             "zapier",
+            "tiendanube",
             "calendly",
             "calcom",
-            "paypal",
-            "square",
             "klaviyo",
             "mailchimp",
-            // Design & Creative (7)
+            "attio",
+            "clay",
+            "helpscout",
+            "brevo",
+            "customerio",
+            "ahrefs",
+            "semrush",
+            "make",
+            "pipedrive",
+            "close",
+            "apollo",
+            // Product & Design (14)
             "figma",
             "canva",
             "miro",
@@ -92,7 +134,14 @@ mod tests {
             "framer",
             "elevenlabs",
             "mux",
-            // Developer & Cloud (26)
+            "productboard",
+            "lucid",
+            "whimsical",
+            "wix",
+            "contentful",
+            "cloudinary",
+            "dovetail",
+            // Developer & Cloud (38)
             "github",
             "sentry",
             "vercel",
@@ -119,6 +168,18 @@ mod tests {
             "sanity",
             "amplitude",
             "mixpanel",
+            "incidentio",
+            "launchdarkly",
+            "snyk",
+            "axiom",
+            "betterstack",
+            "newrelic",
+            "circleci",
+            "buildkite",
+            "algolia",
+            "jam",
+            "hex",
+            "flyio",
             // Research & Docs (6)
             "context7",
             "firecrawl",
@@ -133,6 +194,23 @@ mod tests {
         for id in expected_ids {
             assert!(reg.get(id).is_some(), "missing builtin connector '{id}'");
         }
+        assert_eq!(
+            reg.get("lapyme").unwrap().descriptor().category,
+            crate::descriptor::ConnectorCategory::Finance
+        );
+        assert_eq!(
+            reg.get("stripe").unwrap().descriptor().category,
+            crate::descriptor::ConnectorCategory::Finance
+        );
+        assert!(matches!(
+            reg.get("deel")
+                .unwrap()
+                .descriptor()
+                .auth_modes
+                .first()
+                .map(|m| &m.flow),
+            Some(crate::descriptor::AuthFlowSpec::PublicMcp { .. })
+        ));
         assert!(matches!(
             reg.get("deepwiki")
                 .unwrap()
