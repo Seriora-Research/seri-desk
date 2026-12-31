@@ -270,6 +270,22 @@ impl ArtifactStore {
     }
 }
 
+pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF8") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
 pub fn validate_and_sniff_image(bytes: &[u8]) -> Result<&'static str, StorageError> {
     if bytes.is_empty() {
         return Err(StorageError::InvalidInput(
@@ -283,21 +299,12 @@ pub fn validate_and_sniff_image(bytes: &[u8]) -> Result<&'static str, StorageErr
             bytes.len()
         )));
     }
-    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
-        return Ok("image/png");
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Ok("image/jpeg");
-    }
-    if bytes.starts_with(b"GIF8") {
-        return Ok("image/gif");
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Ok("image/webp");
-    }
-    Err(StorageError::InvalidInput(
-        "unsupported or unrecognized image format; expected PNG, JPEG, GIF, or WebP".to_string(),
-    ))
+    sniff_image_mime(bytes).ok_or_else(|| {
+        StorageError::InvalidInput(
+            "unsupported or unrecognized image format; expected PNG, JPEG, GIF, or WebP"
+                .to_string(),
+        )
+    })
 }
 
 pub fn validate_session_id(session_id: &str) -> Result<(), StorageError> {

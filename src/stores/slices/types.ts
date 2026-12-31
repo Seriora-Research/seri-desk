@@ -926,6 +926,11 @@ export interface AppActions {
     projectId: string | null,
     path: string,
   ) => Promise<WorkspaceFilePreview>;
+  saveLocalFileAs: (
+    projectId: string | null,
+    source: string,
+    suggestedName?: string | null,
+  ) => Promise<string | null>;
   createAgentSession: (
     input: CreateAgentSessionRequest_Deserialize,
     selectCreated?: boolean,
@@ -1828,6 +1833,7 @@ export type WorkspaceSlice = Pick<
   | "closeCodeFileTab"
   | "closeCodeSplit"
   | "readWorkspaceFilePreview"
+  | "saveLocalFileAs"
   | "createAgentSession"
   | "updateSessionAgentConfig"
   | "sendSessionMail"
