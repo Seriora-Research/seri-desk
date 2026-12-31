@@ -425,16 +425,27 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
                   {childUnreadTotal}
                 </span>
               )}
-              {session.runtimeKind === "acp" && (
-                <span
-                  data-testid={`session-acp-${session.id}`}
-                  title="Google Antigravity (ACP) session"
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--ds-text-secondary)]"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
-                  ACP
-                </span>
-              )}
+              {session.runtimeKind === "acp" &&
+                (() => {
+                  const isCodex = session.modelProvider === "codex-app-server";
+                  const isGrok = session.modelProvider === "grok-acp";
+                  return (
+                    <span
+                      data-testid={`session-acp-${session.id}`}
+                      title={
+                        isCodex
+                          ? "ChatGPT (Codex App-Server) session"
+                          : isGrok
+                            ? "Grok Build (ACP) session"
+                            : "Google Antigravity (ACP) session"
+                      }
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--ds-text-secondary)]"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
+                      {isCodex ? "Codex" : "ACP"}
+                    </span>
+                  );
+                })()}
               {session.workspaceMode === "worktree" && (
                 <GitBranch
                   aria-label="Isolated worktree"

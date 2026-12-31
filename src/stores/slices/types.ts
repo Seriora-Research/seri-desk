@@ -231,6 +231,9 @@ export type SettingsSection =
 
 export type SettingsSubTab =
   | "accounts"
+  | "subscriptions"
+  | "api-keys"
+  | "local"
   | "catalog"
   | "hooks"
   | "lsp"

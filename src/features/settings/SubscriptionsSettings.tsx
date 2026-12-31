@@ -1,20 +1,11 @@
-import {
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Terminal,
-  Trash2,
-} from "lucide-react";
+import { ExternalLink, Loader2, Plus, RefreshCw, Terminal, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type {
   ExternalRuntimeAccountView_Serialize,
   ExternalRuntimeStatus_Serialize,
 } from "../../bindings/tauri";
 import { ProviderLogo } from "../../components/ProviderLogo";
-import { Badge, Button, InfoTooltip, InlineConfirm, Input } from "../../components/ui";
+import { Badge, Button, InlineConfirm, Input } from "../../components/ui";
 import { formatError } from "../../lib/ipc";
 import { useAppSelector } from "../../stores/appStore";
 import { AccountLabelEditor } from "./AccountLabelEditor";
@@ -24,18 +15,34 @@ interface RuntimeFeedback {
   message: string;
 }
 
-function runtimeStatusBadge(runtime: ExternalRuntimeStatus_Serialize): {
-  label: string;
-  dotColor?: string;
-  variant?: "default" | "muted" | "subtle";
-} {
+function runtimeSubtitle(runtime: ExternalRuntimeStatus_Serialize): string {
   if (!runtime.binaryFound) {
-    return { label: "CLI not found", variant: "muted" };
+    return "CLI not installed";
   }
-  if (runtime.authenticated || runtime.cachedModelCount > 0) {
-    return { label: "Connected", dotColor: "var(--ds-status-green-mid)" };
+  const parts: string[] = [];
+  if (runtime.cachedModelCount > 0) {
+    parts.push(
+      `${runtime.cachedModelCount} model${runtime.cachedModelCount === 1 ? "" : "s"} available`,
+    );
+  } else if (runtime.authenticated) {
+    parts.push("Signed in");
+  } else {
+    parts.push("Sign in required");
   }
-  return { label: "Sign in required", dotColor: "var(--ds-status-orange)" };
+  if (runtime.version) {
+    const clean = runtime.version
+      .trim()
+      .replace(/^(codex|grok|agy|cursor-agent|agent)\s+/i, "")
+      .replace(/^v/i, "");
+    parts.push(`CLI v${clean}`);
+  }
+  return parts.join(" · ");
+}
+
+function runtimeStatusLabel(runtime: ExternalRuntimeStatus_Serialize): string {
+  if (!runtime.binaryFound) return "CLI not found";
+  if (runtime.authenticated || runtime.cachedModelCount > 0) return "Connected";
+  return "Sign in required";
 }
 
 export function SubscriptionsSettings() {
@@ -178,7 +185,7 @@ export function SubscriptionsSettings() {
         setAddingForRuntime(null);
         setRuntimeFeedback(runtime.runtimeId, {
           tone: "success",
-          message: `Added "${trimmed}" profile for ${runtime.displayName}. Click Sign in to authenticate it.`,
+          message: `Created isolated "${trimmed}" profile for ${runtime.displayName}. Click Sign in to authenticate.`,
         });
       }
     } catch (err) {
@@ -206,7 +213,7 @@ export function SubscriptionsSettings() {
       if (mountedRef.current) {
         setRuntimeFeedback(runtime.runtimeId, {
           tone: "success",
-          message: `Renamed account to "${nextLabel}".`,
+          message: `Renamed profile to "${nextLabel}".`,
         });
       }
     } catch (err) {
@@ -231,7 +238,7 @@ export function SubscriptionsSettings() {
       if (mountedRef.current) {
         setRuntimeFeedback(runtime.runtimeId, {
           tone: "success",
-          message: `"${account.label}" is now the active ${runtime.displayName} account.`,
+          message: `"${account.label}" is now the default ${runtime.displayName} account.`,
         });
       }
     } catch (err) {
@@ -317,70 +324,72 @@ export function SubscriptionsSettings() {
       {loadError && (
         <div
           role="alert"
-          className="rounded-[8px] bg-[var(--ds-danger-bg)] px-3 py-2 text-xs text-[var(--ds-danger-text)]"
+          className="rounded-[10px] bg-[var(--ds-danger-bg)] px-3.5 py-2.5 text-xs text-[var(--ds-danger-text)]"
         >
           {loadError}
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h4 className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-            Official Subscription Runtimes
-          </h4>
-          <InfoTooltip
-            label="Official Runtimes"
-            text="Connect ChatGPT, Grok Build, and Google Antigravity via their official local CLIs (Codex App Server and ACP). Subscription requests never silently fall back to a paid API key."
-          />
-        </div>
+      <div className="flex items-center justify-between gap-3 rounded-[10px] bg-[var(--ds-bg-surface)] px-4 py-2.5 text-xs text-[var(--ds-text-secondary)]">
+        <span>
+          Connected via official local CLIs — tokens stay inside each vendor&apos;s CLI and
+          subscriptions never fall back to paid API keys.
+        </span>
         {externalRuntimesLoading && (
           <Loader2
-            className="h-3.5 w-3.5 animate-spin text-[var(--ds-text-muted)]"
+            className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--ds-text-muted)]"
             strokeWidth={1.5}
           />
         )}
       </div>
 
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3.5">
         {externalRuntimes.map((runtime) => {
-          const badge = runtimeStatusBadge(runtime);
           const feedback = feedbackByRuntime[runtime.runtimeId];
           const cliOpen = Boolean(cliOpenByRuntime[runtime.runtimeId]);
           const pathDraft = pathDraftByRuntime[runtime.runtimeId] ?? runtime.customBinaryPath ?? "";
           const isAdding = addingForRuntime === runtime.runtimeId;
           const isAnyBusyForRuntime = busyKey?.includes(`:${runtime.runtimeId}`) ?? false;
+          const statusLabel = runtimeStatusLabel(runtime);
 
           return (
             <section
               key={runtime.runtimeId}
               data-testid={`external-runtime-${runtime.runtimeId}`}
-              className="flex flex-col gap-3 rounded-[12px] bg-[var(--ds-bg-surface)] p-4"
+              className="overflow-hidden rounded-[12px] bg-[var(--ds-bg-surface)]"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <ProviderLogo
-                    providerId={runtime.providerId}
-                    credentialKind="subscription"
-                    className="h-4 w-4 shrink-0"
-                  />
-                  <span className="text-[13px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
-                    {runtime.displayName}
-                  </span>
-                  <Badge variant="subtle">{runtime.protocolBadge}</Badge>
-                  <Badge
-                    data-testid={`runtime-status-${runtime.runtimeId}`}
-                    dotColor={badge.dotColor}
-                    variant={badge.variant}
-                  >
-                    {badge.label}
-                  </Badge>
-                  {runtime.version && <Badge variant="muted">{runtime.version}</Badge>}
+              {/* Service header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--ds-bg-recessed)]">
+                    <ProviderLogo
+                      providerId={runtime.providerId}
+                      credentialKind="subscription"
+                      className="h-4 w-4"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--ds-text-primary)]">
+                        {runtime.displayName}
+                      </h4>
+                      <span className="rounded-[6px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 text-[10.5px] text-[var(--ds-text-muted)]">
+                        {runtime.protocolBadge}
+                      </span>
+                      <span data-testid={`runtime-status-${runtime.runtimeId}`} className="sr-only">
+                        {statusLabel}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-[var(--ds-text-muted)]">
+                      {runtimeSubtitle(runtime)}
+                    </p>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  {runtime.supportsMultipleAccounts && (
+                  {runtime.supportsMultipleAccounts ? (
                     <Button
-                      variant="ghost"
+                      variant="secondary"
                       size="sm"
                       disabled={isAnyBusyForRuntime}
                       data-testid={`runtime-add-account-toggle-${runtime.runtimeId}`}
@@ -389,31 +398,92 @@ export function SubscriptionsSettings() {
                         setNewAccountLabel("");
                       }}
                     >
-                      <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
-                      Add account
+                      <Plus className="h-3 w-3" strokeWidth={1.6} />
+                      <span>Add account</span>
                     </Button>
+                  ) : (
+                    <span
+                      className="px-2 py-1 text-[11px] text-[var(--ds-text-muted)]"
+                      title="This official CLI stores one system-wide login in the OS keyring."
+                    >
+                      1 system account
+                    </span>
                   )}
+
                   <Button
                     variant="ghost"
                     size="sm"
-                    disabled={!runtime.binaryFound || isAnyBusyForRuntime}
-                    data-testid={`runtime-refresh-${runtime.runtimeId}`}
-                    onClick={() => void handleRefreshModels(runtime)}
+                    data-testid={`runtime-cli-toggle-${runtime.runtimeId}`}
+                    onClick={() =>
+                      setCliOpenByRuntime((prev) => ({
+                        ...prev,
+                        [runtime.runtimeId]: !prev[runtime.runtimeId],
+                      }))
+                    }
                   >
-                    {busyKey === `refresh:${runtime.runtimeId}` ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    )}
-                    Refresh
+                    <Terminal className="h-3 w-3" strokeWidth={1.5} />
+                    <span>{cliOpen ? "Close CLI" : "CLI settings"}</span>
                   </Button>
                 </div>
               </div>
 
+              {/* Optional Add Account inline drawer */}
+              {isAdding && runtime.supportsMultipleAccounts && (
+                <form
+                  className="flex flex-col gap-2 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-elevated)] px-4 py-3"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void handleAddAccount(runtime);
+                  }}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="min-w-[200px] flex-1">
+                      <Input
+                        placeholder="Account label (e.g. Work, Client B...)"
+                        aria-label="Profile label"
+                        value={newAccountLabel}
+                        data-testid={`runtime-add-account-input-${runtime.runtimeId}`}
+                        onChange={(event) => setNewAccountLabel(event.target.value)}
+                      />
+                    </div>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      disabled={newAccountLabel.trim().length === 0 || isAnyBusyForRuntime}
+                      data-testid={`runtime-add-account-submit-${runtime.runtimeId}`}
+                    >
+                      Create profile
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setAddingForRuntime(null);
+                        setNewAccountLabel("");
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                  {runtime.isolationEnvVar && (
+                    <p className="text-[11px] text-[var(--ds-text-muted)]">
+                      Runs an isolated{" "}
+                      <code className="font-mono text-[var(--ds-text-secondary)]">
+                        {runtime.isolationEnvVar}
+                      </code>{" "}
+                      profile so Personal and Work sessions run side-by-side.
+                    </p>
+                  )}
+                </form>
+              )}
+
+              {/* Install hint when CLI is missing */}
               {!runtime.binaryFound && (
                 <div
                   data-testid={`runtime-install-hint-${runtime.runtimeId}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2 text-xs text-[var(--ds-text-secondary)]"
+                  className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-elevated)] px-4 py-2.5 text-xs text-[var(--ds-text-secondary)]"
                 >
                   <span>{runtime.installHint}</span>
                   <a
@@ -428,29 +498,32 @@ export function SubscriptionsSettings() {
                 </div>
               )}
 
+              {/* Connected accounts list */}
               <div
-                className="flex flex-col gap-1.5"
                 data-testid={`runtime-accounts-${runtime.runtimeId}`}
+                className="divide-y divide-[var(--ds-border-color)] border-t border-[var(--ds-border-color)]"
               >
                 {runtime.accounts.map((account) => {
                   const loginBusy = busyKey === `login:${runtime.runtimeId}:${account.id}`;
                   const rowBusy =
                     busyKey === `default:${runtime.runtimeId}:${account.id}` ||
                     busyKey === `remove:${runtime.runtimeId}:${account.id}`;
+                  const dotColor = !runtime.binaryFound
+                    ? "var(--ds-text-muted)"
+                    : account.authenticated
+                      ? "var(--ds-status-green-mid)"
+                      : "var(--ds-status-orange)";
+
                   return (
                     <div
                       key={account.id}
                       data-testid={`runtime-account-${runtime.runtimeId}-${account.id}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] px-3 py-2"
+                      className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
                     >
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                         <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{
-                            backgroundColor: account.authenticated
-                              ? "var(--ds-status-green-mid)"
-                              : "var(--ds-text-muted)",
-                          }}
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: dotColor }}
                         />
                         {runtime.supportsMultipleAccounts ? (
                           <AccountLabelEditor
@@ -465,12 +538,16 @@ export function SubscriptionsSettings() {
                             {account.label}
                           </span>
                         )}
+                        {account.planType && (
+                          <span className="rounded-[6px] bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 text-[10.5px] text-[var(--ds-text-secondary)]">
+                            {account.planType}
+                          </span>
+                        )}
                         {account.email && (
-                          <span className="truncate text-[11px] text-[var(--ds-text-secondary)]">
+                          <span className="truncate text-[11px] text-[var(--ds-text-muted)]">
                             {account.email}
                           </span>
                         )}
-                        {account.planType && <Badge variant="subtle">{account.planType}</Badge>}
                         {account.isDefault && runtime.accounts.length > 1 && (
                           <Badge
                             dotColor="var(--ds-status-blue)"
@@ -481,7 +558,7 @@ export function SubscriptionsSettings() {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
                         {runtime.supportsMultipleAccounts && !account.isDefault && (
                           <Button
                             variant="ghost"
@@ -494,7 +571,7 @@ export function SubscriptionsSettings() {
                           </Button>
                         )}
                         <Button
-                          variant={account.authenticated ? "secondary" : "primary"}
+                          variant={account.authenticated ? "ghost" : "primary"}
                           size="sm"
                           disabled={!runtime.binaryFound || loginBusy || rowBusy}
                           data-testid={`runtime-login-${runtime.runtimeId}-${account.id}`}
@@ -503,7 +580,7 @@ export function SubscriptionsSettings() {
                           {loginBusy ? (
                             <>
                               <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.5} />
-                              Connecting…
+                              <span>Connecting…</span>
                             </>
                           ) : account.authenticated ? (
                             "Reconnect"
@@ -540,51 +617,11 @@ export function SubscriptionsSettings() {
                 })}
               </div>
 
-              {isAdding && runtime.supportsMultipleAccounts && (
-                <form
-                  className="flex flex-wrap items-end gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] p-2.5"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void handleAddAccount(runtime);
-                  }}
-                >
-                  <div className="min-w-[180px] flex-1">
-                    <Input
-                      label="Profile label"
-                      placeholder="Work, Team, Client..."
-                      value={newAccountLabel}
-                      data-testid={`runtime-add-account-input-${runtime.runtimeId}`}
-                      onChange={(event) => setNewAccountLabel(event.target.value)}
-                    />
-                  </div>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    disabled={newAccountLabel.trim().length === 0 || isAnyBusyForRuntime}
-                    data-testid={`runtime-add-account-submit-${runtime.runtimeId}`}
-                  >
-                    Create profile
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setAddingForRuntime(null);
-                      setNewAccountLabel("");
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                </form>
-              )}
-
               {feedback && (
                 <div
                   role={feedback.tone === "error" ? "alert" : "status"}
                   data-testid={`runtime-feedback-${runtime.runtimeId}`}
-                  className={`rounded-[6px] px-2.5 py-1.5 text-xs ${
+                  className={`border-t border-[var(--ds-border-color)] px-4 py-2 text-xs ${
                     feedback.tone === "error"
                       ? "bg-[var(--ds-danger-bg)] text-[var(--ds-danger-text)]"
                       : "bg-[var(--ds-success-bg)] text-[var(--ds-success-text)]"
@@ -594,81 +631,68 @@ export function SubscriptionsSettings() {
                 </div>
               )}
 
-              <div className="flex flex-col gap-2 pt-0.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ds-text-muted)]">
-                  <button
-                    type="button"
-                    data-testid={`runtime-cli-toggle-${runtime.runtimeId}`}
-                    onClick={() =>
-                      setCliOpenByRuntime((prev) => ({
-                        ...prev,
-                        [runtime.runtimeId]: !prev[runtime.runtimeId],
-                      }))
-                    }
-                    className="ds-focus-ring inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--ds-text-secondary)] hover:text-[var(--ds-text-primary)]"
-                  >
-                    {cliOpen ? (
-                      <ChevronDown className="h-3 w-3" strokeWidth={1.5} />
-                    ) : (
-                      <ChevronRight className="h-3 w-3" strokeWidth={1.5} />
-                    )}
-                    <Terminal className="h-3 w-3" strokeWidth={1.5} />
-                    CLI settings
-                  </button>
-                  <span>
-                    {runtime.cachedModelCount} cached model
-                    {runtime.cachedModelCount === 1 ? "" : "s"}
-                    {runtime.supportsMultipleAccounts && runtime.isolationEnvVar
-                      ? ` · Isolated via ${runtime.isolationEnvVar}`
-                      : " · Single machine login"}
-                  </span>
-                </div>
+              {/* Collapsible CLI settings drawer (hidden by default) */}
+              {cliOpen && (
+                <div className="flex flex-col gap-2.5 border-t border-[var(--ds-border-color)] bg-[var(--ds-bg-elevated)] px-4 py-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="truncate font-mono text-[11px] text-[var(--ds-text-muted)]">
+                      {runtime.binaryPath
+                        ? `Detected: ${runtime.binaryPath}`
+                        : "Executable path (auto-detected)"}
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!runtime.binaryFound || isAnyBusyForRuntime}
+                      data-testid={`runtime-refresh-${runtime.runtimeId}`}
+                      onClick={() => void handleRefreshModels(runtime)}
+                    >
+                      {busyKey === `refresh:${runtime.runtimeId}` ? (
+                        <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.5} />
+                      ) : (
+                        <RefreshCw className="h-3 w-3" strokeWidth={1.5} />
+                      )}
+                      <span>Refresh models</span>
+                    </Button>
+                  </div>
 
-                {cliOpen && (
-                  <div className="flex flex-col gap-2 rounded-[8px] bg-[var(--ds-bg-recessed)] p-3">
-                    {runtime.binaryPath && (
-                      <div className="truncate font-mono text-[11px] text-[var(--ds-text-secondary)]">
-                        Detected: {runtime.binaryPath}
-                      </div>
-                    )}
-                    <div className="flex flex-wrap items-end gap-2">
-                      <div className="min-w-[200px] flex-1">
-                        <Input
-                          label="Custom binary path (optional)"
-                          placeholder={runtime.loginCliCommand.split(" ")[0] ?? "cli"}
-                          value={pathDraft}
-                          data-testid={`runtime-binary-input-${runtime.runtimeId}`}
-                          onChange={(event) =>
-                            setPathDraftByRuntime((prev) => ({
-                              ...prev,
-                              [runtime.runtimeId]: event.target.value,
-                            }))
-                          }
-                        />
-                      </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="min-w-[200px] flex-1">
+                      <Input
+                        label="Custom binary path (optional)"
+                        placeholder={runtime.loginCliCommand.split(" ")[0] ?? "cli"}
+                        value={pathDraft}
+                        data-testid={`runtime-binary-input-${runtime.runtimeId}`}
+                        onChange={(event) =>
+                          setPathDraftByRuntime((prev) => ({
+                            ...prev,
+                            [runtime.runtimeId]: event.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={busyKey === `path:${runtime.runtimeId}`}
+                      data-testid={`runtime-binary-save-${runtime.runtimeId}`}
+                      onClick={() => void handleSaveBinaryPath(runtime, pathDraft.trim() || null)}
+                    >
+                      Save
+                    </Button>
+                    {runtime.customBinaryPath && (
                       <Button
-                        variant="secondary"
+                        variant="ghost"
                         size="sm"
                         disabled={busyKey === `path:${runtime.runtimeId}`}
-                        data-testid={`runtime-binary-save-${runtime.runtimeId}`}
-                        onClick={() => void handleSaveBinaryPath(runtime, pathDraft.trim() || null)}
+                        onClick={() => void handleSaveBinaryPath(runtime, null)}
                       >
-                        Save path
+                        Reset
                       </Button>
-                      {runtime.customBinaryPath && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={busyKey === `path:${runtime.runtimeId}`}
-                          onClick={() => void handleSaveBinaryPath(runtime, null)}
-                        >
-                          Reset
-                        </Button>
-                      )}
-                    </div>
+                    )}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </section>
           );
         })}
