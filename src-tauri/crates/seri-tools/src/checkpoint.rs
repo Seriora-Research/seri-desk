@@ -452,21 +452,23 @@ impl CheckpointStore {
             }
             MutationTarget::Shell {
                 command,
-                working_dir,
+                working_dir: _,
                 workspace_roots: target_roots,
             } => {
                 let roots: Vec<PathBuf> = if !workspace_roots.is_empty() {
                     workspace_roots.to_vec()
-                } else if !target_roots.is_empty() {
-                    target_roots.clone()
                 } else {
-                    vec![working_dir.clone()]
+                    target_roots.clone()
                 };
-                let entries = self.snapshot_shell_roots(
-                    &roots,
-                    MAX_SHELL_SNAPSHOT_FILE_BYTES,
-                    MAX_SHELL_SNAPSHOT_FILES,
-                )?;
+                let entries = if roots.is_empty() {
+                    Vec::new()
+                } else {
+                    self.snapshot_shell_roots(
+                        &roots,
+                        MAX_SHELL_SNAPSHOT_FILE_BYTES,
+                        MAX_SHELL_SNAPSHOT_FILES,
+                    )?
+                };
                 let summary = format!("shell: {}", truncate_summary(command, SUMMARY_MAX_CHARS));
                 (summary, entries)
             }
@@ -592,6 +594,12 @@ impl CheckpointStore {
         let bytes = match fs::read(file_path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if is_skippable_shell_snapshot_read_error(&err) => {
+                self.warn(&format!(
+                    "Skipping checkpoint snapshot of \"{norm}\" (unreadable or locked by another process: {err})"
+                ));
+                return Ok(None);
+            }
             Err(err) => return Err(err.into()),
         };
         let len = i64::try_from(bytes.len()).map_err(|_| {
@@ -1245,6 +1253,21 @@ impl CheckpointStore {
             self.stat_hash_cache.misses.load(Ordering::Relaxed),
             len,
         )
+    }
+}
+
+fn is_skippable_shell_snapshot_read_error(err: &std::io::Error) -> bool {
+    let common = matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+    );
+    #[cfg(windows)]
+    {
+        common || matches!(err.raw_os_error(), Some(32) | Some(33))
+    }
+    #[cfg(not(windows))]
+    {
+        common
     }
 }
 
@@ -2039,5 +2062,86 @@ mod tests {
         );
         assert!(outcome.preserved.contains(&norm));
         assert_eq!(fs::read(&target).unwrap(), user_bytes);
+    }
+
+    #[test]
+    fn shell_snapshot_without_workspace_roots_skips_unmounted_working_dir_walk() {
+        let env = TestEnv::new();
+        let unmounted_home_file = env.workspace.join("private_home_file.txt");
+        fs::write(&unmounted_home_file, b"do not crawl unmounted home").unwrap();
+
+        let cp = env
+            .store
+            .snapshot_before_mutation_with_tool(
+                &env.session_id,
+                &env.project_id,
+                "terminal_exec",
+                &MutationTarget::Shell {
+                    command: "echo ok".to_string(),
+                    working_dir: env.workspace.clone(),
+                    workspace_roots: Vec::new(),
+                },
+                &[],
+            )
+            .unwrap();
+
+        assert_eq!(cp.tool_name, "terminal_exec");
+        let entries = env.store.db().get_checkpoint_entries(&cp.id).unwrap();
+        assert!(
+            entries.is_empty(),
+            "General workspace shell snapshot without mounted roots must not crawl working_dir, got {entries:?}"
+        );
+    }
+
+    #[test]
+    fn shell_snapshot_skips_locked_or_unreadable_file_with_warning() {
+        assert!(is_skippable_shell_snapshot_read_error(
+            &std::io::Error::new(std::io::ErrorKind::PermissionDenied, "permission denied")
+        ));
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            let env = TestEnv::new();
+            let readable = env.workspace.join("readable.txt");
+            fs::write(&readable, b"safe content").unwrap();
+
+            let locked = env.workspace.join("locked.dat");
+            fs::write(&locked, b"locked content").unwrap();
+            let _exclusive_handle = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&locked)
+                .unwrap();
+
+            let entries = env
+                .store
+                .snapshot_shell_roots(
+                    std::slice::from_ref(&env.workspace),
+                    MAX_SHELL_SNAPSHOT_FILE_BYTES,
+                    MAX_SHELL_SNAPSHOT_FILES,
+                )
+                .unwrap();
+
+            let names: Vec<String> = entries
+                .iter()
+                .map(|e| {
+                    Path::new(&e.path)
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            assert!(names.contains(&"readable.txt".to_string()));
+            assert!(!names.contains(&"locked.dat".to_string()));
+            let warnings = env.warnings.lock().unwrap().clone();
+            assert!(
+                warnings.iter().any(|w| w.contains("locked.dat")),
+                "expected skip warning for locked file, got {warnings:?}"
+            );
+        }
     }
 }
