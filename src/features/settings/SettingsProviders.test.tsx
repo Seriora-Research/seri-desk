@@ -31,6 +31,7 @@ async function openSettingsSection(
   fireEvent.click(within(modal).getByTestId("settings-nav-models"));
 
   if (section === "providers") {
+    fireEvent.click(await within(modal).findByTestId("models-subtab-api-keys"));
     await waitFor(() => {
       expect(within(modal).getByTestId("add-api-key-card")).toBeInTheDocument();
     });
@@ -40,6 +41,7 @@ async function openSettingsSection(
       expect(within(modal).getByTestId("external-runtime-codex")).toBeInTheDocument();
     });
   } else {
+    fireEvent.click(await within(modal).findByTestId("models-subtab-local"));
     await waitFor(() => {
       expect(within(modal).getByTestId("local-models-settings")).toBeInTheDocument();
       expect(store.getState().localLoading).toBe(false);
@@ -50,7 +52,66 @@ async function openSettingsSection(
 }
 
 describe("Settings: Providers, Subscriptions & Local Models", () => {
-  it("adds 3 API keys for the same provider via selector, tests, renames, switches active, and deletes without removing siblings", async () => {
+  it("lists all built-in API key providers and shows their base URL", async () => {
+    const { modal } = await openSettingsSection("providers");
+
+    const addCard = within(modal).getByTestId("add-api-key-card");
+    const providerSelect = within(addCard).getByTestId("api-key-provider-select");
+    const optionValues = Array.from((providerSelect as HTMLSelectElement).options).map(
+      (opt) => opt.value,
+    );
+    expect(optionValues).toEqual([
+      "anthropic",
+      "openai",
+      "google",
+      "xai",
+      "groq",
+      "openrouter",
+      "vercel",
+    ]);
+
+    fireEvent.change(providerSelect, { target: { value: "openrouter" } });
+    expect(within(addCard).getByTestId("api-key-provider-base-url")).toHaveTextContent(
+      "https://openrouter.ai/api/v1",
+    );
+  });
+
+  it("auto-detects API key provider via Smart Paste and lets the user switch Focused Tabs cleanly", async () => {
+    const { modal } = await openSettingsSection("providers", {
+      providerKeys: { openai: "sk-demo-existing-1234567890" },
+    });
+    const addCard = within(modal).getByTestId("add-api-key-card");
+    const secretInput = within(addCard).getByTestId("api-key-secret-input");
+    const providerSelect = within(addCard).getByTestId("api-key-provider-select");
+
+    fireEvent.change(secretInput, { target: { value: "xai-demo-secret-123456" } });
+    expect(providerSelect).toHaveValue("xai");
+    expect(within(addCard).getByTestId("smart-paste-detected")).toHaveTextContent("Detected: xAI");
+
+    fireEvent.change(secretInput, { target: { value: "sk-or-v1-demo-secret-999999" } });
+    expect(providerSelect).toHaveValue("openrouter");
+    expect(within(addCard).getByTestId("smart-paste-detected")).toHaveTextContent(
+      "Detected: OpenRouter",
+    );
+
+    fireEvent.change(secretInput, { target: { value: "gsk_demo_secret_888888" } });
+    expect(providerSelect).toHaveValue("groq");
+    expect(within(addCard).getByTestId("smart-paste-detected")).toHaveTextContent("Detected: Groq");
+
+    // Switching tabs renders each Focused Tab cleanly without stacking all sections.
+    fireEvent.click(within(modal).getByTestId("models-subtab-subscriptions"));
+    expect(within(modal).getByTestId("subscriptions-settings")).toBeInTheDocument();
+    expect(within(modal).queryByTestId("add-api-key-card")).not.toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByTestId("models-subtab-local"));
+    expect(within(modal).getByTestId("local-models-settings")).toBeInTheDocument();
+    expect(within(modal).queryByTestId("subscriptions-settings")).not.toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByTestId("models-subtab-catalog"));
+    expect(await within(modal).findByTestId("settings-models-search")).toBeInTheDocument();
+  });
+
+  it("handles API key validation errors, warnings, multi-key save, rename, active switch, and delete without removing siblings", async () => {
     const { modal, store } = await openSettingsSection("providers", {
       validateProviderKey: (_providerId, apiKey) => {
         if (apiKey === "sk-bad-key-1234567890") {
@@ -72,26 +133,9 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
         return { ok: true, checked: true, warning: null, error: null };
       },
     });
-
     const addCard = within(modal).getByTestId("add-api-key-card");
     const providerSelect = within(addCard).getByTestId("api-key-provider-select");
-    const optionValues = Array.from((providerSelect as HTMLSelectElement).options).map(
-      (opt) => opt.value,
-    );
-    expect(optionValues).toEqual([
-      "anthropic",
-      "openai",
-      "google",
-      "xai",
-      "groq",
-      "openrouter",
-      "vercel",
-    ]);
-
     fireEvent.change(providerSelect, { target: { value: "openrouter" } });
-    expect(within(addCard).getByTestId("api-key-provider-base-url")).toHaveTextContent(
-      "https://openrouter.ai/api/v1",
-    );
 
     fireEvent.change(within(addCard).getByTestId("api-key-secret-input"), {
       target: { value: "sk-bad-key-1234567890" },
