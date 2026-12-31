@@ -2,6 +2,8 @@ import {
   ArrowLeft,
   ArrowUp,
   Bot,
+  Check,
+  ChevronDown,
   Clock,
   Eye,
   FoldVertical,
@@ -267,6 +269,183 @@ const ComposerLeftToolbar = memo(function ComposerLeftToolbar({
   );
 });
 
+interface WatchCadenceOption {
+  value: number | null;
+  triggerLabel: string;
+  menuLabel: string;
+}
+
+const WATCH_CADENCE_OPTIONS: readonly WatchCadenceOption[] = [
+  { value: null, triggerLabel: "Watch: Off", menuLabel: "Off" },
+  { value: 15, triggerLabel: "Watch: 15m", menuLabel: "Every 15m" },
+  { value: 30, triggerLabel: "Watch: 30m", menuLabel: "Every 30m" },
+  { value: 60, triggerLabel: "Watch: 1h", menuLabel: "Every 1h" },
+  { value: 240, triggerLabel: "Watch: 4h", menuLabel: "Every 4h" },
+];
+
+interface ComposerWatchMenuProps {
+  sessionId: string;
+  sessionTitle: string;
+  value: number | null;
+  onChange: (mins: number | null) => void;
+}
+
+const ComposerWatchMenu = memo(function ComposerWatchMenu({
+  sessionId,
+  sessionTitle,
+  value,
+  onChange,
+}: ComposerWatchMenuProps) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const lastSessionIdRef = useRef(sessionId);
+
+  useEffect(() => {
+    if (lastSessionIdRef.current !== sessionId) {
+      lastSessionIdRef.current = sessionId;
+      setOpen(false);
+    }
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        containerRef.current &&
+        event.target instanceof Node &&
+        !containerRef.current.contains(event.target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  const matchedOption = WATCH_CADENCE_OPTIONS.find((opt) => opt.value === value) ?? null;
+  const triggerLabel = matchedOption
+    ? matchedOption.triggerLabel
+    : value != null
+      ? `Watch: ${value}m`
+      : "Watch: Off";
+
+  const handleOptionKeyDown = (event: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    const listbox = event.currentTarget.closest('[role="listbox"]');
+    if (!listbox) return;
+    const items = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    if (items.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(idx + 1) % items.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(idx - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
+
+  return (
+    <div ref={containerRef} className="relative shrink-0">
+      <button
+        ref={triggerRef}
+        type="button"
+        data-testid="composer-watch-select"
+        data-watch-interval={value ?? ""}
+        aria-label={`Background watch cadence for ${sessionTitle}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title="Schedule periodic read-only checks on this integration using this sub-chat's pinned subscription"
+        onClick={() => setOpen((prev) => !prev)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}
+        className={`ds-focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+          value != null
+            ? "bg-[var(--ds-accent-soft)] text-[var(--ds-accent)] hover:bg-[var(--ds-bg-hover)]"
+            : open
+              ? "bg-[var(--ds-bg-hover)] text-[var(--ds-text-primary)]"
+              : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+        }`}
+      >
+        <Clock
+          className={`h-3 w-3 shrink-0 ${
+            value != null ? "text-[var(--ds-accent)]" : "text-[var(--ds-text-muted)]"
+          }`}
+          strokeWidth={1.7}
+        />
+        <span>{triggerLabel}</span>
+        <ChevronDown
+          className={`h-3 w-3 shrink-0 opacity-75 transition-transform duration-150 ${
+            open ? "rotate-180" : ""
+          }`}
+          strokeWidth={1.75}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="listbox"
+          aria-label={`Background watch cadence for ${sessionTitle}`}
+          data-testid="composer-watch-menu"
+          className="ds-menu ds-animate-popover absolute bottom-full left-0 z-40 mb-1.5 w-[164px] overflow-hidden rounded-[10px] bg-[var(--ds-bg-elevated)] p-1"
+        >
+          <div className="px-2 pt-1 pb-1 text-[10px] font-medium text-[var(--ds-text-muted)]">
+            Background watch
+          </div>
+          {WATCH_CADENCE_OPTIONS.map((option, idx) => {
+            const selected = option.value === value;
+            const testKey = option.value === null ? "off" : String(option.value);
+            return (
+              <button
+                key={testKey}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                data-testid={`composer-watch-option-${testKey}`}
+                onKeyDown={(event) => handleOptionKeyDown(event, idx)}
+                onClick={() => {
+                  setOpen(false);
+                  onChange(option.value);
+                }}
+                className={`ds-focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-[12px] transition-colors ${
+                  selected
+                    ? "bg-[var(--ds-bg-selected)] font-medium text-[var(--ds-text-primary)]"
+                    : "font-normal text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                }`}
+              >
+                <span>{option.menuLabel}</span>
+                {selected && (
+                  <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ds-accent)]" strokeWidth={2} />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+});
+
 interface ComposerIntegrationRailProps {
   activeSession: SessionSummary;
   integrationParent: SessionSummary | null;
@@ -303,7 +482,10 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
     >
       {meta ? (
         <>
-          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+          <div
+            data-testid="composer-integration-rail-left"
+            className="flex min-w-0 flex-1 items-center gap-1.5"
+          >
             {meta.kind === "bridge" ? (
               <>
                 <span
@@ -326,7 +508,7 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
                       ? `Live 2-way bridge bound to ${meta.linkedExternalChatId} — replies here also send to ${connectorDisplayName}`
                       : `No paired channel link yet — pair ${connectorDisplayName} in Integrations or send /switch from mobile`
                   }
-                  className="truncate font-medium text-[var(--ds-text-secondary)]"
+                  className="min-w-0 truncate font-medium text-[var(--ds-text-secondary)]"
                 >
                   {meta.linkedExternalChatId
                     ? `Synced 2-way with ${connectorDisplayName}`
@@ -365,27 +547,16 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
                     RO
                   </span>
                 )}
-                <select
-                  aria-label={`Background watch cadence for ${activeSession.title}`}
-                  data-testid="composer-watch-select"
-                  title="Schedule periodic read-only checks on this integration using this sub-chat's pinned subscription"
-                  value={meta.watchIntervalMins ?? ""}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    onChangeWatchInterval(raw ? Number(raw) : null);
-                  }}
-                  className="ds-focus-ring h-5 shrink-0 cursor-pointer rounded-[5px] bg-[var(--ds-bg-recessed)] px-1.5 text-[10.5px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-                >
-                  <option value="">Watch: Off</option>
-                  <option value="15">Watch: 15m</option>
-                  <option value="30">Watch: 30m</option>
-                  <option value="60">Watch: 1h</option>
-                  <option value="240">Watch: 4h</option>
-                </select>
+                <ComposerWatchMenu
+                  sessionId={activeSession.id}
+                  sessionTitle={activeSession.title}
+                  value={meta.watchIntervalMins ?? null}
+                  onChange={onChangeWatchInterval}
+                />
               </>
             )}
             {integrationParent && (
-              <span className="hidden truncate text-[var(--ds-text-muted)] sm:inline">
+              <span className="hidden min-w-0 truncate text-[var(--ds-text-muted)] sm:inline">
                 · Visible in {integrationParent.title}
               </span>
             )}
@@ -419,7 +590,7 @@ const ComposerIntegrationRail = memo(function ComposerIntegrationRail({
         </>
       ) : (
         <>
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          <div className="-my-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
             <span
               aria-hidden="true"
               className="mr-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ds-status-green-mid)]"

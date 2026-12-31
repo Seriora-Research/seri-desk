@@ -631,21 +631,48 @@ describe("Integration sub-threads minimal Chat UX (Header popover, Composer rail
     );
     expect(sentryChild?.integrationThread?.watchIntervalMins).toBe(30);
 
-    const railWatch = await screen.findByTestId("composer-watch-select");
-    expect(railWatch).toHaveValue("30");
+    const railLeft = screen.getByTestId("composer-integration-rail-left");
+    expect(railLeft).not.toHaveClass("overflow-hidden");
 
-    // Change cadence to 60m, then turn Watch off.
-    fireEvent.change(railWatch, { target: { value: "60" } });
+    const railWatch = await screen.findByTestId("composer-watch-select");
+    expect(railWatch).toHaveTextContent("Watch: 30m");
+    expect(railWatch).toHaveAttribute("data-watch-interval", "30");
+
+    // Open custom upward Watch popover and change cadence to 60m.
+    fireEvent.click(railWatch);
+    const watchMenu = await screen.findByTestId("composer-watch-menu");
+    expect(watchMenu).toHaveClass("bottom-full", "ds-menu");
+    expect(within(watchMenu).getByTestId("composer-watch-option-30")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    fireEvent.click(within(watchMenu).getByTestId("composer-watch-option-60"));
     await waitFor(() => {
       expect(
         store.getState().sessionsById[sentryChild?.id ?? ""]?.integrationThread?.watchIntervalMins,
       ).toBe(60);
+      expect(screen.queryByTestId("composer-watch-menu")).not.toBeInTheDocument();
     });
-    fireEvent.change(railWatch, { target: { value: "" } });
+    expect(screen.getByTestId("composer-watch-select")).toHaveTextContent("Watch: 1h");
+
+    // Turn Watch off via the custom menu.
+    fireEvent.click(screen.getByTestId("composer-watch-select"));
+    const watchMenu2 = await screen.findByTestId("composer-watch-menu");
+    fireEvent.click(within(watchMenu2).getByTestId("composer-watch-option-off"));
     await waitFor(() => {
       expect(
         store.getState().sessionsById[sentryChild?.id ?? ""]?.integrationThread?.watchIntervalMins,
       ).toBeNull();
+      expect(screen.queryByTestId("composer-watch-menu")).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("composer-watch-select")).toHaveTextContent("Watch: Off");
+
+    // Escape dismisses the Watch popover.
+    fireEvent.click(screen.getByTestId("composer-watch-select"));
+    expect(await screen.findByTestId("composer-watch-menu")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("composer-watch-menu")).not.toBeInTheDocument();
     });
   });
 
