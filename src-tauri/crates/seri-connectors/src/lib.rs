@@ -41,8 +41,9 @@ pub use descriptor::{
 };
 pub use error::ConnectorError;
 pub use mcp_adapter::{
-    custom_mcp_server_name, infer_tool_read_only, infer_tool_read_only_with_schema,
-    McpBackedConnector, McpConnectorAccountConfig, CUSTOM_MCP_CONNECTOR_PREFIX,
+    custom_mcp_server_name, extract_primary_token, infer_tool_read_only,
+    infer_tool_read_only_with_schema, McpBackedConnector, McpConnectorAccountConfig,
+    CUSTOM_MCP_CONNECTOR_PREFIX,
 };
 pub use presets::builtin_mcp_connectors;
 pub use registry::ConnectorRegistry;

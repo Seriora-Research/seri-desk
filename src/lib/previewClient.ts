@@ -8028,17 +8028,25 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         authorizeUrl: `https://auth.example.test/${input.connectorId}`,
       });
       const now = Date.now();
-      const id = `conn-acc-${connectorSeq++}`;
       const authKind =
         input.authModeId === "public-mcp"
           ? "public-mcp"
           : input.authModeId === "oauth-pkce"
             ? "oauth-pkce"
             : "mcp-oauth";
+      const label = input.label?.trim() || desc.displayName;
+      const existing = Array.from(connectorAccounts.values()).find(
+        (acc) =>
+          acc.connectorId === input.connectorId &&
+          acc.authKind === authKind &&
+          (authKind === "public-mcp" ||
+            acc.label.trim().toLowerCase() === label.trim().toLowerCase()),
+      );
+      const id = existing ? existing.id : `conn-acc-${connectorSeq++}`;
       const account: ConnectorAccountView_Serialize = {
         id,
         connectorId: input.connectorId,
-        label: input.label?.trim() || desc.displayName,
+        label: existing ? existing.label : label,
         authKind,
         maskedHint:
           authKind === "public-mcp"
@@ -8048,28 +8056,34 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
               : "OAuth 2.1 (CIMD)",
         externalIdentityJson: JSON.stringify({
           displayName: `${desc.displayName} (3 tools)`,
-          workspaceName: input.label?.trim() || desc.displayName,
+          workspaceName: existing ? existing.label : label,
         }),
         configJson: JSON.stringify({ readOnly: Boolean(input.readOnly) }),
         enabled: true,
         status: "connected",
         lastError: null,
-        createdAtMs: now,
+        createdAtMs: existing ? existing.createdAtMs : now,
         updatedAtMs: now,
       };
       connectorAccounts.set(id, account);
-      const bindingId = `conn-bind-${connectorSeq++}`;
-      connectorBindings.set(bindingId, {
-        id: bindingId,
-        accountId: id,
-        projectId: input.projectId?.trim() || GENERAL_PROJECT_ID,
-        kind: "tools",
-        enabled: true,
-        externalScopeJson: "{}",
-        routingPolicyJson: "{}",
-        createdAtMs: now,
-        updatedAtMs: now,
-      });
+      const targetProject = input.projectId?.trim() || GENERAL_PROJECT_ID;
+      const hasBinding = Array.from(connectorBindings.values()).some(
+        (b) => b.accountId === id && b.projectId === targetProject && b.kind === "tools",
+      );
+      if (!hasBinding) {
+        const bindingId = `conn-bind-${connectorSeq++}`;
+        connectorBindings.set(bindingId, {
+          id: bindingId,
+          accountId: id,
+          projectId: targetProject,
+          kind: "tools",
+          enabled: true,
+          externalScopeJson: "{}",
+          routingPolicyJson: "{}",
+          createdAtMs: now,
+          updatedAtMs: now,
+        });
+      }
       emitConnectorStatus({
         accountId: id,
         connectorId: account.connectorId,
@@ -8089,13 +8103,21 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const firstSecret = Object.values(input.secrets ?? {}).find((v) => v && v.trim().length > 0);
       if (!firstSecret) throw new Error("At least one secret credential value is required.");
       const now = Date.now();
-      const id = `conn-acc-${connectorSeq++}`;
+      const maskedHint = `${firstSecret.slice(0, 4)}••••${firstSecret.slice(-4)}`;
+      const existing = Array.from(connectorAccounts.values()).find(
+        (acc) =>
+          acc.connectorId === input.connectorId &&
+          acc.authKind !== "public-mcp" &&
+          acc.authKind !== "mcp-oauth" &&
+          acc.maskedHint === maskedHint,
+      );
+      const id = existing ? existing.id : `conn-acc-${connectorSeq++}`;
       const account: ConnectorAccountView_Serialize = {
         id,
         connectorId: input.connectorId,
-        label: input.label?.trim() || desc.displayName,
-        authKind: input.authModeId,
-        maskedHint: `${firstSecret.slice(0, 4)}••••${firstSecret.slice(-4)}`,
+        label: existing ? existing.label : input.label?.trim() || desc.displayName,
+        authKind: existing ? existing.authKind : input.authModeId,
+        maskedHint,
         externalIdentityJson: JSON.stringify({
           displayName: `${desc.displayName} (2 tools)`,
         }),
@@ -8103,22 +8125,28 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         enabled: true,
         status: "connected",
         lastError: null,
-        createdAtMs: now,
+        createdAtMs: existing ? existing.createdAtMs : now,
         updatedAtMs: now,
       };
       connectorAccounts.set(id, account);
-      const bindingId = `conn-bind-${connectorSeq++}`;
-      connectorBindings.set(bindingId, {
-        id: bindingId,
-        accountId: id,
-        projectId: input.projectId?.trim() || GENERAL_PROJECT_ID,
-        kind: "tools",
-        enabled: true,
-        externalScopeJson: "{}",
-        routingPolicyJson: "{}",
-        createdAtMs: now,
-        updatedAtMs: now,
-      });
+      const targetProject = input.projectId?.trim() || GENERAL_PROJECT_ID;
+      const hasBinding = Array.from(connectorBindings.values()).some(
+        (b) => b.accountId === id && b.projectId === targetProject && b.kind === "tools",
+      );
+      if (!hasBinding) {
+        const bindingId = `conn-bind-${connectorSeq++}`;
+        connectorBindings.set(bindingId, {
+          id: bindingId,
+          accountId: id,
+          projectId: targetProject,
+          kind: "tools",
+          enabled: true,
+          externalScopeJson: "{}",
+          routingPolicyJson: "{}",
+          createdAtMs: now,
+          updatedAtMs: now,
+        });
+      }
       emitConnectorStatus({
         accountId: id,
         connectorId: account.connectorId,
@@ -8131,34 +8159,50 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       const desc = connectorDescriptors.find((d) => d.id === input.connectorId);
       if (!desc) throw new Error(`Unknown connector '${input.connectorId}'`);
       const now = Date.now();
-      const id = `conn-acc-${connectorSeq++}`;
+      const existing = Array.from(connectorAccounts.values()).find(
+        (acc) =>
+          acc.connectorId === input.connectorId &&
+          acc.authKind !== "public-mcp" &&
+          acc.authKind !== "mcp-oauth" &&
+          acc.maskedHint === "gho_••••9999",
+      );
+      const id = existing ? existing.id : `conn-acc-${connectorSeq++}`;
       const account: ConnectorAccountView_Serialize = {
         id,
         connectorId: input.connectorId,
-        label: input.label?.trim() || "GitHub CLI",
-        authKind: input.authModeId,
+        label: existing ? existing.label : input.label?.trim() || "GitHub CLI",
+        authKind: existing ? existing.authKind : input.authModeId,
         maskedHint: "gho_••••9999",
-        externalIdentityJson: JSON.stringify({ displayName: "GitHub (4 tools)" }),
+        externalIdentityJson: JSON.stringify({
+          externalId: "github:preview-user",
+          displayName: "GitHub (4 tools)",
+        }),
         configJson: "{}",
         enabled: true,
         status: "connected",
         lastError: null,
-        createdAtMs: now,
+        createdAtMs: existing ? existing.createdAtMs : now,
         updatedAtMs: now,
       };
       connectorAccounts.set(id, account);
-      const bindingId = `conn-bind-${connectorSeq++}`;
-      connectorBindings.set(bindingId, {
-        id: bindingId,
-        accountId: id,
-        projectId: input.projectId?.trim() || GENERAL_PROJECT_ID,
-        kind: "tools",
-        enabled: true,
-        externalScopeJson: "{}",
-        routingPolicyJson: "{}",
-        createdAtMs: now,
-        updatedAtMs: now,
-      });
+      const targetProject = input.projectId?.trim() || GENERAL_PROJECT_ID;
+      const hasBinding = Array.from(connectorBindings.values()).some(
+        (b) => b.accountId === id && b.projectId === targetProject && b.kind === "tools",
+      );
+      if (!hasBinding) {
+        const bindingId = `conn-bind-${connectorSeq++}`;
+        connectorBindings.set(bindingId, {
+          id: bindingId,
+          accountId: id,
+          projectId: targetProject,
+          kind: "tools",
+          enabled: true,
+          externalScopeJson: "{}",
+          routingPolicyJson: "{}",
+          createdAtMs: now,
+          updatedAtMs: now,
+        });
+      }
       emitConnectorStatus({
         accountId: id,
         connectorId: account.connectorId,
