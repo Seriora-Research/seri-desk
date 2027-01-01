@@ -7,15 +7,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use seri_core::{
-    find_external_runtime_by_id, find_external_runtime_by_provider_id, AcpAuthMethod, AcpClient,
+    discover_claude_models_from_init, evaluate_claude_legal_gate, find_external_runtime_by_id,
+    find_external_runtime_by_provider_id, probe_claude_auth_status, AcpAuthMethod, AcpClient,
     AcpClientInfo, AcpError, AcpInboundEvent, AcpModelInfo, AcpPermissionOutcome,
     AcpPermissionRequest, AcpPermissionResponder, AcpSessionNewParams, AcpSessionUpdate,
-    AcpSpawnSpec, CodexAppServerClient, CodexApprovalDecision, CodexApprovalRequest,
-    CodexApprovalResponder, CodexClientInfo, CodexError, CodexInboundEvent, CodexModelInfo,
-    ExternalRuntimeDescriptor, ExternalRuntimeProtocol, ANTIGRAVITY_PROVIDER_ID,
-    ANTIGRAVITY_RUNTIME_ID, BUILTIN_EXTERNAL_RUNTIMES, CODEX_PROVIDER_ID, CODEX_RUNTIME_ID,
-    DEFAULT_ACP_REQUEST_TIMEOUT, DEFAULT_CODEX_REQUEST_TIMEOUT, GROK_BUILD_PROVIDER_ID,
-    GROK_BUILD_RUNTIME_ID,
+    AcpSpawnSpec, ClaudeAuthStatus, ClaudeError, ClaudeLegalGateDecision, ClaudeModelInfo,
+    CodexAppServerClient, CodexApprovalDecision, CodexApprovalRequest, CodexApprovalResponder,
+    CodexClientInfo, CodexError, CodexInboundEvent, CodexModelInfo, CustomAcpAgentRecord,
+    ExternalRuntimeProtocol, OwnedExternalRuntimeDescriptor, ANTIGRAVITY_PROVIDER_ID,
+    ANTIGRAVITY_RUNTIME_ID, BUILTIN_EXTERNAL_RUNTIMES, CLAUDE_CLI_RUNTIME_ID, CODEX_PROVIDER_ID,
+    CODEX_RUNTIME_ID, DEFAULT_ACP_REQUEST_TIMEOUT, DEFAULT_CLAUDE_DISCOVERY_TIMEOUT,
+    DEFAULT_CODEX_REQUEST_TIMEOUT, GEMINI_CLI_RUNTIME_ID, GROK_BUILD_PROVIDER_ID,
+    GROK_BUILD_RUNTIME_ID, KIRO_RUNTIME_ID, OPENCODE_RUNTIME_ID, QWEN_CODE_RUNTIME_ID,
 };
 use seri_providers::{
     classify_model_tier, CatalogModel, CredentialKind, ReasoningEffort, ReasoningSupport,
@@ -37,12 +40,14 @@ pub const CODEX_APP_SERVER_AGENT_ID: &str = CODEX_RUNTIME_ID;
 
 pub const DEFAULT_RUNTIME_ACCOUNT_ID: &str = "default";
 pub const RUNTIME_PROFILES_SETTING_KEY: &str = "external_runtimes.profiles.v1";
+pub const CUSTOM_ACP_AGENTS_SETTING_KEY: &str = "external_runtimes.custom_acp.v1";
 
 const MAX_RUNTIME_LABEL_CHARS: usize = 48;
 const IDLE_REAPER_TIMEOUT_MS: u64 = 10 * 60 * 1_000;
 const IDLE_REAPER_POLL_INTERVAL: Duration = Duration::from_secs(30);
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const RUNTIME_LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
+const CUSTOM_ACP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RuntimeSlotKey {
@@ -71,6 +76,29 @@ pub struct ExternalRuntimeProfileRecord {
     pub plan_type: Option<String>,
     pub authenticated: bool,
     pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAcpAgentInput {
+    pub display_name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub isolation_env_var: Option<String>,
+    pub verify_handshake: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAcpHandshakeResult {
+    pub ok: bool,
+    pub slug: String,
+    pub runtime_id: String,
+    pub binary_path: String,
+    pub protocol_version: u32,
+    pub agent_name: Option<String>,
+    pub agent_version: Option<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -109,6 +137,10 @@ pub struct ExternalRuntimeStatus {
     pub protocol_badge: String,
     pub supports_multiple_accounts: bool,
     pub isolation_env_var: Option<String>,
+    pub is_custom: bool,
+    pub custom_command: Option<String>,
+    pub custom_args: Vec<String>,
+    pub legal_notice: Option<String>,
     pub binary_found: bool,
     pub binary_path: Option<String>,
     pub custom_binary_path: Option<String>,
@@ -222,6 +254,16 @@ impl Drop for CodexTurnRegistration {
     }
 }
 
+pub struct ClaudeActiveTurnGuard {
+    active_turns: Arc<AtomicUsize>,
+}
+
+impl Drop for ClaudeActiveTurnGuard {
+    fn drop(&mut self) {
+        self.active_turns.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CodexLoginCompletionNotice {
     login_id: Option<String>,
@@ -248,6 +290,22 @@ pub(crate) type TestCodexConnector = Arc<
         + Sync,
 >;
 
+#[cfg(test)]
+pub(crate) type TestClaudeAuthProbe =
+    Arc<dyn Fn() -> Result<ClaudeAuthStatus, ClaudeError> + Send + Sync>;
+
+#[cfg(test)]
+pub(crate) type TestClaudeConnector = Arc<
+    dyn Fn() -> Result<
+            (
+                seri_core::ClaudeStreamJsonClient,
+                mpsc::UnboundedReceiver<seri_core::ClaudeInboundEvent>,
+            ),
+            ClaudeError,
+        > + Send
+        + Sync,
+>;
+
 struct LiveAcpConnection {
     client: AcpClient,
     binary_path: String,
@@ -259,7 +317,7 @@ struct LiveCodexConnection {
 }
 
 pub struct AcpSlot {
-    descriptor: &'static ExternalRuntimeDescriptor,
+    descriptor: OwnedExternalRuntimeDescriptor,
     account_id: String,
     conn: AsyncMutex<Option<LiveAcpConnection>>,
     running: AtomicBool,
@@ -275,7 +333,7 @@ pub struct AcpSlot {
 }
 
 impl AcpSlot {
-    fn new(descriptor: &'static ExternalRuntimeDescriptor, account_id: String) -> Arc<Self> {
+    fn new(descriptor: OwnedExternalRuntimeDescriptor, account_id: String) -> Arc<Self> {
         Arc::new(Self {
             descriptor,
             account_id,
@@ -367,22 +425,64 @@ impl AcpSlot {
             known.clear();
         }
 
-        let (client, events, binary_label) = self.spawn_raw_client(db, data_dir)?;
+        let (mut client, mut events, mut binary_label) =
+            self.spawn_raw_client(db, data_dir, None)?;
         let init = match client
             .initialize(AcpClientInfo::seri_desktop(), DEFAULT_ACP_REQUEST_TIMEOUT)
             .await
         {
             Ok(init) => init,
-            Err(err) => {
+            Err(first_err) => {
+                let first_stderr = client.stderr_tail();
                 client.shutdown();
-                let msg = format_acp_error(
-                    self.descriptor.display_name,
-                    "initialize",
-                    &err,
-                    &client.stderr_tail(),
-                );
-                self.set_last_error(Some(msg.clone()));
-                return Err(msg);
+
+                // Automatic fallback for CLIs like older Qwen Code builds (`--experimental-acp`).
+                if let Some(fallback_args) = self.descriptor.fallback_spawn_args.as_ref() {
+                    if let Ok((fb_client, fb_events, fb_label)) =
+                        self.spawn_raw_client(db, data_dir, Some(fallback_args.clone()))
+                    {
+                        match fb_client
+                            .initialize(AcpClientInfo::seri_desktop(), DEFAULT_ACP_REQUEST_TIMEOUT)
+                            .await
+                        {
+                            Ok(fb_init) => {
+                                client = fb_client;
+                                events = fb_events;
+                                binary_label = fb_label;
+                                fb_init
+                            }
+                            Err(_) => {
+                                fb_client.shutdown();
+                                let msg = format_acp_error(
+                                    &self.descriptor.display_name,
+                                    "initialize",
+                                    &first_err,
+                                    &first_stderr,
+                                );
+                                self.set_last_error(Some(msg.clone()));
+                                return Err(msg);
+                            }
+                        }
+                    } else {
+                        let msg = format_acp_error(
+                            &self.descriptor.display_name,
+                            "initialize",
+                            &first_err,
+                            &first_stderr,
+                        );
+                        self.set_last_error(Some(msg.clone()));
+                        return Err(msg);
+                    }
+                } else {
+                    let msg = format_acp_error(
+                        &self.descriptor.display_name,
+                        "initialize",
+                        &first_err,
+                        &first_stderr,
+                    );
+                    self.set_last_error(Some(msg.clone()));
+                    return Err(msg);
+                }
             }
         };
 
@@ -405,6 +505,7 @@ impl AcpSlot {
         &self,
         db: &Database,
         data_dir: &Path,
+        override_args: Option<Vec<String>>,
     ) -> Result<(AcpClient, mpsc::UnboundedReceiver<AcpInboundEvent>, String), String> {
         #[cfg(test)]
         if let Some(connector) = self
@@ -413,21 +514,23 @@ impl AcpSlot {
             .ok()
             .and_then(|slot| slot.clone())
         {
+            let _ = override_args;
             let (client, events) = connector().map_err(|err| err.to_string())?;
             return Ok((client, events, format!("mock-{}", self.descriptor.id)));
         }
 
         let binary =
-            ExternalRuntimeHub::resolve_binary_path(db, self.descriptor)?.ok_or_else(|| {
+            ExternalRuntimeHub::resolve_binary_path(db, &self.descriptor)?.ok_or_else(|| {
                 format!(
                     "{} CLI was not found. {}",
                     self.descriptor.display_name, self.descriptor.install_hint
                 )
             })?;
         let label = binary.to_string_lossy().to_string();
-        let args = spawn_args_for_binary(self.descriptor, &binary);
+        let args =
+            override_args.unwrap_or_else(|| spawn_args_for_binary(&self.descriptor, &binary));
         let mut spec = AcpSpawnSpec::new(binary, args);
-        apply_profile_isolation_env(db, data_dir, self.descriptor, &self.account_id, &mut spec)?;
+        apply_profile_isolation_env(db, data_dir, &self.descriptor, &self.account_id, &mut spec)?;
 
         let (client, events) = AcpClient::spawn(&spec).map_err(|err| {
             let msg = format!(
@@ -517,7 +620,7 @@ impl AcpSlot {
 }
 
 pub struct CodexSlot {
-    descriptor: &'static ExternalRuntimeDescriptor,
+    descriptor: OwnedExternalRuntimeDescriptor,
     account_id: String,
     conn: AsyncMutex<Option<LiveCodexConnection>>,
     running: AtomicBool,
@@ -533,7 +636,7 @@ pub struct CodexSlot {
 }
 
 impl CodexSlot {
-    fn new(descriptor: &'static ExternalRuntimeDescriptor, account_id: String) -> Arc<Self> {
+    fn new(descriptor: OwnedExternalRuntimeDescriptor, account_id: String) -> Arc<Self> {
         let (login_tx, _) = broadcast::channel(8);
         Arc::new(Self {
             descriptor,
@@ -676,16 +779,16 @@ impl CodexSlot {
         }
 
         let binary =
-            ExternalRuntimeHub::resolve_binary_path(db, self.descriptor)?.ok_or_else(|| {
+            ExternalRuntimeHub::resolve_binary_path(db, &self.descriptor)?.ok_or_else(|| {
                 format!(
                     "{} CLI was not found. {}",
                     self.descriptor.display_name, self.descriptor.install_hint
                 )
             })?;
         let label = binary.to_string_lossy().to_string();
-        let args = spawn_args_for_binary(self.descriptor, &binary);
+        let args = spawn_args_for_binary(&self.descriptor, &binary);
         let mut spec = AcpSpawnSpec::new(binary, args);
-        apply_profile_isolation_env(db, data_dir, self.descriptor, &self.account_id, &mut spec)?;
+        apply_profile_isolation_env(db, data_dir, &self.descriptor, &self.account_id, &mut spec)?;
 
         let (client, events) = CodexAppServerClient::spawn(&spec).map_err(|err| {
             let msg =
@@ -891,9 +994,203 @@ impl CodexSlot {
     }
 }
 
+/// Ephemeral per-turn coordinator for official Claude Code CLI (`stream-json`).
+/// Spawns only for active turns / probes and tears down immediately when done (0 idle processes).
+pub struct ClaudeSlot {
+    descriptor: OwnedExternalRuntimeDescriptor,
+    account_id: String,
+    active_turns: Arc<AtomicUsize>,
+    last_authenticated: AtomicBool,
+    last_error: StdMutex<Option<String>>,
+    #[cfg(test)]
+    test_auth_probe: StdMutex<Option<TestClaudeAuthProbe>>,
+    #[cfg(test)]
+    test_connector: StdMutex<Option<TestClaudeConnector>>,
+}
+
+impl ClaudeSlot {
+    fn new(descriptor: OwnedExternalRuntimeDescriptor, account_id: String) -> Arc<Self> {
+        Arc::new(Self {
+            descriptor,
+            account_id,
+            active_turns: Arc::new(AtomicUsize::new(0)),
+            last_authenticated: AtomicBool::new(false),
+            last_error: StdMutex::new(None),
+            #[cfg(test)]
+            test_auth_probe: StdMutex::new(None),
+            #[cfg(test)]
+            test_connector: StdMutex::new(None),
+        })
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.active_turns.load(Ordering::SeqCst) > 0
+    }
+
+    pub fn enter_turn(&self) -> ClaudeActiveTurnGuard {
+        self.active_turns.fetch_add(1, Ordering::SeqCst);
+        ClaudeActiveTurnGuard {
+            active_turns: Arc::clone(&self.active_turns),
+        }
+    }
+
+    pub fn set_last_error(&self, err: Option<String>) {
+        if let Ok(mut slot) = self.last_error.lock() {
+            *slot = err;
+        }
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().ok().and_then(|s| s.clone())
+    }
+
+    pub fn resolved_config_dir(
+        &self,
+        db: &Database,
+        data_dir: &Path,
+    ) -> Result<Option<PathBuf>, String> {
+        let profiles = ExternalRuntimeHub::list_profiles_for(db, &self.descriptor);
+        let profile = profiles.iter().find(|p| p.id == self.account_id);
+        if profile.is_some_and(|p| p.use_default_home)
+            || self.account_id == DEFAULT_RUNTIME_ACCOUNT_ID
+        {
+            return Ok(None);
+        }
+        if let Some(dir) = self
+            .descriptor
+            .isolated_profile_dir(data_dir, &self.account_id)
+        {
+            std::fs::create_dir_all(&dir).map_err(|err| {
+                format!(
+                    "Failed to prepare isolated CLAUDE_CONFIG_DIR '{}': {err}",
+                    dir.display()
+                )
+            })?;
+            return Ok(Some(dir));
+        }
+        Ok(None)
+    }
+
+    /// Runs `claude auth status` and enforces the fail-closed Anthropic ToS Legal Gate.
+    pub async fn verify_legal_gate(
+        &self,
+        db: &Database,
+        data_dir: &Path,
+    ) -> Result<(ClaudeAuthStatus, String), String> {
+        let status = {
+            #[cfg(test)]
+            let mocked = self
+                .test_auth_probe
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone());
+            #[cfg(test)]
+            if let Some(probe) = mocked {
+                probe().map_err(|err| err.to_string())?
+            } else {
+                let binary = ExternalRuntimeHub::resolve_binary_path(db, &self.descriptor)?
+                    .ok_or_else(|| {
+                        format!(
+                            "{} was not found. {}",
+                            self.descriptor.display_name, self.descriptor.install_hint
+                        )
+                    })?;
+                let config_dir = self.resolved_config_dir(db, data_dir)?;
+                probe_claude_auth_status(&binary, config_dir.as_deref())
+                    .await
+                    .map_err(|err| format_claude_error("auth status", &err, ""))?
+            }
+
+            #[cfg(not(test))]
+            {
+                let binary = ExternalRuntimeHub::resolve_binary_path(db, &self.descriptor)?
+                    .ok_or_else(|| {
+                        format!(
+                            "{} was not found. {}",
+                            self.descriptor.display_name, self.descriptor.install_hint
+                        )
+                    })?;
+                let config_dir = self.resolved_config_dir(db, data_dir)?;
+                probe_claude_auth_status(&binary, config_dir.as_deref())
+                    .await
+                    .map_err(|err| format_claude_error("auth status", &err, ""))?
+            }
+        };
+
+        match evaluate_claude_legal_gate(&status) {
+            ClaudeLegalGateDecision::Allowed { plan_label, .. } => {
+                self.last_authenticated.store(true, Ordering::SeqCst);
+                self.set_last_error(None);
+                Ok((status, plan_label))
+            }
+            ClaudeLegalGateDecision::BlockedConsumerSubscription { reason, .. }
+            | ClaudeLegalGateDecision::NotAuthenticated { reason } => {
+                self.last_authenticated.store(false, Ordering::SeqCst);
+                self.set_last_error(Some(reason.clone()));
+                Err(reason)
+            }
+        }
+    }
+
+    pub fn spawn_turn_client(
+        &self,
+        db: &Database,
+        data_dir: &Path,
+        cwd: &Path,
+        options: &seri_core::ClaudeSpawnOptions,
+    ) -> Result<
+        (
+            seri_core::ClaudeStreamJsonClient,
+            mpsc::UnboundedReceiver<seri_core::ClaudeInboundEvent>,
+        ),
+        String,
+    > {
+        #[cfg(test)]
+        if let Some(connector) = self
+            .test_connector
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+        {
+            let _ = (db, data_dir, cwd, options);
+            return connector().map_err(|err| err.to_string());
+        }
+
+        let binary =
+            ExternalRuntimeHub::resolve_binary_path(db, &self.descriptor)?.ok_or_else(|| {
+                format!(
+                    "{} was not found. {}",
+                    self.descriptor.display_name, self.descriptor.install_hint
+                )
+            })?;
+        let args = seri_core::build_claude_spawn_args(options);
+        let mut spec = AcpSpawnSpec::new(binary, args);
+        spec.cwd = Some(cwd.to_path_buf());
+        if options.read_only_no_tools {
+            spec.env.insert(
+                "CLAUDE_CODE_DISABLE_ATTACHMENTS".to_string(),
+                "1".to_string(),
+            );
+        }
+        if let Some(dir) = self.resolved_config_dir(db, data_dir)? {
+            spec.env.insert(
+                "CLAUDE_CONFIG_DIR".to_string(),
+                dir.to_string_lossy().to_string(),
+            );
+        }
+
+        seri_core::ClaudeStreamJsonClient::spawn(&spec).map_err(|err| {
+            let msg = format_claude_error("spawn", &err, "");
+            self.set_last_error(Some(msg.clone()));
+            msg
+        })
+    }
+}
+
 struct HubInner {
     acp_slots: StdMutex<HashMap<RuntimeSlotKey, Arc<AcpSlot>>>,
     codex_slots: StdMutex<HashMap<RuntimeSlotKey, Arc<CodexSlot>>>,
+    claude_slots: StdMutex<HashMap<RuntimeSlotKey, Arc<ClaudeSlot>>>,
     reaper_started: AtomicBool,
 }
 
@@ -916,6 +1213,7 @@ impl ExternalRuntimeHub {
             inner: Arc::new(HubInner {
                 acp_slots: StdMutex::new(HashMap::new()),
                 codex_slots: StdMutex::new(HashMap::new()),
+                claude_slots: StdMutex::new(HashMap::new()),
                 reaper_started: AtomicBool::new(false),
             }),
         }
@@ -931,8 +1229,17 @@ impl ExternalRuntimeHub {
         if acp_running {
             return true;
         }
-        self.inner
+        let codex_running = self
+            .inner
             .codex_slots
+            .lock()
+            .ok()
+            .is_some_and(|map| map.values().any(|s| s.is_running()));
+        if codex_running {
+            return true;
+        }
+        self.inner
+            .claude_slots
             .lock()
             .ok()
             .is_some_and(|map| map.values().any(|s| s.is_running()))
@@ -942,8 +1249,69 @@ impl ExternalRuntimeHub {
         self.is_any_running()
     }
 
-    pub fn acp_slot(&self, runtime_id: &str, account_id: &str) -> Result<Arc<AcpSlot>, String> {
-        let desc = find_external_runtime_by_id(runtime_id)
+    pub fn load_custom_acp_agents(db: &Database) -> Vec<CustomAcpAgentRecord> {
+        db.get_setting(CUSTOM_ACP_AGENTS_SETTING_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value::<Vec<CustomAcpAgentRecord>>(v).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_custom_acp_agents(
+        db: &Database,
+        agents: &[CustomAcpAgentRecord],
+    ) -> Result<(), String> {
+        let val = serde_json::to_value(agents).map_err(|err| err.to_string())?;
+        db.set_setting(CUSTOM_ACP_AGENTS_SETTING_KEY, &val)
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn list_all_descriptors(db: &Database) -> Vec<OwnedExternalRuntimeDescriptor> {
+        let mut out: Vec<OwnedExternalRuntimeDescriptor> = BUILTIN_EXTERNAL_RUNTIMES
+            .iter()
+            .map(|d| d.to_owned_descriptor())
+            .collect();
+        for custom in Self::load_custom_acp_agents(db) {
+            out.push(custom.to_owned_descriptor());
+        }
+        out
+    }
+
+    pub fn resolve_runtime_by_id(
+        db: &Database,
+        runtime_id: &str,
+    ) -> Option<OwnedExternalRuntimeDescriptor> {
+        if let Some(builtin) = find_external_runtime_by_id(runtime_id) {
+            return Some(builtin.to_owned_descriptor());
+        }
+        let trimmed = runtime_id.trim();
+        Self::load_custom_acp_agents(db)
+            .into_iter()
+            .find(|c| c.runtime_id().eq_ignore_ascii_case(trimmed))
+            .map(|c| c.to_owned_descriptor())
+    }
+
+    pub fn resolve_runtime_by_provider_id(
+        db: &Database,
+        provider_id: &str,
+    ) -> Option<OwnedExternalRuntimeDescriptor> {
+        if let Some(builtin) = find_external_runtime_by_provider_id(provider_id) {
+            return Some(builtin.to_owned_descriptor());
+        }
+        let trimmed = provider_id.trim();
+        Self::load_custom_acp_agents(db)
+            .into_iter()
+            .find(|c| c.runtime_id().eq_ignore_ascii_case(trimmed))
+            .map(|c| c.to_owned_descriptor())
+    }
+
+    pub fn acp_slot(
+        &self,
+        db: &Database,
+        runtime_id: &str,
+        account_id: &str,
+    ) -> Result<Arc<AcpSlot>, String> {
+        let desc = Self::resolve_runtime_by_id(db, runtime_id)
             .ok_or_else(|| format!("Unknown external runtime '{runtime_id}'."))?;
         if desc.protocol != ExternalRuntimeProtocol::AcpStdio {
             return Err(format!(
@@ -952,7 +1320,7 @@ impl ExternalRuntimeHub {
             ));
         }
         self.ensure_idle_reaper_started();
-        let key = RuntimeSlotKey::new(desc.id, account_id);
+        let key = RuntimeSlotKey::new(desc.id.clone(), account_id);
         let mut guard = self.inner.acp_slots.lock().expect("acp slots lock");
         Ok(Arc::clone(guard.entry(key).or_insert_with(|| {
             AcpSlot::new(desc, account_id.to_string())
@@ -961,12 +1329,24 @@ impl ExternalRuntimeHub {
 
     pub fn codex_slot(&self, account_id: &str) -> Result<Arc<CodexSlot>, String> {
         let desc = find_external_runtime_by_id(CODEX_RUNTIME_ID)
-            .ok_or_else(|| "Codex runtime descriptor is not registered.".to_string())?;
+            .ok_or_else(|| "Codex runtime descriptor is not registered.".to_string())?
+            .to_owned_descriptor();
         self.ensure_idle_reaper_started();
-        let key = RuntimeSlotKey::new(desc.id, account_id);
+        let key = RuntimeSlotKey::new(desc.id.clone(), account_id);
         let mut guard = self.inner.codex_slots.lock().expect("codex slots lock");
         Ok(Arc::clone(guard.entry(key).or_insert_with(|| {
             CodexSlot::new(desc, account_id.to_string())
+        })))
+    }
+
+    pub fn claude_slot(&self, account_id: &str) -> Result<Arc<ClaudeSlot>, String> {
+        let desc = find_external_runtime_by_id(CLAUDE_CLI_RUNTIME_ID)
+            .ok_or_else(|| "Claude Code CLI descriptor is not registered.".to_string())?
+            .to_owned_descriptor();
+        let key = RuntimeSlotKey::new(desc.id.clone(), account_id);
+        let mut guard = self.inner.claude_slots.lock().expect("claude slots lock");
+        Ok(Arc::clone(guard.entry(key).or_insert_with(|| {
+            ClaudeSlot::new(desc, account_id.to_string())
         })))
     }
 
@@ -986,9 +1366,18 @@ impl ExternalRuntimeHub {
         account_id: &str,
         connector: TestAcpConnector,
     ) {
-        let slot = self
-            .acp_slot(runtime_id, account_id)
-            .expect("valid acp runtime");
+        let desc = find_external_runtime_by_id(runtime_id)
+            .expect("valid builtin acp runtime")
+            .to_owned_descriptor();
+        let key = RuntimeSlotKey::new(desc.id.clone(), account_id);
+        let slot = {
+            let mut guard = self.inner.acp_slots.lock().expect("acp slots lock");
+            Arc::clone(
+                guard
+                    .entry(key)
+                    .or_insert_with(|| AcpSlot::new(desc, account_id.to_string())),
+            )
+        };
         if let Ok(mut guard) = slot.test_connector.lock() {
             *guard = Some(connector);
         };
@@ -999,6 +1388,22 @@ impl ExternalRuntimeHub {
         let slot = self.codex_slot(account_id).expect("valid codex runtime");
         if let Ok(mut guard) = slot.test_connector.lock() {
             *guard = Some(connector);
+        };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_claude_test_hooks(
+        &self,
+        account_id: &str,
+        auth_probe: TestClaudeAuthProbe,
+        connector: Option<TestClaudeConnector>,
+    ) {
+        let slot = self.claude_slot(account_id).expect("valid claude runtime");
+        if let Ok(mut guard) = slot.test_auth_probe.lock() {
+            *guard = Some(auth_probe);
+        }
+        if let Ok(mut guard) = slot.test_connector.lock() {
+            *guard = connector;
         };
     }
 
@@ -1114,6 +1519,16 @@ impl ExternalRuntimeHub {
         for slot in codex_slots {
             slot.shutdown().await;
         }
+
+        if let Ok(mut map) = self.inner.acp_slots.lock() {
+            map.retain(|k, _| k.runtime_id != runtime_id);
+        }
+        if let Ok(mut map) = self.inner.codex_slots.lock() {
+            map.retain(|k, _| k.runtime_id != runtime_id);
+        }
+        if let Ok(mut map) = self.inner.claude_slots.lock() {
+            map.retain(|k, _| k.runtime_id != runtime_id);
+        }
     }
 
     pub async fn shutdown_account(&self, runtime_id: &str, account_id: &str) {
@@ -1136,13 +1551,16 @@ impl ExternalRuntimeHub {
         if let Some(slot) = codex {
             slot.shutdown().await;
         }
+        if let Ok(mut map) = self.inner.claude_slots.lock() {
+            map.remove(&key);
+        }
     }
 
     pub fn load_custom_binary_path(
         db: &Database,
-        desc: &ExternalRuntimeDescriptor,
+        desc: &OwnedExternalRuntimeDescriptor,
     ) -> Option<String> {
-        db.get_setting(desc.setting_binary_path_key)
+        db.get_setting(&desc.setting_binary_path_key)
             .ok()
             .flatten()
             .and_then(|v| v.as_str().map(str::trim).map(ToString::to_string))
@@ -1151,7 +1569,7 @@ impl ExternalRuntimeHub {
 
     pub fn resolve_binary_path(
         db: &Database,
-        desc: &ExternalRuntimeDescriptor,
+        desc: &OwnedExternalRuntimeDescriptor,
     ) -> Result<Option<PathBuf>, String> {
         if let Some(custom) = Self::load_custom_binary_path(db, desc) {
             let path = PathBuf::from(&custom);
@@ -1168,10 +1586,10 @@ impl ExternalRuntimeHub {
 
     pub fn load_cached_models_for(
         db: &Database,
-        desc: &ExternalRuntimeDescriptor,
+        desc: &OwnedExternalRuntimeDescriptor,
     ) -> Vec<CatalogModel> {
         let mut models = db
-            .get_setting(desc.setting_models_cache_key)
+            .get_setting(&desc.setting_models_cache_key)
             .ok()
             .flatten()
             .and_then(|v| serde_json::from_value::<Vec<CatalogModel>>(v).ok())
@@ -1186,19 +1604,19 @@ impl ExternalRuntimeHub {
 
     pub fn load_all_cached_models(db: &Database) -> Vec<CatalogModel> {
         let mut out = Vec::new();
-        for desc in BUILTIN_EXTERNAL_RUNTIMES {
-            out.extend(Self::load_cached_models_for(db, desc));
+        for desc in Self::list_all_descriptors(db) {
+            out.extend(Self::load_cached_models_for(db, &desc));
         }
         out
     }
 
     pub fn save_cached_models_for(
         db: &Database,
-        desc: &ExternalRuntimeDescriptor,
+        desc: &OwnedExternalRuntimeDescriptor,
         models: &[CatalogModel],
     ) {
         if let Ok(value) = serde_json::to_value(models) {
-            let _ = db.set_setting(desc.setting_models_cache_key, &value);
+            let _ = db.set_setting(&desc.setting_models_cache_key, &value);
         }
     }
 
@@ -1221,7 +1639,7 @@ impl ExternalRuntimeHub {
 
     pub fn list_profiles_for(
         db: &Database,
-        desc: &ExternalRuntimeDescriptor,
+        desc: &OwnedExternalRuntimeDescriptor,
     ) -> Vec<ExternalRuntimeProfileRecord> {
         let mut rows: Vec<ExternalRuntimeProfileRecord> = Self::load_all_profiles(db)
             .into_iter()
@@ -1238,7 +1656,7 @@ impl ExternalRuntimeHub {
 
     pub fn resolve_account_id(
         db: &Database,
-        desc: &ExternalRuntimeDescriptor,
+        desc: &OwnedExternalRuntimeDescriptor,
         requested: Option<&str>,
     ) -> String {
         let profiles = Self::list_profiles_for(db, desc);
@@ -1257,7 +1675,7 @@ impl ExternalRuntimeHub {
 
     pub(crate) fn upsert_profile(
         db: &Database,
-        desc: &ExternalRuntimeDescriptor,
+        desc: &OwnedExternalRuntimeDescriptor,
         record: ExternalRuntimeProfileRecord,
     ) -> Result<(), String> {
         let mut all = Self::load_all_profiles(db);
@@ -1277,6 +1695,141 @@ impl ExternalRuntimeHub {
         Self::save_all_profiles(db, &all)
     }
 
+    pub async fn test_custom_acp_agent(
+        &self,
+        input: &CustomAcpAgentInput,
+    ) -> Result<CustomAcpHandshakeResult, String> {
+        let record = CustomAcpAgentRecord::validate_and_build(
+            &input.display_name,
+            &input.command,
+            &input.args,
+            input.isolation_env_var.as_deref(),
+            now_ms_i64(),
+        )?;
+        let desc = record.to_owned_descriptor();
+        let binary = find_runtime_binary_in_path(&desc).ok_or_else(|| {
+            format!(
+                "Executable '{}' was not found as a file or in absolute PATH entries.",
+                record.command
+            )
+        })?;
+        let binary_label = binary.to_string_lossy().to_string();
+        let spec = AcpSpawnSpec::new(binary, record.args.clone());
+        let (client, _events) = AcpClient::spawn(&spec).map_err(|err| {
+            format!(
+                "Failed to spawn Custom ACP command `{}`: {err}",
+                record.command
+            )
+        })?;
+
+        let init_res = client
+            .initialize(AcpClientInfo::seri_desktop(), CUSTOM_ACP_HANDSHAKE_TIMEOUT)
+            .await;
+        let stderr_tail = client.stderr_tail();
+        client.shutdown();
+
+        let init = init_res.map_err(|err| {
+            format_acp_error(&record.display_name, "initialize", &err, &stderr_tail)
+        })?;
+        let agent_name = init.agent_info.as_ref().map(|a| a.name.clone());
+        let agent_version = init.agent_info.as_ref().and_then(|a| a.version.clone());
+        let summary_name = agent_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&record.display_name)
+            .to_string();
+        let version_suffix = agent_version
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|v| format!(" v{v}"))
+            .unwrap_or_default();
+        let message = format!(
+            "ACP handshake succeeded with {summary_name}{version_suffix} (protocol v{}).",
+            init.protocol_version
+        );
+
+        Ok(CustomAcpHandshakeResult {
+            ok: true,
+            slug: record.slug.clone(),
+            runtime_id: record.runtime_id(),
+            binary_path: binary_label,
+            protocol_version: init.protocol_version,
+            agent_name,
+            agent_version,
+            message,
+        })
+    }
+
+    pub async fn add_custom_acp_agent(
+        &self,
+        state: &AppState,
+        input: &CustomAcpAgentInput,
+    ) -> Result<ExternalRuntimeStatus, String> {
+        let record = CustomAcpAgentRecord::validate_and_build(
+            &input.display_name,
+            &input.command,
+            &input.args,
+            input.isolation_env_var.as_deref(),
+            now_ms_i64(),
+        )?;
+
+        let mut existing = Self::load_custom_acp_agents(&state.db);
+        if existing.iter().any(|c| c.slug == record.slug) {
+            return Err(format!(
+                "A Custom ACP agent named '{}' ({}) is already registered.",
+                record.display_name,
+                record.runtime_id()
+            ));
+        }
+
+        if input.verify_handshake.unwrap_or(true) {
+            self.test_custom_acp_agent(input).await?;
+        }
+
+        let runtime_id = record.runtime_id();
+        existing.push(record);
+        Self::save_custom_acp_agents(&state.db, &existing)?;
+        state.catalog_cache.invalidate();
+        self.status_for(&state.db, &runtime_id).await
+    }
+
+    pub async fn remove_custom_acp_agent(
+        &self,
+        state: &AppState,
+        runtime_id: &str,
+    ) -> Result<Vec<ExternalRuntimeStatus>, String> {
+        let trimmed = runtime_id.trim();
+        let mut existing = Self::load_custom_acp_agents(&state.db);
+        let Some(pos) = existing
+            .iter()
+            .position(|c| c.runtime_id().eq_ignore_ascii_case(trimmed))
+        else {
+            return Err(format!("Custom ACP agent '{trimmed}' not found."));
+        };
+        let removed = existing.remove(pos);
+        let desc = removed.to_owned_descriptor();
+        self.shutdown_runtime(&desc.id).await;
+
+        let mut all_profiles = Self::load_all_profiles(&state.db);
+        for profile in all_profiles.iter().filter(|p| p.runtime_id == desc.id) {
+            if !profile.use_default_home {
+                if let Some(dir) = desc.isolated_profile_dir(&state.data_dir, &profile.id) {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+        all_profiles.retain(|p| p.runtime_id != desc.id);
+        Self::save_all_profiles(&state.db, &all_profiles)?;
+        Self::save_cached_models_for(&state.db, &desc, &[]);
+        let _ = state.db.set_setting(
+            &desc.setting_binary_path_key,
+            &serde_json::Value::String(String::new()),
+        );
+        Self::save_custom_acp_agents(&state.db, &existing)?;
+        state.catalog_cache.invalidate();
+        Ok(self.list_statuses(&state.db).await)
+    }
+
     pub fn add_account(
         &self,
         db: &Database,
@@ -1284,7 +1837,7 @@ impl ExternalRuntimeHub {
         runtime_id: &str,
         label: &str,
     ) -> Result<ExternalRuntimeProfileRecord, String> {
-        let desc = find_external_runtime_by_id(runtime_id)
+        let desc = Self::resolve_runtime_by_id(db, runtime_id)
             .ok_or_else(|| format!("Unknown external runtime '{runtime_id}'."))?;
         if !desc.profile_isolation.supports_multiple_accounts() {
             return Err(format!(
@@ -1294,7 +1847,7 @@ impl ExternalRuntimeHub {
         }
 
         let trimmed = sanitize_runtime_label(label)?;
-        let existing = Self::list_profiles_for(db, desc);
+        let existing = Self::list_profiles_for(db, &desc);
         if existing
             .iter()
             .any(|p| p.label.eq_ignore_ascii_case(&trimmed))
@@ -1307,8 +1860,8 @@ impl ExternalRuntimeHub {
 
         let mut all = Self::load_all_profiles(db);
         if !all.iter().any(|p| p.runtime_id == desc.id) {
-            let cached_auth = !Self::load_cached_models_for(db, desc).is_empty();
-            all.push(default_profile_for(desc, cached_auth));
+            let cached_auth = !Self::load_cached_models_for(db, &desc).is_empty();
+            all.push(default_profile_for(&desc, cached_auth));
         }
 
         let id = Uuid::new_v4().to_string();
@@ -1323,7 +1876,7 @@ impl ExternalRuntimeHub {
 
         let record = ExternalRuntimeProfileRecord {
             id,
-            runtime_id: desc.id.to_string(),
+            runtime_id: desc.id.clone(),
             label: trimmed,
             use_default_home: false,
             is_default: false,
@@ -1344,14 +1897,14 @@ impl ExternalRuntimeHub {
         account_id: &str,
         label: &str,
     ) -> Result<ExternalRuntimeProfileRecord, String> {
-        let desc = find_external_runtime_by_id(runtime_id)
+        let desc = Self::resolve_runtime_by_id(db, runtime_id)
             .ok_or_else(|| format!("Unknown external runtime '{runtime_id}'."))?;
         let trimmed = sanitize_runtime_label(label)?;
 
         let mut all = Self::load_all_profiles(db);
         if !all.iter().any(|p| p.runtime_id == desc.id) {
-            let cached_auth = !Self::load_cached_models_for(db, desc).is_empty();
-            all.push(default_profile_for(desc, cached_auth));
+            let cached_auth = !Self::load_cached_models_for(db, &desc).is_empty();
+            all.push(default_profile_for(&desc, cached_auth));
         }
 
         if all.iter().any(|p| {
@@ -1384,12 +1937,12 @@ impl ExternalRuntimeHub {
         runtime_id: &str,
         account_id: &str,
     ) -> Result<(), String> {
-        let desc = find_external_runtime_by_id(runtime_id)
+        let desc = Self::resolve_runtime_by_id(db, runtime_id)
             .ok_or_else(|| format!("Unknown external runtime '{runtime_id}'."))?;
         let mut all = Self::load_all_profiles(db);
         if !all.iter().any(|p| p.runtime_id == desc.id) {
-            let cached_auth = !Self::load_cached_models_for(db, desc).is_empty();
-            all.push(default_profile_for(desc, cached_auth));
+            let cached_auth = !Self::load_cached_models_for(db, &desc).is_empty();
+            all.push(default_profile_for(&desc, cached_auth));
         }
 
         if !all
@@ -1416,14 +1969,14 @@ impl ExternalRuntimeHub {
         runtime_id: &str,
         account_id: &str,
     ) -> Result<ExternalRuntimeStatus, String> {
-        let desc = find_external_runtime_by_id(runtime_id)
+        let desc = Self::resolve_runtime_by_id(&state.db, runtime_id)
             .ok_or_else(|| format!("Unknown external runtime '{runtime_id}'."))?;
-        self.shutdown_account(desc.id, account_id).await;
+        self.shutdown_account(&desc.id, account_id).await;
 
         let mut all = Self::load_all_profiles(&state.db);
         if !all.iter().any(|p| p.runtime_id == desc.id) {
-            let cached_auth = !Self::load_cached_models_for(&state.db, desc).is_empty();
-            all.push(default_profile_for(desc, cached_auth));
+            let cached_auth = !Self::load_cached_models_for(&state.db, &desc).is_empty();
+            all.push(default_profile_for(&desc, cached_auth));
         }
 
         let removed = all
@@ -1438,7 +1991,7 @@ impl ExternalRuntimeHub {
             ));
         };
 
-        // Never delete the user's system ~/.codex or ~/.grok directory; only delete Seri-managed isolated profile dirs.
+        // Never delete the user's system home dir (e.g. ~/.codex, ~/.claude); only Seri-managed isolated dirs.
         if !removed.use_default_home {
             if let Some(dir) = desc.isolated_profile_dir(&state.data_dir, &removed.id) {
                 let _ = std::fs::remove_dir_all(dir);
@@ -1453,20 +2006,21 @@ impl ExternalRuntimeHub {
             .collect();
 
         if remaining_for_runtime.is_empty() {
-            Self::save_cached_models_for(&state.db, desc, &[]);
+            Self::save_cached_models_for(&state.db, &desc, &[]);
         } else if !remaining_for_runtime.iter().any(|&i| all[i].is_default) {
             all[remaining_for_runtime[0]].is_default = true;
         }
 
         Self::save_all_profiles(&state.db, &all)?;
         state.catalog_cache.invalidate();
-        self.status_for(&state.db, desc.id).await
+        self.status_for(&state.db, &desc.id).await
     }
 
     pub async fn list_statuses(&self, db: &Database) -> Vec<ExternalRuntimeStatus> {
-        let mut out = Vec::with_capacity(BUILTIN_EXTERNAL_RUNTIMES.len());
-        for desc in BUILTIN_EXTERNAL_RUNTIMES {
-            if let Ok(st) = self.status_for(db, desc.id).await {
+        let descriptors = Self::list_all_descriptors(db);
+        let mut out = Vec::with_capacity(descriptors.len());
+        for desc in descriptors {
+            if let Ok(st) = self.status_for_descriptor(db, &desc).await {
                 out.push(st);
             }
         }
@@ -1484,8 +2038,16 @@ impl ExternalRuntimeHub {
         db: &Database,
         runtime_id: &str,
     ) -> Result<ExternalRuntimeStatus, String> {
-        let desc = find_external_runtime_by_id(runtime_id)
+        let desc = Self::resolve_runtime_by_id(db, runtime_id)
             .ok_or_else(|| format!("Unknown external runtime '{runtime_id}'."))?;
+        self.status_for_descriptor(db, &desc).await
+    }
+
+    async fn status_for_descriptor(
+        &self,
+        db: &Database,
+        desc: &OwnedExternalRuntimeDescriptor,
+    ) -> Result<ExternalRuntimeStatus, String> {
         let custom_binary_path = Self::load_custom_binary_path(db, desc);
         let cached_models = Self::load_cached_models_for(db, desc);
         let (binary_path, resolve_err) = match Self::resolve_binary_path(db, desc) {
@@ -1495,8 +2057,8 @@ impl ExternalRuntimeHub {
         };
 
         let version = match &binary_path {
-            Some(path) => probe_binary_version(path, desc.version_args).await,
-            None => None,
+            Some(path) if !desc.is_custom => probe_binary_version(path, &desc.version_args).await,
+            _ => None,
         };
 
         let profiles = Self::list_profiles_for(db, desc);
@@ -1507,7 +2069,7 @@ impl ExternalRuntimeHub {
         let mut auth_methods: Vec<AcpAuthMethodView> = Vec::new();
 
         for profile in profiles {
-            let key = RuntimeSlotKey::new(desc.id, &profile.id);
+            let key = RuntimeSlotKey::new(desc.id.clone(), &profile.id);
             let (slot_running, slot_auth, slot_err) = match desc.protocol {
                 ExternalRuntimeProtocol::AcpStdio => {
                     let slot = self
@@ -1559,6 +2121,23 @@ impl ExternalRuntimeHub {
                         (false, false, None)
                     }
                 }
+                ExternalRuntimeProtocol::ClaudeStreamJson => {
+                    let slot = self
+                        .inner
+                        .claude_slots
+                        .lock()
+                        .ok()
+                        .and_then(|m| m.get(&key).cloned());
+                    if let Some(slot) = slot {
+                        (
+                            slot.is_running(),
+                            slot.last_authenticated.load(Ordering::SeqCst),
+                            slot.last_error(),
+                        )
+                    } else {
+                        (false, false, None)
+                    }
+                }
             };
 
             let authenticated = profile.authenticated || slot_auth;
@@ -1592,14 +2171,26 @@ impl ExternalRuntimeHub {
         }
 
         Ok(ExternalRuntimeStatus {
-            runtime_id: desc.id.to_string(),
-            provider_id: desc.provider_id.to_string(),
-            display_name: desc.display_name.to_string(),
-            vendor_name: desc.vendor_name.to_string(),
+            runtime_id: desc.id.clone(),
+            provider_id: desc.provider_id.clone(),
+            display_name: desc.display_name.clone(),
+            vendor_name: desc.vendor_name.clone(),
             protocol: desc.protocol,
-            protocol_badge: desc.protocol.badge_label().to_string(),
+            protocol_badge: if desc.is_custom {
+                "Custom ACP".to_string()
+            } else {
+                desc.protocol.badge_label().to_string()
+            },
             supports_multiple_accounts: desc.profile_isolation.supports_multiple_accounts(),
             isolation_env_var: desc.profile_isolation.env_var().map(ToString::to_string),
+            is_custom: desc.is_custom,
+            custom_command: desc.custom_command.clone(),
+            custom_args: if desc.is_custom {
+                desc.spawn_args.clone()
+            } else {
+                Vec::new()
+            },
+            legal_notice: desc.legal_notice.clone(),
             binary_found: binary_path.is_some(),
             binary_path: binary_path.map(|p| p.to_string_lossy().to_string()),
             custom_binary_path,
@@ -1609,9 +2200,9 @@ impl ExternalRuntimeHub {
             auth_methods,
             cached_model_count: u32::try_from(cached_models.len()).unwrap_or(u32::MAX),
             last_error: first_error,
-            install_hint: desc.install_hint.to_string(),
-            login_cli_command: desc.login_cli_command.to_string(),
-            docs_url: desc.docs_url.to_string(),
+            install_hint: desc.install_hint.clone(),
+            login_cli_command: desc.login_cli_command.clone(),
+            docs_url: desc.docs_url.clone(),
             accounts,
         })
     }
@@ -1631,7 +2222,7 @@ impl ExternalRuntimeHub {
         runtime_id: &str,
         path: Option<&str>,
     ) -> Result<ExternalRuntimeStatus, String> {
-        let desc = find_external_runtime_by_id(runtime_id)
+        let desc = Self::resolve_runtime_by_id(db, runtime_id)
             .ok_or_else(|| format!("Unknown external runtime '{runtime_id}'."))?;
         let trimmed = path.map(str::trim).filter(|s| !s.is_empty());
         if let Some(raw) = trimmed {
@@ -1643,19 +2234,19 @@ impl ExternalRuntimeHub {
                 ));
             }
             db.set_setting(
-                desc.setting_binary_path_key,
+                &desc.setting_binary_path_key,
                 &serde_json::Value::String(raw.to_string()),
             )
             .map_err(|err| err.to_string())?;
         } else {
             db.set_setting(
-                desc.setting_binary_path_key,
+                &desc.setting_binary_path_key,
                 &serde_json::Value::String(String::new()),
             )
             .map_err(|err| err.to_string())?;
         }
-        self.shutdown_runtime(desc.id).await;
-        self.status_for(db, desc.id).await
+        self.shutdown_runtime(&desc.id).await;
+        self.status_for(db, &desc.id).await
     }
 
     pub async fn refresh_models(&self, state: &AppState) -> Result<Vec<CatalogModel>, String> {
@@ -1669,13 +2260,13 @@ impl ExternalRuntimeHub {
         runtime_id: &str,
         account_id: Option<&str>,
     ) -> Result<Vec<CatalogModel>, String> {
-        let desc = find_external_runtime_by_id(runtime_id)
+        let desc = Self::resolve_runtime_by_id(&state.db, runtime_id)
             .ok_or_else(|| format!("Unknown external runtime '{runtime_id}'."))?;
-        let resolved_account = Self::resolve_account_id(&state.db, desc, account_id);
+        let resolved_account = Self::resolve_account_id(&state.db, &desc, account_id);
 
         let catalog_models = match desc.protocol {
             ExternalRuntimeProtocol::AcpStdio => {
-                let slot = self.acp_slot(desc.id, &resolved_account)?;
+                let slot = self.acp_slot(&state.db, &desc.id, &resolved_account)?;
                 let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
                 let probe_cwd = state.data_dir.to_string_lossy().to_string();
                 let created = client
@@ -1689,7 +2280,7 @@ impl ExternalRuntimeHub {
                     .await
                     .map_err(|err| {
                         let msg = format_acp_error(
-                            desc.display_name,
+                            &desc.display_name,
                             "session/new",
                             &err,
                             &client.stderr_tail(),
@@ -1702,18 +2293,30 @@ impl ExternalRuntimeHub {
                 slot.last_authenticated.store(true, Ordering::SeqCst);
                 slot.set_last_error(None);
 
-                let mut profile = Self::list_profiles_for(&state.db, desc)
+                let mut profile = Self::list_profiles_for(&state.db, &desc)
                     .into_iter()
                     .find(|p| p.id == resolved_account)
-                    .unwrap_or_else(|| default_profile_for(desc, true));
+                    .unwrap_or_else(|| default_profile_for(&desc, true));
                 profile.authenticated = true;
-                let _ = Self::upsert_profile(&state.db, desc, profile);
+                let _ = Self::upsert_profile(&state.db, &desc, profile);
 
-                created
+                let mut models: Vec<CatalogModel> = created
                     .models
                     .into_iter()
-                    .map(|m| acp_model_to_catalog_model_for(desc, m))
-                    .collect::<Vec<_>>()
+                    .map(|m| acp_model_to_catalog_model_for(&desc, m))
+                    .collect();
+                // Custom ACP agents may not advertise an explicit model list in `session/new`.
+                if models.is_empty() && desc.is_custom {
+                    models.push(acp_model_to_catalog_model_for(
+                        &desc,
+                        AcpModelInfo {
+                            id: "default".to_string(),
+                            name: desc.display_name.clone(),
+                            description: None,
+                        },
+                    ));
+                }
+                models
             }
             ExternalRuntimeProtocol::CodexAppServer => {
                 let slot = self.codex_slot(&resolved_account)?;
@@ -1747,23 +2350,69 @@ impl ExternalRuntimeHub {
                 slot.last_authenticated.store(true, Ordering::SeqCst);
                 slot.set_last_error(None);
 
-                let mut profile = Self::list_profiles_for(&state.db, desc)
+                let mut profile = Self::list_profiles_for(&state.db, &desc)
                     .into_iter()
                     .find(|p| p.id == resolved_account)
-                    .unwrap_or_else(|| default_profile_for(desc, true));
+                    .unwrap_or_else(|| default_profile_for(&desc, true));
                 profile.authenticated = true;
                 profile.email = account.email;
                 profile.plan_type = account.plan_type;
-                let _ = Self::upsert_profile(&state.db, desc, profile);
+                let _ = Self::upsert_profile(&state.db, &desc, profile);
 
                 models
                     .into_iter()
-                    .map(|m| codex_model_to_catalog_model(desc, m))
+                    .map(|m| codex_model_to_catalog_model(&desc, m))
+                    .collect::<Vec<_>>()
+            }
+            ExternalRuntimeProtocol::ClaudeStreamJson => {
+                let slot = self.claude_slot(&resolved_account)?;
+                let (auth, plan_label) = slot.verify_legal_gate(&state.db, &state.data_dir).await?;
+
+                let discovered = {
+                    let discovery_dir = state
+                        .data_dir
+                        .join("claude-model-probe")
+                        .join(Uuid::new_v4().to_string());
+                    let _ = std::fs::create_dir_all(&discovery_dir);
+                    let config_dir = slot.resolved_config_dir(&state.db, &state.data_dir)?;
+                    let binary = Self::resolve_binary_path(&state.db, &desc)?;
+                    let res = match binary {
+                        Some(bin) => {
+                            discover_claude_models_from_init(
+                                &bin,
+                                &discovery_dir,
+                                config_dir.as_deref(),
+                                DEFAULT_CLAUDE_DISCOVERY_TIMEOUT,
+                            )
+                            .await
+                        }
+                        None => Err(ClaudeError::SpawnFailed(desc.install_hint.clone())),
+                    };
+                    let _ = std::fs::remove_dir_all(&discovery_dir);
+                    res.map_err(|err| {
+                        let msg = format_claude_error("model discovery", &err, "");
+                        slot.set_last_error(Some(msg.clone()));
+                        msg
+                    })?
+                };
+
+                let mut profile = Self::list_profiles_for(&state.db, &desc)
+                    .into_iter()
+                    .find(|p| p.id == resolved_account)
+                    .unwrap_or_else(|| default_profile_for(&desc, true));
+                profile.authenticated = true;
+                profile.email = auth.email;
+                profile.plan_type = Some(plan_label);
+                let _ = Self::upsert_profile(&state.db, &desc, profile);
+
+                discovered
+                    .into_iter()
+                    .map(|m| claude_model_to_catalog_model(&desc, m))
                     .collect::<Vec<_>>()
             }
         };
 
-        Self::save_cached_models_for(&state.db, desc, &catalog_models);
+        Self::save_cached_models_for(&state.db, &desc, &catalog_models);
         state.catalog_cache.invalidate();
         Ok(catalog_models)
     }
@@ -1787,13 +2436,13 @@ impl ExternalRuntimeHub {
     where
         F: Fn(&str),
     {
-        let desc = find_external_runtime_by_id(runtime_id)
+        let desc = Self::resolve_runtime_by_id(&state.db, runtime_id)
             .ok_or_else(|| format!("Unknown external runtime '{runtime_id}'."))?;
-        let resolved_account = Self::resolve_account_id(&state.db, desc, account_id);
+        let resolved_account = Self::resolve_account_id(&state.db, &desc, account_id);
 
         match desc.protocol {
             ExternalRuntimeProtocol::AcpStdio => {
-                let slot = self.acp_slot(desc.id, &resolved_account)?;
+                let slot = self.acp_slot(&state.db, &desc.id, &resolved_account)?;
                 let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
                 let auth_methods = slot
                     .last_auth_methods
@@ -1808,13 +2457,13 @@ impl ExternalRuntimeHub {
                         .await
                     {
                         let msg = format_acp_error(
-                            desc.display_name,
+                            &desc.display_name,
                             "authenticate",
                             &err,
                             &client.stderr_tail(),
                         );
                         slot.set_last_error(Some(msg.clone()));
-                        let status = self.status_for(&state.db, desc.id).await?;
+                        let status = self.status_for(&state.db, &desc.id).await?;
                         return Ok(ExternalRuntimeLoginOutcome {
                             authenticated: false,
                             account_id: resolved_account,
@@ -1828,11 +2477,11 @@ impl ExternalRuntimeHub {
                 }
 
                 match self
-                    .refresh_models_for(state, desc.id, Some(&resolved_account))
+                    .refresh_models_for(state, &desc.id, Some(&resolved_account))
                     .await
                 {
                     Ok(models) => {
-                        let status = self.status_for(&state.db, desc.id).await?;
+                        let status = self.status_for(&state.db, &desc.id).await?;
                         Ok(ExternalRuntimeLoginOutcome {
                             authenticated: true,
                             account_id: resolved_account,
@@ -1846,7 +2495,7 @@ impl ExternalRuntimeHub {
                         })
                     }
                     Err(err) => {
-                        let status = self.status_for(&state.db, desc.id).await?;
+                        let status = self.status_for(&state.db, &desc.id).await?;
                         Ok(ExternalRuntimeLoginOutcome {
                             authenticated: false,
                             account_id: resolved_account,
@@ -1870,9 +2519,9 @@ impl ExternalRuntimeHub {
                     {
                         if acct.authenticated {
                             let models = self
-                                .refresh_models_for(state, desc.id, Some(&resolved_account))
+                                .refresh_models_for(state, &desc.id, Some(&resolved_account))
                                 .await?;
-                            let status = self.status_for(&state.db, desc.id).await?;
+                            let status = self.status_for(&state.db, &desc.id).await?;
                             return Ok(ExternalRuntimeLoginOutcome {
                                 authenticated: true,
                                 account_id: resolved_account,
@@ -1924,9 +2573,9 @@ impl ExternalRuntimeHub {
                 match login_wait {
                     Ok(Ok(notice)) if notice.success => {
                         let models = self
-                            .refresh_models_for(state, desc.id, Some(&resolved_account))
+                            .refresh_models_for(state, &desc.id, Some(&resolved_account))
                             .await?;
-                        let status = self.status_for(&state.db, desc.id).await?;
+                        let status = self.status_for(&state.db, &desc.id).await?;
                         Ok(ExternalRuntimeLoginOutcome {
                             authenticated: true,
                             account_id: resolved_account,
@@ -1942,7 +2591,7 @@ impl ExternalRuntimeHub {
                             "ChatGPT sign-in was cancelled or failed.".to_string()
                         });
                         slot.set_last_error(Some(msg.clone()));
-                        let status = self.status_for(&state.db, desc.id).await?;
+                        let status = self.status_for(&state.db, &desc.id).await?;
                         Ok(ExternalRuntimeLoginOutcome {
                             authenticated: false,
                             account_id: resolved_account,
@@ -1952,7 +2601,7 @@ impl ExternalRuntimeHub {
                     }
                     Ok(Err(err)) => {
                         slot.set_last_error(Some(err.clone()));
-                        let status = self.status_for(&state.db, desc.id).await?;
+                        let status = self.status_for(&state.db, &desc.id).await?;
                         Ok(ExternalRuntimeLoginOutcome {
                             authenticated: false,
                             account_id: resolved_account,
@@ -1966,7 +2615,7 @@ impl ExternalRuntimeHub {
                             desc.login_cli_command
                         );
                         slot.set_last_error(Some(msg.clone()));
-                        let status = self.status_for(&state.db, desc.id).await?;
+                        let status = self.status_for(&state.db, &desc.id).await?;
                         Ok(ExternalRuntimeLoginOutcome {
                             authenticated: false,
                             account_id: resolved_account,
@@ -1976,17 +2625,48 @@ impl ExternalRuntimeHub {
                     }
                 }
             }
+            ExternalRuntimeProtocol::ClaudeStreamJson => {
+                // Phase 20 Legal Gate (Scenario B): never launch consumer claude.ai OAuth sign-in.
+                // Verify `claude auth status` for Commercial API / Bedrock / Vertex / Foundry / Enterprise
+                // and discover models via isolated `system:init`.
+                match self
+                    .refresh_models_for(state, &desc.id, Some(&resolved_account))
+                    .await
+                {
+                    Ok(models) => {
+                        let status = self.status_for(&state.db, &desc.id).await?;
+                        Ok(ExternalRuntimeLoginOutcome {
+                            authenticated: true,
+                            account_id: resolved_account,
+                            status,
+                            message: format!(
+                                "Verified Claude Code CLI commercial credentials. Loaded {} model(s).",
+                                models.len()
+                            ),
+                        })
+                    }
+                    Err(err) => {
+                        let status = self.status_for(&state.db, &desc.id).await?;
+                        Ok(ExternalRuntimeLoginOutcome {
+                            authenticated: false,
+                            account_id: resolved_account,
+                            status,
+                            message: err,
+                        })
+                    }
+                }
+            }
         }
     }
 }
 
 fn default_profile_for(
-    desc: &ExternalRuntimeDescriptor,
+    desc: &OwnedExternalRuntimeDescriptor,
     authenticated: bool,
 ) -> ExternalRuntimeProfileRecord {
     ExternalRuntimeProfileRecord {
         id: DEFAULT_RUNTIME_ACCOUNT_ID.to_string(),
-        runtime_id: desc.id.to_string(),
+        runtime_id: desc.id.clone(),
         label: if desc.profile_isolation.supports_multiple_accounts() {
             "Personal".to_string()
         } else {
@@ -2017,7 +2697,7 @@ fn sanitize_runtime_label(raw: &str) -> Result<String, String> {
 fn apply_profile_isolation_env(
     db: &Database,
     data_dir: &Path,
-    desc: &ExternalRuntimeDescriptor,
+    desc: &OwnedExternalRuntimeDescriptor,
     account_id: &str,
     spec: &mut AcpSpawnSpec,
 ) -> Result<(), String> {
@@ -2042,7 +2722,7 @@ fn apply_profile_isolation_env(
     Ok(())
 }
 
-fn spawn_args_for_binary(desc: &ExternalRuntimeDescriptor, binary: &Path) -> Vec<String> {
+fn spawn_args_for_binary(desc: &OwnedExternalRuntimeDescriptor, binary: &Path) -> Vec<String> {
     if desc.id == GROK_BUILD_RUNTIME_ID {
         let stem = binary
             .file_stem()
@@ -2053,17 +2733,18 @@ fn spawn_args_for_binary(desc: &ExternalRuntimeDescriptor, binary: &Path) -> Vec
             return vec!["acp".to_string()];
         }
     }
-    desc.spawn_args.iter().map(|s| (*s).to_string()).collect()
+    desc.spawn_args.clone()
 }
 
 pub fn acp_model_to_catalog_model(model: AcpModelInfo) -> CatalogModel {
     let desc = find_external_runtime_by_id(ANTIGRAVITY_RUNTIME_ID)
-        .expect("antigravity runtime registered");
-    acp_model_to_catalog_model_for(desc, model)
+        .expect("antigravity runtime registered")
+        .to_owned_descriptor();
+    acp_model_to_catalog_model_for(&desc, model)
 }
 
 pub fn acp_model_to_catalog_model_for(
-    desc: &ExternalRuntimeDescriptor,
+    desc: &OwnedExternalRuntimeDescriptor,
     model: AcpModelInfo,
 ) -> CatalogModel {
     let display_name = if model.name.trim().is_empty() {
@@ -2071,9 +2752,10 @@ pub fn acp_model_to_catalog_model_for(
     } else {
         model.name
     };
-    let model_tier = classify_model_tier(desc.provider_id, &model.id, CredentialKind::Subscription);
+    let model_tier =
+        classify_model_tier(&desc.provider_id, &model.id, CredentialKind::Subscription);
     CatalogModel {
-        provider_id: desc.provider_id.to_string(),
+        provider_id: desc.provider_id.clone(),
         model_id: model.id,
         display_name,
         credential_kind: CredentialKind::Subscription,
@@ -2090,7 +2772,7 @@ pub fn acp_model_to_catalog_model_for(
 }
 
 pub fn codex_model_to_catalog_model(
-    desc: &ExternalRuntimeDescriptor,
+    desc: &OwnedExternalRuntimeDescriptor,
     model: CodexModelInfo,
 ) -> CatalogModel {
     let efforts: Vec<ReasoningEffort> = model
@@ -2116,9 +2798,10 @@ pub fn codex_model_to_catalog_model(
     } else {
         ReasoningSupport::Effort { values: efforts }
     };
-    let model_tier = classify_model_tier(desc.provider_id, &model.id, CredentialKind::Subscription);
+    let model_tier =
+        classify_model_tier(&desc.provider_id, &model.id, CredentialKind::Subscription);
     CatalogModel {
-        provider_id: desc.provider_id.to_string(),
+        provider_id: desc.provider_id.clone(),
         model_id: model.id,
         display_name: model.display_name,
         credential_kind: CredentialKind::Subscription,
@@ -2127,6 +2810,34 @@ pub fn codex_model_to_catalog_model(
         supports_tool_calling: true,
         supports_vision: true,
         reasoning,
+        pricing: None,
+        context_tiers: Vec::new(),
+        speed_tiers: Vec::new(),
+        model_tier,
+    }
+}
+
+pub fn claude_model_to_catalog_model(
+    desc: &OwnedExternalRuntimeDescriptor,
+    model: ClaudeModelInfo,
+) -> CatalogModel {
+    let display_name = if model.display_name.trim().is_empty() {
+        model.id.clone()
+    } else {
+        model.display_name
+    };
+    let model_tier =
+        classify_model_tier(&desc.provider_id, &model.id, CredentialKind::Subscription);
+    CatalogModel {
+        provider_id: desc.provider_id.clone(),
+        model_id: model.id,
+        display_name,
+        credential_kind: CredentialKind::Subscription,
+        context_window: desc.default_context_window,
+        max_output_tokens: desc.default_max_output_tokens,
+        supports_tool_calling: true,
+        supports_vision: true,
+        reasoning: ReasoningSupport::None,
         pricing: None,
         context_tiers: Vec::new(),
         speed_tiers: Vec::new(),
@@ -2159,6 +2870,11 @@ pub fn format_codex_error(stage: &str, err: &CodexError, stderr_tail: &str) -> S
     append_stderr_snippet(base, stderr_tail)
 }
 
+pub fn format_claude_error(stage: &str, err: &ClaudeError, stderr_tail: &str) -> String {
+    let base = format!("Claude Code CLI {stage} failed: {err}");
+    append_stderr_snippet(base, stderr_tail)
+}
+
 fn append_stderr_snippet(base: String, stderr_tail: &str) -> String {
     let tail = stderr_tail.trim();
     if tail.is_empty() || base.contains(tail) {
@@ -2169,28 +2885,22 @@ fn append_stderr_snippet(base: String, stderr_tail: &str) -> String {
     }
 }
 
-fn find_runtime_binary_in_path(desc: &ExternalRuntimeDescriptor) -> Option<PathBuf> {
-    if let Some(path_os) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_os) {
-            for base in desc.binary_names {
-                #[cfg(windows)]
-                let names = [
-                    format!("{base}.exe"),
-                    format!("{base}.cmd"),
-                    format!("{base}.bat"),
-                    (*base).to_string(),
-                ];
-                #[cfg(not(windows))]
-                let names = [(*base).to_string()];
-
-                for name in &names {
-                    let candidate = dir.join(name);
-                    if candidate.is_file() {
-                        return Some(candidate);
-                    }
-                }
-            }
+fn find_runtime_binary_in_path(desc: &OwnedExternalRuntimeDescriptor) -> Option<PathBuf> {
+    if let Some(cmd) = desc.custom_command.as_deref() {
+        let direct = PathBuf::from(cmd);
+        if direct.is_absolute() && direct.is_file() {
+            return Some(direct);
         }
+    }
+
+    if let Some(path_os) = std::env::var_os("PATH") {
+        if let Some(found) = find_binary_in_absolute_path_list(&path_os, &desc.binary_names) {
+            return Some(found);
+        }
+    }
+
+    if desc.is_custom {
+        return None;
     }
 
     #[cfg(windows)]
@@ -2199,7 +2909,7 @@ fn find_runtime_binary_in_path(desc: &ExternalRuntimeDescriptor) -> Option<PathB
         let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
         let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
         for candidate in windows_runtime_fallback_candidates(
-            desc.id,
+            &desc.id,
             local_app_data.as_deref(),
             app_data.as_deref(),
             user_profile.as_deref(),
@@ -2213,13 +2923,58 @@ fn find_runtime_binary_in_path(desc: &ExternalRuntimeDescriptor) -> Option<PathB
     #[cfg(not(windows))]
     {
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        for candidate in unix_runtime_fallback_candidates(desc.id, home.as_deref()) {
+        for candidate in unix_runtime_fallback_candidates(&desc.id, home.as_deref()) {
             if candidate.is_file() {
                 return Some(candidate);
             }
         }
     }
 
+    None
+}
+
+/// Resolves binary names strictly from valid absolute directories in `PATH`, ignoring empty or
+/// relative entries (such as `.` or `./bin`) to prevent CWD hijacking.
+fn find_binary_in_absolute_path_list(
+    path_os: &std::ffi::OsStr,
+    binary_names: &[String],
+) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path_os) {
+        if dir.as_os_str().is_empty() || !dir.is_absolute() {
+            continue;
+        }
+        for base in binary_names {
+            let base_path = Path::new(base);
+            if base_path.is_absolute() {
+                if base_path.is_file() {
+                    return Some(base_path.to_path_buf());
+                }
+                continue;
+            }
+            #[cfg(windows)]
+            let names = {
+                let mut v = vec![base.clone()];
+                if !base.ends_with(".exe") && !base.ends_with(".cmd") && !base.ends_with(".bat") {
+                    v = vec![
+                        format!("{base}.exe"),
+                        format!("{base}.cmd"),
+                        format!("{base}.bat"),
+                        base.clone(),
+                    ];
+                }
+                v
+            };
+            #[cfg(not(windows))]
+            let names = vec![base.clone()];
+
+            for name in &names {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
     None
 }
 
@@ -2270,8 +3025,63 @@ fn windows_runtime_fallback_candidates(
                 out.push(local.join("Programs").join("codex").join("codex.exe"));
             }
             if let Some(profile) = user_profile {
+                out.push(profile.join(".bun").join("bin").join("codex.exe"));
                 out.push(profile.join(".local").join("bin").join("codex.exe"));
                 out.push(profile.join(".cargo").join("bin").join("codex.exe"));
+            }
+        }
+        GEMINI_CLI_RUNTIME_ID => {
+            if let Some(roaming) = app_data {
+                out.push(roaming.join("npm").join("gemini.cmd"));
+                out.push(roaming.join("npm").join("gemini.exe"));
+            }
+            if let Some(profile) = user_profile {
+                out.push(profile.join(".bun").join("bin").join("gemini.exe"));
+                out.push(profile.join(".local").join("bin").join("gemini.exe"));
+            }
+        }
+        KIRO_RUNTIME_ID => {
+            if let Some(local) = local_app_data {
+                out.push(local.join("Programs").join("kiro").join("kiro-cli.exe"));
+                out.push(local.join("kiro").join("bin").join("kiro-cli.exe"));
+            }
+            if let Some(profile) = user_profile {
+                out.push(profile.join(".local").join("bin").join("kiro-cli.exe"));
+                out.push(profile.join(".kiro").join("bin").join("kiro-cli.exe"));
+            }
+        }
+        QWEN_CODE_RUNTIME_ID => {
+            if let Some(roaming) = app_data {
+                out.push(roaming.join("npm").join("qwen.cmd"));
+                out.push(roaming.join("npm").join("qwen.exe"));
+            }
+            if let Some(profile) = user_profile {
+                out.push(profile.join(".bun").join("bin").join("qwen.exe"));
+                out.push(profile.join(".local").join("bin").join("qwen.exe"));
+            }
+        }
+        OPENCODE_RUNTIME_ID => {
+            if let Some(profile) = user_profile {
+                out.push(profile.join(".opencode").join("bin").join("opencode.exe"));
+                out.push(profile.join(".local").join("bin").join("opencode.exe"));
+                out.push(profile.join(".bun").join("bin").join("opencode.exe"));
+            }
+            if let Some(roaming) = app_data {
+                out.push(roaming.join("npm").join("opencode.cmd"));
+            }
+        }
+        CLAUDE_CLI_RUNTIME_ID => {
+            if let Some(profile) = user_profile {
+                out.push(profile.join(".local").join("bin").join("claude.exe"));
+                out.push(profile.join(".claude").join("local").join("claude.exe"));
+                out.push(profile.join(".bun").join("bin").join("claude.exe"));
+            }
+            if let Some(roaming) = app_data {
+                out.push(roaming.join("npm").join("claude.cmd"));
+                out.push(roaming.join("npm").join("claude.exe"));
+            }
+            if let Some(local) = local_app_data {
+                out.push(local.join("Programs").join("claude").join("claude.exe"));
             }
         }
         _ => {}
@@ -2300,9 +3110,44 @@ fn unix_runtime_fallback_candidates(runtime_id: &str, home: Option<&Path>) -> Ve
         CODEX_RUNTIME_ID => &[
             ".local/bin/codex",
             ".npm-global/bin/codex",
+            ".bun/bin/codex",
             ".cargo/bin/codex",
             "/opt/homebrew/bin/codex",
             "/usr/local/bin/codex",
+        ],
+        GEMINI_CLI_RUNTIME_ID => &[
+            ".local/bin/gemini",
+            ".npm-global/bin/gemini",
+            ".bun/bin/gemini",
+            "/opt/homebrew/bin/gemini",
+            "/usr/local/bin/gemini",
+        ],
+        KIRO_RUNTIME_ID => &[
+            ".local/bin/kiro-cli",
+            ".kiro/bin/kiro-cli",
+            "/opt/homebrew/bin/kiro-cli",
+            "/usr/local/bin/kiro-cli",
+        ],
+        QWEN_CODE_RUNTIME_ID => &[
+            ".local/bin/qwen",
+            ".npm-global/bin/qwen",
+            ".bun/bin/qwen",
+            "/opt/homebrew/bin/qwen",
+            "/usr/local/bin/qwen",
+        ],
+        OPENCODE_RUNTIME_ID => &[
+            ".opencode/bin/opencode",
+            ".local/bin/opencode",
+            ".bun/bin/opencode",
+            "/opt/homebrew/bin/opencode",
+            "/usr/local/bin/opencode",
+        ],
+        CLAUDE_CLI_RUNTIME_ID => &[
+            ".local/bin/claude",
+            ".claude/local/claude",
+            ".npm-global/bin/claude",
+            "/opt/homebrew/bin/claude",
+            "/usr/local/bin/claude",
         ],
         _ => &[],
     };
@@ -2316,7 +3161,7 @@ fn unix_runtime_fallback_candidates(runtime_id: &str, home: Option<&Path>) -> Ve
     out
 }
 
-async fn probe_binary_version(path: &Path, version_args: &[&str]) -> Option<String> {
+async fn probe_binary_version(path: &Path, version_args: &[String]) -> Option<String> {
     #[cfg(windows)]
     let mut cmd = {
         let is_batch = path
@@ -2364,8 +3209,11 @@ async fn probe_binary_version(path: &Path, version_args: &[&str]) -> Option<Stri
     None
 }
 
-pub fn descriptor_for_provider(provider_id: &str) -> Option<&'static ExternalRuntimeDescriptor> {
-    find_external_runtime_by_provider_id(provider_id)
+pub fn descriptor_for_provider(
+    db: &Database,
+    provider_id: &str,
+) -> Option<OwnedExternalRuntimeDescriptor> {
+    ExternalRuntimeHub::resolve_runtime_by_provider_id(db, provider_id)
 }
 
 fn now_ms_u64() -> u64 {
@@ -2386,7 +3234,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_fallback_includes_official_paths_for_all_three_runtimes() {
+    fn windows_fallback_includes_official_paths_for_all_phase20_runtimes() {
         let local = PathBuf::from(r"C:\Users\tester\AppData\Local");
         let roaming = PathBuf::from(r"C:\Users\tester\AppData\Roaming");
         let profile = PathBuf::from(r"C:\Users\tester");
@@ -2417,10 +3265,64 @@ mod tests {
             Some(&profile),
         );
         assert!(codex.contains(&roaming.join("npm").join("codex.cmd")));
+
+        let gemini = windows_runtime_fallback_candidates(
+            GEMINI_CLI_RUNTIME_ID,
+            Some(&local),
+            Some(&roaming),
+            Some(&profile),
+        );
+        assert!(gemini.contains(&roaming.join("npm").join("gemini.cmd")));
+
+        let kiro = windows_runtime_fallback_candidates(
+            KIRO_RUNTIME_ID,
+            Some(&local),
+            Some(&roaming),
+            Some(&profile),
+        );
+        assert!(kiro.contains(&profile.join(".local").join("bin").join("kiro-cli.exe")));
+
+        let qwen = windows_runtime_fallback_candidates(
+            QWEN_CODE_RUNTIME_ID,
+            Some(&local),
+            Some(&roaming),
+            Some(&profile),
+        );
+        assert!(qwen.contains(&roaming.join("npm").join("qwen.cmd")));
+
+        let opencode = windows_runtime_fallback_candidates(
+            OPENCODE_RUNTIME_ID,
+            Some(&local),
+            Some(&roaming),
+            Some(&profile),
+        );
+        assert!(opencode.contains(&profile.join(".opencode").join("bin").join("opencode.exe")));
+
+        let claude = windows_runtime_fallback_candidates(
+            CLAUDE_CLI_RUNTIME_ID,
+            Some(&local),
+            Some(&roaming),
+            Some(&profile),
+        );
+        assert!(claude.contains(&profile.join(".local").join("bin").join("claude.exe")));
     }
 
     #[test]
-    fn multi_account_profiles_isolate_codex_and_grok_and_reject_antigravity_add() {
+    fn path_discovery_ignores_relative_and_empty_path_entries() {
+        let dir = tempdir().unwrap();
+        let valid_bin = dir.path().join("my-tool.exe");
+        std::fs::write(&valid_bin, b"stub").unwrap();
+
+        let rel_only = std::env::join_paths([Path::new("."), Path::new("relative/bin")]).unwrap();
+        assert!(find_binary_in_absolute_path_list(&rel_only, &["my-tool".to_string()]).is_none());
+
+        let with_abs = std::env::join_paths([Path::new("."), dir.path()]).unwrap();
+        let found = find_binary_in_absolute_path_list(&with_abs, &["my-tool".to_string()]);
+        assert!(found.is_some());
+    }
+
+    #[test]
+    fn multi_account_profiles_isolate_supported_runtimes_and_reject_single_machine() {
         let dir = tempdir().unwrap();
         let db = Database::open(&dir.path().join("seri.db")).unwrap();
         let hub = ExternalRuntimeHub::new();
@@ -2431,21 +3333,31 @@ mod tests {
         assert!(!work_codex.use_default_home);
         assert!(!work_codex.is_default);
 
-        let work_grok = hub
-            .add_account(&db, dir.path(), GROK_BUILD_RUNTIME_ID, "Work")
-            .expect("grok supports multi-account");
-        assert!(!work_grok.use_default_home);
+        let work_gemini = hub
+            .add_account(&db, dir.path(), GEMINI_CLI_RUNTIME_ID, "Work")
+            .expect("gemini-cli supports multi-account");
+        assert!(!work_gemini.use_default_home);
+
+        let work_claude = hub
+            .add_account(&db, dir.path(), CLAUDE_CLI_RUNTIME_ID, "Bedrock")
+            .expect("claude-cli supports CLAUDE_CONFIG_DIR");
+        assert!(!work_claude.use_default_home);
 
         let err = hub
             .add_account(&db, dir.path(), ANTIGRAVITY_RUNTIME_ID, "Work")
             .expect_err("antigravity is single-machine");
         assert!(err.contains("single machine-wide login"));
 
+        let kiro_err = hub
+            .add_account(&db, dir.path(), KIRO_RUNTIME_ID, "Work")
+            .expect_err("kiro is single-machine");
+        assert!(kiro_err.contains("single machine-wide login"));
+
         hub.set_default_account(&db, CODEX_RUNTIME_ID, &work_codex.id)
             .unwrap();
-        let codex_desc = find_external_runtime_by_id(CODEX_RUNTIME_ID).unwrap();
+        let codex_desc = ExternalRuntimeHub::resolve_runtime_by_id(&db, CODEX_RUNTIME_ID).unwrap();
         assert_eq!(
-            ExternalRuntimeHub::resolve_account_id(&db, codex_desc, None),
+            ExternalRuntimeHub::resolve_account_id(&db, &codex_desc, None),
             work_codex.id
         );
     }
@@ -2458,5 +3370,53 @@ mod tests {
             description: None,
         });
         assert_eq!(catalog.reasoning, ReasoningSupport::None);
+    }
+
+    #[tokio::test]
+    async fn claude_slot_legal_gate_blocks_consumer_oauth_and_allows_commercial_api() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("seri.db")).unwrap();
+        let hub = ExternalRuntimeHub::new();
+
+        hub.set_claude_test_hooks(
+            DEFAULT_RUNTIME_ACCOUNT_ID,
+            Arc::new(|| {
+                Ok(ClaudeAuthStatus {
+                    logged_in: true,
+                    auth_method: "claude.ai".to_string(),
+                    api_provider: Some("firstParty".to_string()),
+                    subscription_type: Some("max".to_string()),
+                    email: Some("consumer@example.com".to_string()),
+                })
+            }),
+            None,
+        );
+        let slot = hub.claude_slot(DEFAULT_RUNTIME_ACCOUNT_ID).unwrap();
+        let err = slot
+            .verify_legal_gate(&db, dir.path())
+            .await
+            .expect_err("consumer Max subscription must be blocked");
+        assert!(err.contains("Terms of Service"));
+        assert!(!hub.is_any_running());
+
+        hub.set_claude_test_hooks(
+            DEFAULT_RUNTIME_ACCOUNT_ID,
+            Arc::new(|| {
+                Ok(ClaudeAuthStatus {
+                    logged_in: true,
+                    auth_method: "api_key".to_string(),
+                    api_provider: Some("firstParty".to_string()),
+                    subscription_type: None,
+                    email: None,
+                })
+            }),
+            None,
+        );
+        let (_status, plan) = slot
+            .verify_legal_gate(&db, dir.path())
+            .await
+            .expect("commercial api_key must be allowed");
+        assert_eq!(plan, "Commercial API");
+        assert!(!hub.is_any_running());
     }
 }

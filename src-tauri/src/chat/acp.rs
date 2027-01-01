@@ -6,16 +6,16 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use seri_core::{
-    find_external_runtime_by_provider_id, format_mid_turn_steering_envelope,
-    is_external_runtime_provider, todo_list_from_messages, AcpError, AcpPermissionOption,
-    AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock, AcpSessionNewParams,
-    AcpSessionUpdate, CodexApprovalDecision, CodexApprovalKind, CodexApprovalPolicy,
-    CodexApprovalRequest, CodexInputBlock, CodexSandboxMode, CodexThreadStartParams,
-    CodexTurnStartParams, ConversationArchive, DeltaCoalescerHandle, DoneReason,
-    ExternalRuntimeDescriptor, ExternalRuntimeProtocol, InterruptRequest, InterruptResponse,
-    MidTurnContextSnapshot, PermissionDecisionKind, SessionTurnGuard, TodoItem, TodoStatus,
-    TrajectoryTurnMeta, TurnEvent, TurnSteeringRegistration, DEFAULT_ACP_REQUEST_TIMEOUT,
-    DEFAULT_CODEX_REQUEST_TIMEOUT,
+    format_mid_turn_steering_envelope, is_external_runtime_provider, todo_list_from_messages,
+    AcpError, AcpPermissionOption, AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock,
+    AcpSessionNewParams, AcpSessionUpdate, ClaudeInboundEvent, ClaudePermissionDecision,
+    ClaudePermissionRequest, ClaudeSpawnOptions, CodexApprovalDecision, CodexApprovalKind,
+    CodexApprovalPolicy, CodexApprovalRequest, CodexInputBlock, CodexSandboxMode,
+    CodexThreadStartParams, CodexTurnStartParams, ConversationArchive, DeltaCoalescerHandle,
+    DoneReason, ExternalRuntimeProtocol, InterruptRequest, InterruptResponse,
+    MidTurnContextSnapshot, OwnedExternalRuntimeDescriptor, PermissionDecisionKind,
+    SessionTurnGuard, TodoItem, TodoStatus, TrajectoryTurnMeta, TurnEvent,
+    TurnSteeringRegistration, DEFAULT_ACP_REQUEST_TIMEOUT, DEFAULT_CODEX_REQUEST_TIMEOUT,
 };
 use seri_providers::{
     classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, CredentialKind,
@@ -126,15 +126,17 @@ pub(super) async fn execute_acp_turn_impl<F>(
 where
     F: FnMut(TurnEvent) + Send + 'static,
 {
-    let descriptor = find_external_runtime_by_provider_id(&input.provider_id).ok_or_else(|| {
-        format!(
-            "Unsupported external runtime provider '{}'.",
-            input.provider_id
-        )
-    })?;
+    let descriptor =
+        ExternalRuntimeHub::resolve_runtime_by_provider_id(&state.db, &input.provider_id)
+            .ok_or_else(|| {
+                format!(
+                    "Unsupported external runtime provider '{}'.",
+                    input.provider_id
+                )
+            })?;
     let account_id = ExternalRuntimeHub::resolve_account_id(
         &state.db,
-        descriptor,
+        &descriptor,
         input.credential_id.as_deref(),
     );
 
@@ -142,7 +144,7 @@ where
         ExternalRuntimeProtocol::AcpStdio => {
             execute_acp_stdio_turn_impl(
                 state,
-                descriptor,
+                &descriptor,
                 account_id,
                 turn_guard,
                 steering_reg,
@@ -157,7 +159,22 @@ where
         ExternalRuntimeProtocol::CodexAppServer => {
             execute_codex_app_server_turn_impl(
                 state,
-                descriptor,
+                &descriptor,
+                account_id,
+                turn_guard,
+                steering_reg,
+                session,
+                project,
+                input,
+                origin,
+                on_event,
+            )
+            .await
+        }
+        ExternalRuntimeProtocol::ClaudeStreamJson => {
+            execute_claude_cli_turn_impl(
+                state,
+                &descriptor,
                 account_id,
                 turn_guard,
                 steering_reg,
@@ -175,7 +192,7 @@ where
 #[allow(clippy::too_many_arguments)]
 async fn execute_acp_stdio_turn_impl<F>(
     state: &AppState,
-    descriptor: &'static ExternalRuntimeDescriptor,
+    descriptor: &OwnedExternalRuntimeDescriptor,
     account_id: String,
     turn_guard: SessionTurnGuard,
     steering_reg: TurnSteeringRegistration,
@@ -212,7 +229,7 @@ where
         .db
         .update_session_route_with_credential(
             &session_id,
-            descriptor.provider_id,
+            &descriptor.provider_id,
             &requested_model_id,
             credential_kind_to_str(seri_providers::CredentialKind::Subscription),
             Some(&account_id),
@@ -231,10 +248,10 @@ where
 
     let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
 
-    let slot = state.acp.acp_slot(descriptor.id, &account_id)?;
+    let slot = state.acp.acp_slot(&state.db, &descriptor.id, &account_id)?;
     let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
 
-    let same_binding = session.acp_agent_id.as_deref() == Some(descriptor.id)
+    let same_binding = session.acp_agent_id.as_deref() == Some(descriptor.id.as_str())
         && session.credential_id.as_deref().unwrap_or(&account_id) == account_id;
     let acp_session_id = match session.acp_session_id.as_deref() {
         Some(existing)
@@ -254,7 +271,7 @@ where
                 .await
                 .map_err(|err| {
                     let msg = format_acp_error(
-                        descriptor.display_name,
+                        &descriptor.display_name,
                         "session/new",
                         &err,
                         &client.stderr_tail(),
@@ -268,7 +285,7 @@ where
                 .update_session_acp_binding(
                     &session_id,
                     SessionRuntimeKind::Acp,
-                    Some(descriptor.id),
+                    Some(&descriptor.id),
                     Some(&created.session_id),
                 )
                 .map_err(|err| err.to_string())?;
@@ -277,12 +294,12 @@ where
     };
 
     if session.runtime_kind != SessionRuntimeKind::Acp
-        || session.acp_agent_id.as_deref() != Some(descriptor.id)
+        || session.acp_agent_id.as_deref() != Some(descriptor.id.as_str())
     {
         let _ = state.db.update_session_acp_binding(
             &session_id,
             SessionRuntimeKind::Acp,
-            Some(descriptor.id),
+            Some(&descriptor.id),
             Some(&acp_session_id),
         );
     }
@@ -333,14 +350,14 @@ where
 
     state.trajectories.ensure_background_writer();
     let acp_model_tier = classify_model_tier(
-        descriptor.provider_id,
+        &descriptor.provider_id,
         &requested_model_id,
         CredentialKind::Subscription,
     );
     let trajectory_meta = TrajectoryTurnMeta {
         session_id: session_id.clone(),
         project_id: session.project_id.clone(),
-        provider_id: descriptor.provider_id.to_string(),
+        provider_id: descriptor.provider_id.clone(),
         model_id: requested_model_id.clone(),
         model_tier: acp_model_tier,
         credential_kind: CredentialKind::Subscription,
@@ -406,6 +423,7 @@ where
         let emit_for_pump = on_event.clone();
         let trajectory_for_pump = state.trajectories.clone();
         let trajectory_meta_for_pump = trajectory_meta.clone();
+        let descriptor_for_pump = descriptor.clone();
 
         let pump_handle = tokio::spawn(async move {
             let mut assistant_text = String::new();
@@ -543,7 +561,7 @@ where
                         }
                         let interrupt_id = Uuid::new_v4().to_string();
                         let interrupt_req = build_interrupt_from_acp_permission(
-                            descriptor,
+                            &descriptor_for_pump,
                             &interrupt_id,
                             &request,
                         );
@@ -589,12 +607,12 @@ where
                         let msg = if stderr_tail.is_empty() {
                             format!(
                                 "{} ACP runtime disconnected unexpectedly.",
-                                descriptor.display_name
+                                descriptor_for_pump.display_name
                             )
                         } else {
                             format!(
                                 "{} ACP runtime disconnected: {stderr_tail}",
-                                descriptor.display_name
+                                descriptor_for_pump.display_name
                             )
                         };
                         let ev = TurnEvent::Error { message: msg };
@@ -766,7 +784,7 @@ where
         }
         Err(err) => {
             let msg = format_acp_error(
-                descriptor.display_name,
+                &descriptor.display_name,
                 "session/prompt",
                 &err,
                 &client.stderr_tail(),
@@ -845,7 +863,7 @@ fn build_acp_prompt_blocks(
 }
 
 fn build_interrupt_from_acp_permission(
-    descriptor: &ExternalRuntimeDescriptor,
+    descriptor: &OwnedExternalRuntimeDescriptor,
     interrupt_id: &str,
     req: &AcpPermissionRequest,
 ) -> InterruptRequest {
@@ -884,7 +902,7 @@ fn build_interrupt_from_acp_permission(
 #[allow(clippy::too_many_arguments)]
 async fn execute_codex_app_server_turn_impl<F>(
     state: &AppState,
-    descriptor: &'static ExternalRuntimeDescriptor,
+    descriptor: &OwnedExternalRuntimeDescriptor,
     account_id: String,
     turn_guard: SessionTurnGuard,
     steering_reg: TurnSteeringRegistration,
@@ -921,7 +939,7 @@ where
         .db
         .update_session_route_with_credential(
             &session_id,
-            descriptor.provider_id,
+            &descriptor.provider_id,
             &requested_model_id,
             credential_kind_to_str(seri_providers::CredentialKind::Subscription),
             Some(&account_id),
@@ -959,7 +977,7 @@ where
     let slot = state.acp.codex_slot(&account_id)?;
     let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
 
-    let same_binding = session.acp_agent_id.as_deref() == Some(descriptor.id)
+    let same_binding = session.acp_agent_id.as_deref() == Some(descriptor.id.as_str())
         && session.credential_id.as_deref().unwrap_or(&account_id) == account_id;
     let thread_id = match session.acp_session_id.as_deref() {
         Some(existing) if same_binding && !existing.trim().is_empty() => {
@@ -1000,7 +1018,7 @@ where
                             .update_session_acp_binding(
                                 &session_id,
                                 SessionRuntimeKind::Acp,
-                                Some(descriptor.id),
+                                Some(&descriptor.id),
                                 Some(&started.thread_id),
                             )
                             .map_err(|err| err.to_string())?;
@@ -1033,7 +1051,7 @@ where
                 .update_session_acp_binding(
                     &session_id,
                     SessionRuntimeKind::Acp,
-                    Some(descriptor.id),
+                    Some(&descriptor.id),
                     Some(&started.thread_id),
                 )
                 .map_err(|err| err.to_string())?;
@@ -1042,12 +1060,12 @@ where
     };
 
     if session.runtime_kind != SessionRuntimeKind::Acp
-        || session.acp_agent_id.as_deref() != Some(descriptor.id)
+        || session.acp_agent_id.as_deref() != Some(descriptor.id.as_str())
     {
         let _ = state.db.update_session_acp_binding(
             &session_id,
             SessionRuntimeKind::Acp,
-            Some(descriptor.id),
+            Some(&descriptor.id),
             Some(&thread_id),
         );
     }
@@ -1065,14 +1083,14 @@ where
 
     state.trajectories.ensure_background_writer();
     let model_tier = classify_model_tier(
-        descriptor.provider_id,
+        &descriptor.provider_id,
         &requested_model_id,
         CredentialKind::Subscription,
     );
     let trajectory_meta = TrajectoryTurnMeta {
         session_id: session_id.clone(),
         project_id: session.project_id.clone(),
-        provider_id: descriptor.provider_id.to_string(),
+        provider_id: descriptor.provider_id.clone(),
         model_id: requested_model_id.clone(),
         model_tier,
         credential_kind: CredentialKind::Subscription,
@@ -1590,6 +1608,453 @@ fn build_interrupt_from_codex_approval(
         allow_project_grant: !is_shell,
         suggested_shell_prefix: None,
     }
+}
+
+fn is_shell_claude_tool(tool_name: &str) -> bool {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    is_shell_tool(&lower)
+        || matches!(
+            lower.as_str(),
+            "bash" | "sh" | "zsh" | "shell" | "terminal" | "execute" | "run_command"
+        )
+}
+
+fn is_readonly_claude_tool(tool_name: &str) -> bool {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "read" | "glob" | "grep" | "ls" | "webfetch" | "websearch" | "read_file" | "list_dir"
+    )
+}
+
+fn build_interrupt_from_claude_permission(
+    interrupt_id: &str,
+    req: &ClaudePermissionRequest,
+) -> InterruptRequest {
+    let is_shell = is_shell_claude_tool(&req.tool_name);
+    let raw_detail = serde_json::to_string_pretty(&req.input)
+        .ok()
+        .unwrap_or_else(|| req.tool_name.clone());
+    let detail = redact_text(&raw_detail).text;
+    InterruptRequest::PermissionApproval {
+        interrupt_id: interrupt_id.to_string(),
+        call_id: format!("claude-perm-{}", req.request_id),
+        tool_name: req.tool_name.clone(),
+        category: if is_shell {
+            "shell".to_string()
+        } else {
+            "claude-cli".to_string()
+        },
+        summary: req
+            .description
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Claude Code CLI requested permission: {}", req.tool_name)),
+        detail,
+        allow_project_grant: !is_shell,
+        suggested_shell_prefix: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_claude_cli_turn_impl<F>(
+    state: &AppState,
+    descriptor: &OwnedExternalRuntimeDescriptor,
+    account_id: String,
+    turn_guard: SessionTurnGuard,
+    steering_reg: TurnSteeringRegistration,
+    session: SessionSummary,
+    project: Project,
+    input: SendChatInput,
+    origin: TurnOriginMeta,
+    on_event: DeltaCoalescerHandle<F>,
+) -> Result<SessionTranscriptView, String>
+where
+    F: FnMut(TurnEvent) + Send + 'static,
+{
+    let session_id = session.id.clone();
+    let cancel = turn_guard.cancel_token();
+    let mut state_guard = SessionStateGuard::enter(state, &session_id, &session.project_id);
+
+    // Enforce Anthropic ToS Legal Gate fail-closed before touching session history or spawning.
+    let slot = state.acp.claude_slot(&account_id)?;
+    let _ = slot.verify_legal_gate(&state.db, &state.data_dir).await?;
+    let _active_guard = slot.enter_turn();
+
+    let trimmed_text = input.text.trim().to_string();
+    let user_parts =
+        build_user_message_parts(state, &session_id, &trimmed_text, &input.attachment_shas)?;
+
+    let mut archive =
+        ConversationArchive::load_from_db(&state.db, &session_id).map_err(|err| err.to_string())?;
+    let should_auto_title = session.agent_name.is_none()
+        && session.title == DEFAULT_SESSION_TITLE
+        && archive.messages.is_empty();
+
+    archive.push(ChatMessage {
+        role: MessageRole::User,
+        parts: user_parts,
+    });
+
+    let requested_model_id = input.model_id.trim().to_string();
+    state
+        .db
+        .update_session_route_with_credential(
+            &session_id,
+            &descriptor.provider_id,
+            &requested_model_id,
+            credential_kind_to_str(seri_providers::CredentialKind::Subscription),
+            Some(&account_id),
+            input.reasoning_effort.map(|e| e.as_str()),
+        )
+        .map_err(|err| err.to_string())?;
+
+    if should_auto_title {
+        if let Some(auto_title) = derive_session_title(&trimmed_text) {
+            let _ = state.db.update_session_title(&session_id, &auto_title);
+        }
+    }
+
+    let cwd_path = resolve_acp_cwd(state, &session, &project)?;
+    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
+    let is_readonly_mode = effective_policy.mode == PermissionMode::ReadOnly;
+
+    let same_binding = session.acp_agent_id.as_deref() == Some(descriptor.id.as_str())
+        && session.credential_id.as_deref().unwrap_or(&account_id) == account_id;
+    let resume_session_id = if same_binding {
+        session
+            .acp_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    } else {
+        None
+    };
+
+    let options = ClaudeSpawnOptions {
+        model: (!requested_model_id.is_empty()).then(|| requested_model_id.clone()),
+        resume_session_id,
+        plan_mode: input.plan_mode,
+        read_only_no_tools: false,
+    };
+    let (client, mut events) =
+        slot.spawn_turn_client(&state.db, &state.data_dir, &cwd_path, &options)?;
+
+    let mut images = Vec::new();
+    for sha in &input.attachment_shas {
+        if let Ok((mime, bytes)) = state.artifacts.read_artifact(&state.db, &session_id, sha) {
+            images.push((mime, BASE64_STANDARD.encode(&bytes)));
+        }
+    }
+
+    state.trajectories.ensure_background_writer();
+    let model_tier = classify_model_tier(
+        &descriptor.provider_id,
+        &requested_model_id,
+        CredentialKind::Subscription,
+    );
+    let trajectory_meta = TrajectoryTurnMeta {
+        session_id: session_id.clone(),
+        project_id: session.project_id.clone(),
+        provider_id: descriptor.provider_id.clone(),
+        model_id: requested_model_id.clone(),
+        model_tier,
+        credential_kind: CredentialKind::Subscription,
+        mode: Some("claude-cli".to_string()),
+    };
+    state.trajectories.record_turn_start(
+        &trajectory_meta,
+        input.plan_mode,
+        input.reasoning_effort.map(|e| e.as_str()),
+        "standard",
+    );
+
+    if let Err(err) = client.send_user_message(&trimmed_text, &images) {
+        client.shutdown();
+        let msg = format!("Failed to send prompt to Claude Code CLI: {err}");
+        slot.set_last_error(Some(msg.clone()));
+        on_event.push(TurnEvent::Error {
+            message: msg.clone(),
+        });
+        state_guard.set_final(SessionAgentState::Error);
+        drop(steering_reg);
+        drop(state_guard);
+        drop(turn_guard);
+        return Err(msg);
+    }
+
+    let started_at = Instant::now();
+    let timeout = input
+        .max_duration_secs
+        .map(|secs| Duration::from_secs(u64::from(secs)))
+        .unwrap_or(ACP_PROMPT_DEFAULT_TIMEOUT);
+    let is_bg = origin.is_background_mailbox;
+
+    let mut assistant_text = String::new();
+    let mut tool_calls: Vec<(String, String, String)> = Vec::new();
+    let mut tool_names: HashMap<String, String> = HashMap::new();
+    let mut tool_results: Vec<(String, String, bool)> = Vec::new();
+    let mut claude_session_id: Option<String> = None;
+    let mut total_input_tokens: u64 = 0;
+    let mut total_output_tokens: u64 = 0;
+    let mut estimated_cost_usd: Option<f64> = None;
+    let mut turn_error: Option<String> = None;
+    let mut aborted = false;
+
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                let _ = client.send_interrupt();
+                aborted = true;
+                break;
+            }
+            () = &mut deadline => {
+                let _ = client.send_interrupt();
+                turn_error = Some(format!(
+                    "Claude Code CLI turn timed out after {}s.",
+                    timeout.as_secs()
+                ));
+                break;
+            }
+            maybe_ev = events.recv() => {
+                let Some(ev) = maybe_ev else {
+                    break;
+                };
+                match ev {
+                    ClaudeInboundEvent::SystemInit(init) => {
+                        if let Some(sid) = init.session_id {
+                            claude_session_id = Some(sid);
+                        }
+                    }
+                    ClaudeInboundEvent::TextDelta { text } => {
+                        assistant_text.push_str(&text);
+                        on_event.push(TurnEvent::TextDelta { text });
+                    }
+                    ClaudeInboundEvent::ReasoningDelta { text } => {
+                        on_event.push(TurnEvent::ReasoningDelta { text });
+                    }
+                    ClaudeInboundEvent::ToolUse { call_id, name, input } => {
+                        let cid = if call_id.is_empty() {
+                            format!("claude-call-{}", Uuid::new_v4())
+                        } else {
+                            call_id
+                        };
+                        let raw_args = serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string());
+                        let args_json = redact_text(&raw_args).text;
+                        if !tool_names.contains_key(&cid) {
+                            tool_names.insert(cid.clone(), name.clone());
+                            tool_calls.push((cid.clone(), name.clone(), args_json.clone()));
+                            let ev = TurnEvent::ToolCall {
+                                call_id: cid,
+                                name,
+                                arguments_json: args_json,
+                            };
+                            state.trajectories.record_turn_event(&trajectory_meta, &ev);
+                            on_event.push(ev);
+                        }
+                    }
+                    ClaudeInboundEvent::ToolResult { call_id, content, is_error } => {
+                        let name = tool_names
+                            .get(&call_id)
+                            .cloned()
+                            .unwrap_or_else(|| "Claude tool".to_string());
+                        let redacted = redact_text(&content).text;
+                        let preview: String = redacted.chars().take(ACP_TOOL_PREVIEW_MAX_CHARS).collect();
+                        tool_results.push((call_id.clone(), preview.clone(), is_error));
+                        let ev = TurnEvent::ToolResult {
+                            call_id,
+                            name,
+                            output_preview: preview,
+                            is_error,
+                        };
+                        state.trajectories.record_turn_event(&trajectory_meta, &ev);
+                        on_event.push(ev);
+                    }
+                    ClaudeInboundEvent::PermissionRequest { request, responder } => {
+                        if is_readonly_mode && !is_readonly_claude_tool(&request.tool_name) {
+                            on_event.push(TurnEvent::Warning {
+                                message: format!(
+                                    "Auto-denied non-read Claude CLI permission '{}' in ReadOnly mode.",
+                                    request.tool_name
+                                ),
+                            });
+                            let _ = responder.respond(ClaudePermissionDecision::Deny {
+                                message: "ReadOnly mode prohibits mutating tools.".to_string(),
+                            });
+                            continue;
+                        }
+                        let interrupt_id = Uuid::new_v4().to_string();
+                        let interrupt_req = build_interrupt_from_claude_permission(&interrupt_id, &request);
+                        state.set_session_agent_state(
+                            &session_id,
+                            &session.project_id,
+                            SessionAgentState::WaitingHuman,
+                        );
+                        on_event.push(TurnEvent::InterruptRequested {
+                            request: interrupt_req.clone(),
+                        });
+                        if is_bg {
+                            state.emit_ui_event(
+                                SESSION_INTERRUPT_REQUESTED_EVENT,
+                                &SessionInterruptPayload {
+                                    session_id: session_id.clone(),
+                                    project_id: session.project_id.clone(),
+                                    request: interrupt_req.clone(),
+                                },
+                            );
+                        }
+
+                        let decision = match state
+                            .interrupts
+                            .request(&session_id, interrupt_req, &cancel)
+                            .await
+                        {
+                            Ok(InterruptResponse::PermissionDecision {
+                                decision:
+                                    PermissionDecisionKind::AllowOnce
+                                    | PermissionDecisionKind::AllowProject
+                                    | PermissionDecisionKind::AllowPrefix,
+                                ..
+                            }) => ClaudePermissionDecision::Allow {
+                                updated_input: None,
+                            },
+                            _ => ClaudePermissionDecision::Deny {
+                                message: "Denied by user in Seri Desktop.".to_string(),
+                            },
+                        };
+
+                        state.set_session_agent_state(
+                            &session_id,
+                            &session.project_id,
+                            SessionAgentState::Working,
+                        );
+                        on_event.push(TurnEvent::InterruptResolved { interrupt_id });
+                        let _ = responder.respond(decision);
+                    }
+                    ClaudeInboundEvent::TurnResult(res) => {
+                        if let Some(sid) = res.session_id {
+                            claude_session_id = Some(sid);
+                        }
+                        total_input_tokens = res.input_tokens;
+                        total_output_tokens = res.output_tokens;
+                        estimated_cost_usd = res.total_cost_usd;
+                        if assistant_text.trim().is_empty() && !res.result_text.trim().is_empty() {
+                            assistant_text = res.result_text.clone();
+                            on_event.push(TurnEvent::TextDelta {
+                                text: res.result_text.clone(),
+                            });
+                        }
+                        if res.is_error {
+                            turn_error = Some(if res.result_text.trim().is_empty() {
+                                "Claude Code CLI reported an error.".to_string()
+                            } else {
+                                res.result_text
+                            });
+                        }
+                        break;
+                    }
+                    ClaudeInboundEvent::TransportClosed { stderr_tail, .. } => {
+                        if assistant_text.trim().is_empty() && turn_error.is_none() {
+                            turn_error = Some(if stderr_tail.is_empty() {
+                                "Claude Code CLI disconnected unexpectedly.".to_string()
+                            } else {
+                                format!("Claude Code CLI disconnected: {stderr_tail}")
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    client.shutdown();
+    drop(steering_reg);
+
+    if let Some(ref sid) = claude_session_id {
+        let _ = state.db.update_session_acp_binding(
+            &session_id,
+            SessionRuntimeKind::Acp,
+            Some(&descriptor.id),
+            Some(sid),
+        );
+    }
+
+    persist_acp_turn_messages(
+        &mut archive,
+        &state.db,
+        &session_id,
+        &assistant_text,
+        &tool_calls,
+        &tool_results,
+    )?;
+
+    let latency_ms = u32::try_from(started_at.elapsed().as_millis()).unwrap_or(u32::MAX);
+    let cost = CostReport {
+        amount_usd: estimated_cost_usd,
+        status: if estimated_cost_usd.is_some() {
+            CostStatus::Estimated
+        } else {
+            CostStatus::Included
+        },
+        source: descriptor.provider_id.clone(),
+    };
+
+    if let Some(err) = turn_error {
+        slot.set_last_error(Some(err.clone()));
+        let err_ev = TurnEvent::Error {
+            message: err.clone(),
+        };
+        state
+            .trajectories
+            .record_turn_event(&trajectory_meta, &err_ev);
+        state.trajectories.flush().await;
+        on_event.push(err_ev);
+        state_guard.set_final(SessionAgentState::Error);
+        drop(state_guard);
+        drop(turn_guard);
+        return Err(err);
+    }
+
+    let reason = if aborted {
+        DoneReason::Aborted
+    } else {
+        DoneReason::NoToolCall
+    };
+    let usage = TokenUsage {
+        input_tokens: total_input_tokens,
+        output_tokens: total_output_tokens,
+        ..Default::default()
+    };
+    let usage_ev = TurnEvent::Usage {
+        usage,
+        cost: cost.clone(),
+        served_provider: descriptor.provider_id.clone(),
+        latency_ms,
+    };
+    let done_ev = TurnEvent::Done {
+        reason,
+        total_usage: usage,
+        total_cost: cost,
+    };
+    state
+        .trajectories
+        .record_turn_event(&trajectory_meta, &usage_ev);
+    state
+        .trajectories
+        .record_turn_event(&trajectory_meta, &done_ev);
+    state.trajectories.flush().await;
+    on_event.push(usage_ev);
+    on_event.push(done_ev);
+    state_guard.set_final(SessionAgentState::Idle);
+    drop(state_guard);
+    drop(turn_guard);
+    build_transcript_view_from_archive(state, &session_id, archive)
 }
 
 fn is_always_allow_option(opt: &AcpPermissionOption) -> bool {
@@ -2196,9 +2661,10 @@ mod tests {
                 options: options_with_both.clone(),
             };
             assert!(is_shell_acp_permission(&req));
-            let antigravity_desc =
-                seri_core::find_external_runtime_by_id(ANTIGRAVITY_ACP_AGENT_ID).unwrap();
-            let interrupt = build_interrupt_from_acp_permission(antigravity_desc, "int-1", &req);
+            let antigravity_desc = seri_core::find_external_runtime_by_id(ANTIGRAVITY_ACP_AGENT_ID)
+                .unwrap()
+                .to_owned_descriptor();
+            let interrupt = build_interrupt_from_acp_permission(&antigravity_desc, "int-1", &req);
             match interrupt {
                 InterruptRequest::PermissionApproval {
                     allow_project_grant,
@@ -2222,9 +2688,10 @@ mod tests {
             options: options_with_both.clone(),
         };
         assert!(!is_shell_acp_permission(&edit_req));
-        let antigravity_desc =
-            seri_core::find_external_runtime_by_id(ANTIGRAVITY_ACP_AGENT_ID).unwrap();
-        match build_interrupt_from_acp_permission(antigravity_desc, "int-2", &edit_req) {
+        let antigravity_desc = seri_core::find_external_runtime_by_id(ANTIGRAVITY_ACP_AGENT_ID)
+            .unwrap()
+            .to_owned_descriptor();
+        match build_interrupt_from_acp_permission(&antigravity_desc, "int-2", &edit_req) {
             InterruptRequest::PermissionApproval {
                 allow_project_grant,
                 ..
@@ -2867,5 +3334,219 @@ mod tests {
 
         server_task.await.unwrap();
         state.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn claude_cli_turn_enforces_legal_gate_and_streams_with_interrupt_gate() {
+        let (_dir, state) = make_test_state();
+        let project = state.db.get_project("general").unwrap().unwrap();
+        let session = state
+            .db
+            .create_session(seri_storage::models::CreateSessionInput {
+                project_id: project.id.clone(),
+                title: Some("Claude CLI Test".to_string()),
+            })
+            .unwrap();
+
+        // 1. Consumer OAuth (claude.ai / max) must be blocked fail-closed.
+        state.acp.set_claude_test_hooks(
+            crate::acp::DEFAULT_RUNTIME_ACCOUNT_ID,
+            Arc::new(|| {
+                Ok(seri_core::ClaudeAuthStatus {
+                    logged_in: true,
+                    auth_method: "claude.ai".to_string(),
+                    api_provider: Some("firstParty".to_string()),
+                    subscription_type: Some("max".to_string()),
+                    email: Some("user@example.com".to_string()),
+                })
+            }),
+            None,
+        );
+
+        let blocked_err = execute_session_turn_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Hello Claude".to_string(),
+                provider_id: seri_core::CLAUDE_CLI_PROVIDER_ID.to_string(),
+                model_id: "claude-sonnet-4-6".to_string(),
+                credential_kind: seri_providers::CredentialKind::Subscription,
+                credential_id: None,
+                reasoning_effort: None,
+                context_window: None,
+                speed_mode: None,
+                plan_mode: false,
+                attachment_shas: Vec::new(),
+                max_duration_secs: Some(30),
+            },
+            TurnOriginMeta::default(),
+            |_| {},
+        )
+        .await
+        .expect_err("consumer Max subscription must fail closed");
+        assert!(blocked_err.contains("Terms of Service"));
+        assert!(!state.acp.is_any_running());
+
+        // 2. Commercial API key must succeed, bridge InterruptGate (with allow_project_grant=false on Bash),
+        //    and leave zero idle processes.
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+        let pair = Arc::new(std::sync::Mutex::new(Some((client_read, client_write))));
+        state.acp.set_claude_test_hooks(
+            crate::acp::DEFAULT_RUNTIME_ACCOUNT_ID,
+            Arc::new(|| {
+                Ok(seri_core::ClaudeAuthStatus {
+                    logged_in: true,
+                    auth_method: "api_key".to_string(),
+                    api_provider: Some("firstParty".to_string()),
+                    subscription_type: None,
+                    email: None,
+                })
+            }),
+            Some(Arc::new(move || {
+                let (r, w) = pair.lock().unwrap().take().expect("one-shot mock claude");
+                Ok(seri_core::ClaudeStreamJsonClient::from_io(
+                    r,
+                    w,
+                    seri_core::StderrRingBuffer::default(),
+                ))
+            })),
+        );
+
+        let server_task = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            async fn send(w: &mut tokio::io::DuplexStream, v: serde_json::Value) {
+                let mut line = serde_json::to_string(&v).unwrap();
+                line.push('\n');
+                w.write_all(line.as_bytes()).await.unwrap();
+                w.flush().await.unwrap();
+            }
+            let mut lines = BufReader::new(server_read).lines();
+
+            send(
+                &mut server_write,
+                json!({
+                    "type": "system",
+                    "subtype": "init",
+                    "session_id": "claude-sess-42",
+                    "model": "claude-sonnet-4-6"
+                }),
+            )
+            .await;
+
+            let user_line: serde_json::Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(user_line["type"], "user");
+
+            send(
+                &mut server_write,
+                json!({
+                    "type": "control_request",
+                    "request_id": "req-bash-1",
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "Bash",
+                        "input": { "command": "echo ok" }
+                    }
+                }),
+            )
+            .await;
+
+            let reply: serde_json::Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(reply["response"]["response"]["behavior"], "allow");
+
+            send(
+                &mut server_write,
+                json!({
+                    "type": "stream_event",
+                    "event": {
+                        "type": "content_block_delta",
+                        "delta": { "type": "text_delta", "text": "Claude CLI commercial check passed." }
+                    }
+                }),
+            )
+            .await;
+
+            send(
+                &mut server_write,
+                json!({
+                    "type": "result",
+                    "subtype": "success",
+                    "session_id": "claude-sess-42",
+                    "is_error": false,
+                    "result": "Claude CLI commercial check passed.",
+                    "total_cost_usd": 0.005,
+                    "usage": { "input_tokens": 100, "output_tokens": 25 }
+                }),
+            )
+            .await;
+        });
+
+        let state_for_approve = state.clone();
+        let sid_for_approve = session.id.clone();
+        let transcript = execute_session_turn_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Verify commercial Claude CLI".to_string(),
+                provider_id: seri_core::CLAUDE_CLI_PROVIDER_ID.to_string(),
+                model_id: "claude-sonnet-4-6".to_string(),
+                credential_kind: seri_providers::CredentialKind::Subscription,
+                credential_id: None,
+                reasoning_effort: None,
+                context_window: None,
+                speed_mode: None,
+                plan_mode: false,
+                attachment_shas: Vec::new(),
+                max_duration_secs: Some(30),
+            },
+            TurnOriginMeta::default(),
+            move |ev| {
+                if let TurnEvent::InterruptRequested {
+                    request:
+                        InterruptRequest::PermissionApproval {
+                            interrupt_id,
+                            allow_project_grant,
+                            ..
+                        },
+                } = ev
+                {
+                    assert!(
+                        !allow_project_grant,
+                        "Claude Bash tool must never allow permanent grant"
+                    );
+                    let approve_state = state_for_approve.clone();
+                    let approve_sid = sid_for_approve.clone();
+                    let iid = interrupt_id.clone();
+                    tokio::spawn(async move {
+                        let _ = resolve_interrupt_impl(
+                            &approve_state,
+                            &approve_sid,
+                            &iid,
+                            InterruptResponse::PermissionDecision {
+                                decision: PermissionDecisionKind::AllowOnce,
+                                granted_prefix: None,
+                                note: None,
+                            },
+                        )
+                        .await;
+                    });
+                }
+            },
+        )
+        .await
+        .expect("commercial Claude CLI turn succeeded");
+
+        assert_eq!(
+            transcript.session.model_provider.as_deref(),
+            Some(seri_core::CLAUDE_CLI_PROVIDER_ID)
+        );
+        assert_eq!(
+            transcript.session.acp_session_id.as_deref(),
+            Some("claude-sess-42")
+        );
+        assert!(!state.acp.is_any_running());
+        server_task.await.unwrap();
     }
 }

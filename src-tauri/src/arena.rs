@@ -1666,37 +1666,56 @@ async fn run_single_acp_lane(
         (_, None) => state.data_dir.clone(),
     };
 
-    let desc = match seri_core::find_external_runtime_by_provider_id(&spec.provider_id) {
-        Some(d) => d,
-        None => {
-            if let Some(dir) = shadow_dir.take() {
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = std::fs::remove_dir_all(&dir);
-                })
-                .await;
+    let desc =
+        match ExternalRuntimeHub::resolve_runtime_by_provider_id(&state.db, &spec.provider_id) {
+            Some(d) => d,
+            None => {
+                if let Some(dir) = shadow_dir.take() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = std::fs::remove_dir_all(&dir);
+                    })
+                    .await;
+                }
+                return fail(format!(
+                    "Unknown external runtime provider '{}'.",
+                    spec.provider_id
+                ));
             }
-            return fail(format!(
-                "Unknown external runtime provider '{}'.",
-                spec.provider_id
-            ));
-        }
-    };
+        };
     let account_id =
-        ExternalRuntimeHub::resolve_account_id(&state.db, desc, spec.credential_id.as_deref());
+        ExternalRuntimeHub::resolve_account_id(&state.db, &desc, spec.credential_id.as_deref());
 
-    if desc.protocol == seri_core::ExternalRuntimeProtocol::CodexAppServer {
+    if matches!(
+        desc.protocol,
+        seri_core::ExternalRuntimeProtocol::CodexAppServer
+            | seri_core::ExternalRuntimeProtocol::ClaudeStreamJson
+    ) {
         let is_readonly = isolation == IsolationLevel::SharedReadOnly;
-        let codex_res = run_codex_mode_turn(
-            state,
-            &account_id,
-            &effective_cwd,
-            &spec.model_id,
-            prompt,
-            is_readonly,
-            ARENA_ACP_TURN_TIMEOUT,
-            cancel.clone(),
-        )
-        .await;
+        let codex_res = if desc.protocol == seri_core::ExternalRuntimeProtocol::CodexAppServer {
+            run_codex_mode_turn(
+                state,
+                &account_id,
+                &effective_cwd,
+                &spec.model_id,
+                prompt,
+                is_readonly,
+                ARENA_ACP_TURN_TIMEOUT,
+                cancel.clone(),
+            )
+            .await
+        } else {
+            crate::mode_runner::run_claude_cli_mode_turn(
+                state,
+                &account_id,
+                &effective_cwd,
+                &spec.model_id,
+                prompt,
+                is_readonly,
+                ARENA_ACP_TURN_TIMEOUT,
+                cancel.clone(),
+            )
+            .await
+        };
         if let (Some(ref root), Some(ref dir)) = (&primary_root, &shadow_dir) {
             let overlay_capture = Arc::clone(&overlay);
             let root_owned = root.to_path_buf();
@@ -1753,7 +1772,7 @@ async fn run_single_acp_lane(
         };
     }
 
-    let slot = match state.acp.acp_slot(desc.id, &account_id) {
+    let slot = match state.acp.acp_slot(&state.db, &desc.id, &account_id) {
         Ok(s) => s,
         Err(err) => {
             if let Some(dir) = shadow_dir.take() {
@@ -1797,7 +1816,7 @@ async fn run_single_acp_lane(
                 .await;
             }
             let msg = format_acp_error(
-                desc.display_name,
+                &desc.display_name,
                 "session/new",
                 &err,
                 &client.stderr_tail(),
@@ -2112,7 +2131,7 @@ async fn run_single_acp_lane(
         }
         Err(err) => {
             let msg = format_acp_error(
-                desc.display_name,
+                &desc.display_name,
                 "session/prompt",
                 &err,
                 &client.stderr_tail(),

@@ -217,8 +217,15 @@ export function NewAgentSessionModal() {
                 label="Isolated Git Worktree"
                 text={
                   canUseWorktree
-                    ? chosenModel?.providerId === "antigravity-acp"
-                      ? "Recommended for Google Antigravity (ACP) sessions for guaranteed git rollback."
+                    ? chosenModel &&
+                      (chosenModel.providerId === "antigravity-acp" ||
+                        chosenModel.providerId === "gemini-acp" ||
+                        chosenModel.providerId === "kiro-acp" ||
+                        chosenModel.providerId === "qwen-acp" ||
+                        chosenModel.providerId === "opencode-acp" ||
+                        chosenModel.providerId === "claude-cli" ||
+                        chosenModel.providerId.startsWith("custom-acp:"))
+                      ? "Recommended for external CLI/ACP agent sessions for guaranteed git rollback."
                       : "Edits a dedicated branch without touching the base working tree."
                     : "Attach a git folder to this project to enable worktrees."
                 }

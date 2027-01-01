@@ -213,6 +213,37 @@ export const createModelsSlice: SliceCreator<ModelsSlice> = (ctx) => {
       }
     },
 
+    async testCustomAcpAgent(input) {
+      return client.testCustomAcpAgent(input);
+    },
+
+    async addCustomAcpAgent(input) {
+      set({ externalRuntimesLoading: true });
+      try {
+        const added = await client.addCustomAcpAgent(input);
+        const externalRuntimes = await client.listExternalRuntimes();
+        set({ externalRuntimes, externalRuntimesLoading: false });
+        await syncCatalogAndSelection(false);
+        return added;
+      } catch (err) {
+        set({ externalRuntimesLoading: false });
+        throw err;
+      }
+    },
+
+    async removeCustomAcpAgent(runtimeId) {
+      set({ externalRuntimesLoading: true });
+      try {
+        const externalRuntimes = await client.removeCustomAcpAgent(runtimeId);
+        set({ externalRuntimes, externalRuntimesLoading: false });
+        await syncCatalogAndSelection(false);
+        return externalRuntimes;
+      } catch (err) {
+        set({ externalRuntimesLoading: false });
+        throw err;
+      }
+    },
+
     async refreshCredentialAccounts() {
       set({ credentialAccountsLoading: true });
       try {

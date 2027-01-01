@@ -38,6 +38,21 @@ export function formatProviderBadge(m: AvailableModelOption): string {
   if (m.providerId === "antigravity-acp") {
     return "Antigravity";
   }
+  if (m.providerId === "gemini-acp") {
+    return "Gemini CLI";
+  }
+  if (m.providerId === "kiro-acp") {
+    return "Kiro";
+  }
+  if (m.providerId === "qwen-acp") {
+    return "Qwen Code";
+  }
+  if (m.providerId === "opencode-acp") {
+    return "OpenCode";
+  }
+  if (m.providerId === "claude-cli") {
+    return "Claude CLI";
+  }
   if (m.accountLabel) {
     return `${m.providerId} · ${m.accountLabel}`;
   }

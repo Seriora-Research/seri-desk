@@ -1947,12 +1947,16 @@ async fn run_acp_persistent_cycle(
     };
 
     let outcome = async {
-        let desc = seri_core::find_external_runtime_by_provider_id(&spec.provider_id)
+        let desc = ExternalRuntimeHub::resolve_runtime_by_provider_id(&state.db, &spec.provider_id)
             .ok_or_else(|| format!("Unknown external runtime provider '{}'.", spec.provider_id))?;
         let account_id =
-            ExternalRuntimeHub::resolve_account_id(&state.db, desc, spec.credential_id.as_deref());
+            ExternalRuntimeHub::resolve_account_id(&state.db, &desc, spec.credential_id.as_deref());
 
-        if desc.protocol == seri_core::ExternalRuntimeProtocol::CodexAppServer {
+        if matches!(
+            desc.protocol,
+            seri_core::ExternalRuntimeProtocol::CodexAppServer
+                | seri_core::ExternalRuntimeProtocol::ClaudeStreamJson
+        ) {
             let is_readonly = isolation == IsolationLevel::SharedReadOnly;
             let codex_prompt = format!(
                 "Goal: {}\n\n{cycle_overlay_prompt}\n\nExecute Cycle {cycle_index}/{} inside {}. Summarize your concrete progress and verification findings.",
@@ -1960,17 +1964,31 @@ async fn run_acp_persistent_cycle(
                 run.max_cycles,
                 effective_cwd.display()
             );
-            let out = run_codex_mode_turn(
-                state,
-                &account_id,
-                &effective_cwd,
-                &spec.model_id,
-                &codex_prompt,
-                is_readonly,
-                PERSISTENT_ACP_CYCLE_TIMEOUT,
-                cancel,
-            )
-            .await?;
+            let out = if desc.protocol == seri_core::ExternalRuntimeProtocol::CodexAppServer {
+                run_codex_mode_turn(
+                    state,
+                    &account_id,
+                    &effective_cwd,
+                    &spec.model_id,
+                    &codex_prompt,
+                    is_readonly,
+                    PERSISTENT_ACP_CYCLE_TIMEOUT,
+                    cancel,
+                )
+                .await?
+            } else {
+                crate::mode_runner::run_claude_cli_mode_turn(
+                    state,
+                    &account_id,
+                    &effective_cwd,
+                    &spec.model_id,
+                    &codex_prompt,
+                    is_readonly,
+                    PERSISTENT_ACP_CYCLE_TIMEOUT,
+                    cancel,
+                )
+                .await?
+            };
             return Ok(CycleTurnOutput {
                 final_text: out.text.trim().to_string(),
                 input_tokens: out.input_tokens,
@@ -1979,7 +1997,7 @@ async fn run_acp_persistent_cycle(
             });
         }
 
-        let slot = state.acp.acp_slot(desc.id, &account_id)?;
+        let slot = state.acp.acp_slot(&state.db, &desc.id, &account_id)?;
         let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
         let created = client
             .session_new(
@@ -1992,7 +2010,7 @@ async fn run_acp_persistent_cycle(
             .await
             .map_err(|err| {
                 format_acp_error(
-                    desc.display_name,
+                    &desc.display_name,
                     "session/new",
                     &err,
                     &client.stderr_tail(),
@@ -2184,7 +2202,7 @@ async fn run_acp_persistent_cycle(
             Ok(res) => res,
             Err(err) => {
                 let msg = format_acp_error(
-                    desc.display_name,
+                    &desc.display_name,
                     "session/prompt",
                     &err,
                     &client.stderr_tail(),

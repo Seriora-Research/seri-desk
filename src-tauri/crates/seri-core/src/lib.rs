@@ -1,6 +1,7 @@
 //! Agent loop, compaction, interrupt gate, subagents, plan mode, and scheduler for Seri.
 
 pub mod acp;
+pub mod claude_cli;
 pub mod coalescer;
 pub mod codex_app_server;
 pub mod compaction;
@@ -34,6 +35,14 @@ pub use acp::{
     AcpSpawnSpec, StderrRingBuffer, ACP_PROTOCOL_VERSION, DEFAULT_ACP_REQUEST_TIMEOUT,
     SERI_ACP_CLIENT_NAME,
 };
+pub use claude_cli::{
+    build_claude_spawn_args, discover_claude_models_from_init, evaluate_claude_legal_gate,
+    parse_claude_auth_status, probe_claude_auth_status, ClaudeAuthStatus, ClaudeError,
+    ClaudeInboundEvent, ClaudeInitInfo, ClaudeLegalGateDecision, ClaudeModelInfo,
+    ClaudePermissionDecision, ClaudePermissionRequest, ClaudePermissionResponder,
+    ClaudeSpawnOptions, ClaudeStreamJsonClient, ClaudeTurnResult, DEFAULT_CLAUDE_AUTH_TIMEOUT,
+    DEFAULT_CLAUDE_DISCOVERY_TIMEOUT,
+};
 pub use coalescer::{DeltaCoalescer, DeltaCoalescerHandle, DEFAULT_DELTA_COALESCE_WINDOW};
 pub use codex_app_server::{
     CodexAccountInfo, CodexAppServerClient, CodexApprovalDecision, CodexApprovalKind,
@@ -64,11 +73,16 @@ pub use coordinator::{
 pub use error::CoreError;
 pub use events::{DenialKind, DoneReason, TurnEvent};
 pub use external_runtime::{
-    find_external_runtime_by_id, find_external_runtime_by_provider_id,
-    is_external_runtime_provider, ExternalRuntimeDescriptor, ExternalRuntimeProtocol,
-    ProfileIsolationMode, ANTIGRAVITY_PROVIDER_ID, ANTIGRAVITY_RUNTIME_ID,
-    BUILTIN_EXTERNAL_RUNTIMES, CODEX_PROVIDER_ID, CODEX_RUNTIME_ID, GROK_BUILD_PROVIDER_ID,
-    GROK_BUILD_RUNTIME_ID,
+    derive_custom_acp_slug, find_external_runtime_by_id, find_external_runtime_by_provider_id,
+    is_external_runtime_provider, is_valid_custom_acp_id, validate_custom_acp_args,
+    validate_custom_acp_command, validate_isolation_env_var, CustomAcpAgentRecord,
+    ExternalRuntimeDescriptor, ExternalRuntimeProtocol, OwnedExternalRuntimeDescriptor,
+    OwnedProfileIsolationMode, ProfileIsolationMode, ANTIGRAVITY_PROVIDER_ID,
+    ANTIGRAVITY_RUNTIME_ID, BUILTIN_EXTERNAL_RUNTIMES, CLAUDE_CLI_PROVIDER_ID,
+    CLAUDE_CLI_RUNTIME_ID, CODEX_PROVIDER_ID, CODEX_RUNTIME_ID, CUSTOM_ACP_PREFIX,
+    GEMINI_CLI_PROVIDER_ID, GEMINI_CLI_RUNTIME_ID, GROK_BUILD_PROVIDER_ID, GROK_BUILD_RUNTIME_ID,
+    KIRO_PROVIDER_ID, KIRO_RUNTIME_ID, OPENCODE_PROVIDER_ID, OPENCODE_RUNTIME_ID,
+    QWEN_CODE_PROVIDER_ID, QWEN_CODE_RUNTIME_ID,
 };
 pub use harness::{
     build_loop_break_message, build_recovery_hint, classify_tool_failure,

@@ -3626,13 +3626,15 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
         .unwrap();
 
     // Seed official Codex App-Server binary + two distinct isolated accounts: Work and Personal.
-    let codex_desc = find_external_runtime_by_id(CODEX_RUNTIME_ID).unwrap();
+    let codex_desc = find_external_runtime_by_id(CODEX_RUNTIME_ID)
+        .unwrap()
+        .to_owned_descriptor();
     let fake_codex = tmp.path().join("codex-fake-cli.cmd");
     std::fs::write(&fake_codex, "@echo off\r\n").unwrap();
     state
         .db
         .set_setting(
-            codex_desc.setting_binary_path_key,
+            &codex_desc.setting_binary_path_key,
             &serde_json::Value::String(fake_codex.to_string_lossy().into_owned()),
         )
         .unwrap();
@@ -3641,7 +3643,7 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
     let sub_personal_id = "sub-personal".to_string();
     crate::acp::ExternalRuntimeHub::upsert_profile(
         &state.db,
-        codex_desc,
+        &codex_desc,
         crate::acp::ExternalRuntimeProfileRecord {
             id: sub_work_id.clone(),
             runtime_id: codex_desc.id.to_string(),
@@ -3657,10 +3659,10 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
     .unwrap();
     crate::acp::ExternalRuntimeHub::upsert_profile(
         &state.db,
-        codex_desc,
+        &codex_desc,
         crate::acp::ExternalRuntimeProfileRecord {
             id: sub_personal_id.clone(),
-            runtime_id: codex_desc.id.to_string(),
+            runtime_id: codex_desc.id.clone(),
             label: "Personal".to_string(),
             use_default_home: false,
             is_default: false,
@@ -3786,10 +3788,10 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
     //    NEVER falling back to sub-work or metered OpenAI API key!
     crate::acp::ExternalRuntimeHub::upsert_profile(
         &state.db,
-        codex_desc,
+        &codex_desc,
         crate::acp::ExternalRuntimeProfileRecord {
             id: sub_personal_id.clone(),
-            runtime_id: codex_desc.id.to_string(),
+            runtime_id: codex_desc.id.clone(),
             label: "Personal".to_string(),
             use_default_home: false,
             is_default: false,

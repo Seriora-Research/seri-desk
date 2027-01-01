@@ -6,12 +6,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_core::{
-    find_external_runtime_by_provider_id, is_external_runtime_provider, AcpPermissionOption,
-    AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock, AcpSessionNewParams,
-    AcpSessionUpdate, CodexApprovalDecision, CodexApprovalPolicy, CodexInputBlock,
-    CodexSandboxMode, CodexThreadStartParams, CodexTurnStartParams, ConversationArchive,
-    ExternalRuntimeProtocol, IsolationLevel, ModeProgressEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
-    DEFAULT_CODEX_REQUEST_TIMEOUT,
+    is_external_runtime_provider, AcpPermissionOption, AcpPermissionOutcome, AcpPermissionRequest,
+    AcpPromptBlock, AcpSessionNewParams, AcpSessionUpdate, ClaudeInboundEvent,
+    ClaudePermissionDecision, ClaudeSpawnOptions, CodexApprovalDecision, CodexApprovalPolicy,
+    CodexInputBlock, CodexSandboxMode, CodexThreadStartParams, CodexTurnStartParams,
+    ConversationArchive, ExternalRuntimeProtocol, IsolationLevel, ModeProgressEvent,
+    DEFAULT_ACP_REQUEST_TIMEOUT, DEFAULT_CODEX_REQUEST_TIMEOUT,
 };
 use seri_providers::{
     ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort, ToolDefinition,
@@ -320,6 +320,107 @@ pub(crate) async fn run_codex_mode_turn(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_claude_cli_mode_turn(
+    state: &AppState,
+    account_id: &str,
+    cwd: &Path,
+    model_id: &str,
+    prompt_text: &str,
+    readonly: bool,
+    timeout: Duration,
+    cancel: CancellationToken,
+) -> Result<ExternalModeTurnOutput, String> {
+    let slot = state.acp.claude_slot(account_id)?;
+    let _ = slot.verify_legal_gate(&state.db, &state.data_dir).await?;
+    let _active_guard = slot.enter_turn();
+
+    let options = ClaudeSpawnOptions {
+        model: (!model_id.trim().is_empty()).then(|| model_id.trim().to_string()),
+        resume_session_id: None,
+        plan_mode: false,
+        read_only_no_tools: readonly,
+    };
+    let (client, mut events) = slot.spawn_turn_client(&state.db, &state.data_dir, cwd, &options)?;
+    client
+        .send_user_message(prompt_text, &[])
+        .map_err(|err| err.to_string())?;
+
+    let mut text = String::new();
+    let mut input_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+
+    let outcome: Result<(), String> = loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                let _ = client.send_interrupt();
+                break Err("Claude Code CLI turn cancelled.".to_string());
+            }
+            () = &mut deadline => {
+                let _ = client.send_interrupt();
+                break Err(format!("Claude Code CLI turn timed out after {}s.", timeout.as_secs()));
+            }
+            maybe_ev = events.recv() => {
+                let Some(ev) = maybe_ev else {
+                    break Ok(());
+                };
+                match ev {
+                    ClaudeInboundEvent::TextDelta { text: chunk } => text.push_str(&chunk),
+                    ClaudeInboundEvent::PermissionRequest { responder, .. } => {
+                        let decision = if readonly {
+                            ClaudePermissionDecision::Deny {
+                                message: "Read-only mode prohibits tool mutation.".to_string(),
+                            }
+                        } else {
+                            ClaudePermissionDecision::Allow { updated_input: None }
+                        };
+                        let _ = responder.respond(decision);
+                    }
+                    ClaudeInboundEvent::TurnResult(res) => {
+                        input_tokens = res.input_tokens;
+                        output_tokens = res.output_tokens;
+                        if text.trim().is_empty() && !res.result_text.trim().is_empty() {
+                            text = res.result_text;
+                        }
+                        if res.is_error {
+                            break Err(if text.trim().is_empty() {
+                                "Claude Code CLI reported an error.".to_string()
+                            } else {
+                                text.clone()
+                            });
+                        }
+                        break Ok(());
+                    }
+                    ClaudeInboundEvent::TransportClosed { stderr_tail, .. } => {
+                        if text.trim().is_empty() {
+                            let msg = if stderr_tail.is_empty() {
+                                "Claude Code CLI disconnected unexpectedly.".to_string()
+                            } else {
+                                format!("Claude Code CLI disconnected: {stderr_tail}")
+                            };
+                            break Err(msg);
+                        }
+                        break Ok(());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
+
+    client.shutdown();
+    outcome?;
+
+    Ok(ExternalModeTurnOutput {
+        text,
+        input_tokens,
+        output_tokens,
+    })
+}
+
 pub(crate) async fn run_acp_single_prompt(
     state: &AppState,
     provider_id: &str,
@@ -328,9 +429,9 @@ pub(crate) async fn run_acp_single_prompt(
     prompt_text: &str,
     cancel: CancellationToken,
 ) -> Result<String, String> {
-    let desc = find_external_runtime_by_provider_id(provider_id)
+    let desc = ExternalRuntimeHub::resolve_runtime_by_provider_id(&state.db, provider_id)
         .ok_or_else(|| format!("Unknown external runtime provider '{provider_id}'."))?;
-    let account_id = ExternalRuntimeHub::resolve_account_id(&state.db, desc, credential_id);
+    let account_id = ExternalRuntimeHub::resolve_account_id(&state.db, &desc, credential_id);
 
     let judge_dir = state
         .data_dir
@@ -351,9 +452,21 @@ pub(crate) async fn run_acp_single_prompt(
         )
         .await
         .map(|out| out.text),
+        ExternalRuntimeProtocol::ClaudeStreamJson => run_claude_cli_mode_turn(
+            state,
+            &account_id,
+            &judge_dir,
+            model_id,
+            prompt_text,
+            true,
+            MODE_ACP_SINGLE_PROMPT_TIMEOUT,
+            cancel,
+        )
+        .await
+        .map(|out| out.text),
         ExternalRuntimeProtocol::AcpStdio => {
             async {
-                let slot = state.acp.acp_slot(desc.id, &account_id)?;
+                let slot = state.acp.acp_slot(&state.db, &desc.id, &account_id)?;
                 let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
                 let created = client
                     .session_new(
@@ -366,7 +479,7 @@ pub(crate) async fn run_acp_single_prompt(
                     .await
                     .map_err(|err| {
                         format_acp_error(
-                            desc.display_name,
+                            &desc.display_name,
                             "session/new",
                             &err,
                             &client.stderr_tail(),
@@ -430,7 +543,7 @@ pub(crate) async fn run_acp_single_prompt(
                     .map_err(|err| format!("ACP judge stream task failed: {err}"))?;
                 prompt_res.map_err(|err| {
                     format_acp_error(
-                        desc.display_name,
+                        &desc.display_name,
                         "session/prompt",
                         &err,
                         &client.stderr_tail(),

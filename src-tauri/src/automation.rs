@@ -348,17 +348,19 @@ fn subscription_available_for_route(
     provider_id: &str,
     credential_id: Option<&str>,
 ) -> bool {
-    let Some(desc) = seri_core::find_external_runtime_by_provider_id(provider_id) else {
+    let Some(desc) =
+        crate::acp::ExternalRuntimeHub::resolve_runtime_by_provider_id(&state.db, provider_id)
+    else {
         return false;
     };
-    if crate::acp::ExternalRuntimeHub::resolve_binary_path(&state.db, desc)
+    if crate::acp::ExternalRuntimeHub::resolve_binary_path(&state.db, &desc)
         .ok()
         .flatten()
         .is_none()
     {
         return false;
     }
-    let profiles = crate::acp::ExternalRuntimeHub::list_profiles_for(&state.db, desc);
+    let profiles = crate::acp::ExternalRuntimeHub::list_profiles_for(&state.db, &desc);
     if let Some(cid) = credential_id.map(str::trim).filter(|s| !s.is_empty()) {
         return profiles.iter().any(|p| p.id == cid && p.authenticated);
     }
@@ -2898,19 +2900,21 @@ mod tests {
         );
 
         // 2. CLI binary configured, but account profile is NOT authenticated -> must still fail CLOSED.
-        let desc = find_external_runtime_by_id(GROK_BUILD_RUNTIME_ID).unwrap();
+        let desc = find_external_runtime_by_id(GROK_BUILD_RUNTIME_ID)
+            .unwrap()
+            .to_owned_descriptor();
         let fake_cli = dir.path().join("grok-fake-cli.cmd");
         std::fs::write(&fake_cli, "@echo off\r\n").unwrap();
         state
             .db
             .set_setting(
-                desc.setting_binary_path_key,
+                &desc.setting_binary_path_key,
                 &serde_json::Value::String(fake_cli.to_string_lossy().into_owned()),
             )
             .unwrap();
         crate::acp::ExternalRuntimeHub::upsert_profile(
             &state.db,
-            desc,
+            &desc,
             crate::acp::ExternalRuntimeProfileRecord {
                 id: "default".to_string(),
                 runtime_id: desc.id.to_string(),
@@ -2939,10 +2943,10 @@ mod tests {
         // 3. Authenticated official runtime profile -> succeeds using Subscription (never ApiKey).
         crate::acp::ExternalRuntimeHub::upsert_profile(
             &state.db,
-            desc,
+            &desc,
             crate::acp::ExternalRuntimeProfileRecord {
                 id: "default".to_string(),
-                runtime_id: desc.id.to_string(),
+                runtime_id: desc.id.clone(),
                 label: "Personal".to_string(),
                 use_default_home: true,
                 is_default: true,
