@@ -287,6 +287,13 @@ export const commands = {
 	pairWithComputer: (inviteCode: string, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("pair_with_computer", { inviteCode }, options),
 	listTrustedP2pPeers: (options?: InvokeOptions) => __TAURI_INVOKE<TrustedPeerRecord_Serialize[]>("list_trusted_p2p_peers", undefined, options),
 	removeTrustedP2pPeer: (nodeId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("remove_trusted_p2p_peer", { nodeId }, options),
+	getExecutionEnvironments: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ExecutionEnvironmentsView_Serialize>("get_execution_environments", { projectId }, options),
+	refreshMeshCapabilities: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ExecutionEnvironmentsView_Serialize>("refresh_mesh_capabilities", { projectId }, options),
+	updateSessionExecutionTarget: (sessionId: string, input: UpdateSessionExecutionTargetInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExecutionTargetUpdateOutcome_Serialize>("update_session_execution_target", { sessionId, input }, options),
+	forkSessionToEnvironment: (sessionId: string, targetDeviceId: string | null, isolationMode: WorkspaceIsolationMode | null, newTitle: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("fork_session_to_environment", { sessionId, targetDeviceId, isolationMode, newTitle }, options),
+	switchLocalGitBranch: (projectId: string, branch: string, options?: InvokeOptions) => __TAURI_INVOKE<SwitchLocalGitBranchResult_Serialize>("switch_local_git_branch", { projectId, branch }, options),
+	meshFetchProjectFile: (deviceId: string, projectId: string, relativePath: string, maxBytes: number | null, options?: InvokeOptions) => __TAURI_INVOKE<MeshFetchedFile>("mesh_fetch_project_file", { deviceId, projectId, relativePath, maxBytes }, options),
+	meshProxyLocalModel: (deviceId: string, endpointId: string | null, path: string, bodyJson: string, options?: InvokeOptions) => __TAURI_INVOKE<MeshProxyLocalModelResponse>("mesh_proxy_local_model", { deviceId, endpointId, path, bodyJson }, options),
 };
 
 /* Types */
@@ -1643,6 +1650,56 @@ export type EnqueueChatMessageInput_Serialize = {
 	attachmentShas: string[],
 };
 
+export type ExecutionEnvironmentOption = ExecutionEnvironmentOption_Serialize | ExecutionEnvironmentOption_Deserialize;
+
+export type ExecutionEnvironmentOption_Deserialize = {
+	/**  Canonical `sync_device_state.device_id` (or peer `node_id` fallback before first capability exchange). */
+	deviceId: string,
+	nodeId?: string | null,
+	name: string,
+	isLocal: boolean,
+	online: boolean,
+	os: MeshOsKind,
+	role: MeshNodeRole,
+	gpuSummary?: string | null,
+	localModels?: string[],
+	hasLocalRoot: boolean,
+	gitState?: NodeProjectGitState_Deserialize | null,
+	lastSeenMs?: number | null,
+};
+
+export type ExecutionEnvironmentOption_Serialize = {
+	/**  Canonical `sync_device_state.device_id` (or peer `node_id` fallback before first capability exchange). */
+	deviceId: string,
+	nodeId: string | null,
+	name: string,
+	isLocal: boolean,
+	online: boolean,
+	os: MeshOsKind,
+	role: MeshNodeRole,
+	gpuSummary: string | null,
+	localModels: string[],
+	hasLocalRoot: boolean,
+	gitState: NodeProjectGitState_Serialize | null,
+	lastSeenMs: number | null,
+};
+
+export type ExecutionEnvironmentsView = ExecutionEnvironmentsView_Serialize | ExecutionEnvironmentsView_Deserialize;
+
+export type ExecutionEnvironmentsView_Deserialize = {
+	selfDeviceId: string,
+	selfDeviceName: string,
+	syncConfigured: boolean,
+	environments: ExecutionEnvironmentOption_Deserialize[],
+};
+
+export type ExecutionEnvironmentsView_Serialize = {
+	selfDeviceId: string,
+	selfDeviceName: string,
+	syncConfigured: boolean,
+	environments: ExecutionEnvironmentOption_Serialize[],
+};
+
 export type ExecutionModeSpec = ExecutionModeSpec_Serialize | ExecutionModeSpec_Deserialize;
 
 export type ExecutionModeSpec_Deserialize = {
@@ -1665,6 +1722,20 @@ export type ExecutionModeSpec_Serialize = {
 	supportsMultiModel: boolean,
 	supportsVerification: boolean,
 	maxLanes: number,
+};
+
+export type ExecutionTargetUpdateOutcome = ExecutionTargetUpdateOutcome_Serialize | ExecutionTargetUpdateOutcome_Deserialize;
+
+export type ExecutionTargetUpdateOutcome_Deserialize = {
+	session: SessionSummary_Deserialize,
+	requiresFork: boolean,
+	reason?: string | null,
+};
+
+export type ExecutionTargetUpdateOutcome_Serialize = {
+	session: SessionSummary_Serialize,
+	requiresFork: boolean,
+	reason: string | null,
 };
 
 export type ExternalRuntimeAccountView = ExternalRuntimeAccountView_Serialize | ExternalRuntimeAccountView_Deserialize;
@@ -2435,6 +2506,23 @@ export type MemoryContentsView_Serialize = {
 	projectCap: number,
 };
 
+export type MeshFetchedFile = {
+	filename: string,
+	mime: string,
+	bytesB64: string,
+	sha256: string,
+	bytes: number,
+};
+
+export type MeshNodeRole = "always-on-host" | "workstation" | "laptop";
+
+export type MeshOsKind = "windows" | "mac-os" | "linux";
+
+export type MeshProxyLocalModelResponse = {
+	status: number,
+	bodyJson: string,
+};
+
 export type MessagePartView = MessagePartView_Serialize | MessagePartView_Deserialize;
 
 export type MessagePartView_Deserialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff?: FileDiff_Deserialize | null; mcpApp?: McpAppViewSummary_Deserialize | null };
@@ -2531,6 +2619,62 @@ export type ModelPricing_Serialize = {
 };
 
 export type ModelTier = "local-small" | "standard" | "frontier";
+
+export type NodeCapabilities = NodeCapabilities_Serialize | NodeCapabilities_Deserialize;
+
+export type NodeCapabilities_Deserialize = {
+	deviceId: string,
+	nodeId?: string | null,
+	deviceName: string,
+	os: MeshOsKind,
+	role: MeshNodeRole,
+	online: boolean,
+	onAcPower?: boolean | null,
+	batteryPct?: number | null,
+	gpuSummary?: string | null,
+	localModels?: string[],
+	projectGitStates?: NodeProjectGitState_Deserialize[],
+	updatedAtMs: number,
+};
+
+export type NodeCapabilities_Serialize = {
+	deviceId: string,
+	nodeId: string | null,
+	deviceName: string,
+	os: MeshOsKind,
+	role: MeshNodeRole,
+	online: boolean,
+	onAcPower: boolean | null,
+	batteryPct: number | null,
+	gpuSummary: string | null,
+	localModels: string[],
+	projectGitStates: NodeProjectGitState_Serialize[],
+	updatedAtMs: number,
+};
+
+export type NodeProjectGitState = NodeProjectGitState_Serialize | NodeProjectGitState_Deserialize;
+
+export type NodeProjectGitState_Deserialize = {
+	projectId: string,
+	hasLocalRoot: boolean,
+	isGitRepo: boolean,
+	currentBranch?: string | null,
+	localBranches?: string[],
+	remoteBranches?: string[],
+	hasRemote?: boolean,
+	githubConnected?: boolean,
+};
+
+export type NodeProjectGitState_Serialize = {
+	projectId: string,
+	hasLocalRoot: boolean,
+	isGitRepo: boolean,
+	currentBranch: string | null,
+	localBranches: string[],
+	remoteBranches: string[],
+	hasRemote: boolean,
+	githubConnected: boolean,
+};
 
 export type PairedDeviceRecord = PairedDeviceRecord_Serialize | PairedDeviceRecord_Deserialize;
 
@@ -4050,6 +4194,8 @@ export type SessionSummary_Deserialize = {
 	workspaceMode?: SessionWorkspaceMode,
 	worktreePath?: string | null,
 	worktreeBranch?: string | null,
+	executionDeviceId?: string | null,
+	isolationMode?: WorkspaceIsolationMode,
 	agentState?: SessionAgentState,
 	unreadMailCount?: number,
 	runtimeKind?: SessionRuntimeKind,
@@ -4081,6 +4227,8 @@ export type SessionSummary_Serialize = {
 	workspaceMode: SessionWorkspaceMode,
 	worktreePath: string | null,
 	worktreeBranch: string | null,
+	executionDeviceId: string | null,
+	isolationMode: WorkspaceIsolationMode,
 	agentState: SessionAgentState,
 	unreadMailCount: number,
 	runtimeKind: SessionRuntimeKind,
@@ -4395,6 +4543,18 @@ export type SwarmWorkerRecord_Serialize = {
 };
 
 export type SwarmWorkerStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export type SwitchLocalGitBranchResult = SwitchLocalGitBranchResult_Serialize | SwitchLocalGitBranchResult_Deserialize;
+
+export type SwitchLocalGitBranchResult_Deserialize = {
+	branch: string,
+	gitState: NodeProjectGitState_Deserialize,
+};
+
+export type SwitchLocalGitBranchResult_Serialize = {
+	branch: string,
+	gitState: NodeProjectGitState_Serialize,
+};
 
 export type SyncFolderProbe = SyncFolderProbe_Serialize | SyncFolderProbe_Deserialize;
 
@@ -4907,6 +5067,20 @@ export type UpdateSessionAgentConfigRequest_Serialize = {
 	credentialId: string | null,
 };
 
+export type UpdateSessionExecutionTargetInput = UpdateSessionExecutionTargetInput_Serialize | UpdateSessionExecutionTargetInput_Deserialize;
+
+export type UpdateSessionExecutionTargetInput_Deserialize = {
+	/**  Canonical device ID (`Some(None)` clears to follow current device; `None` leaves unchanged). */
+	executionDeviceId?: string | null,
+	isolationMode?: WorkspaceIsolationMode | null,
+};
+
+export type UpdateSessionExecutionTargetInput_Serialize = {
+	/**  Canonical device ID (`Some(None)` clears to follow current device; `None` leaves unchanged). */
+	executionDeviceId: string | null,
+	isolationMode: WorkspaceIsolationMode | null,
+};
+
 export type UpdateSessionMetadataInput = UpdateSessionMetadataInput_Serialize | UpdateSessionMetadataInput_Deserialize;
 
 export type UpdateSessionMetadataInput_Deserialize = {
@@ -5203,6 +5377,8 @@ export type WorkspaceFilePreview_Serialize = {
 	imageMime: string | null,
 	imageDataUrl: string | null,
 };
+
+export type WorkspaceIsolationMode = "local-checkout" | "git-worktree" | "overlay-sandbox";
 
 export type WorktreeApplyOutcome = {
 	applied: boolean,

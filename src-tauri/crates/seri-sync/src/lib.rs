@@ -5,6 +5,7 @@ pub mod engine;
 pub mod error;
 pub mod hlc;
 pub mod memory_merge;
+pub mod mesh;
 pub mod p2p;
 pub mod protocol;
 pub mod transport;
@@ -15,6 +16,11 @@ pub use engine::SyncEngine;
 pub use error::SyncError;
 pub use hlc::Hlc;
 pub use memory_merge::merge_memory_documents;
+pub use mesh::{
+    MeshBoxFuture, MeshFetchedFile, MeshNodeRole, MeshOsKind, MeshRequest, MeshRequestHandler,
+    MeshResponse, MeshStreamFrame, MeshStreamSink, NodeCapabilities, NodeProjectGitState,
+    MAX_MESH_FETCH_BYTES, MAX_MESH_FRAME_BYTES, SERI_MESH_ALPN,
+};
 pub use p2p::{
     ComputerPairingInvite, ComputerPairingPayload, IrohPeerTransport, IrohSyncNode,
     TrustedPeerRecord, IROH_NODE_KEY_SECRET_ID, SERI_SYNC_ALPN, SYNC_P2P_PEERS_SETTING_KEY,

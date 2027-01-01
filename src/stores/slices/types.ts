@@ -52,6 +52,8 @@ import type {
   DesktopPreferences_Deserialize,
   DesktopPreferences_Serialize,
   DiagnosticsReport_Serialize,
+  ExecutionEnvironmentsView_Serialize,
+  ExecutionTargetUpdateOutcome_Serialize,
   ExternalRuntimeLoginOutcome_Serialize,
   ExternalRuntimeStatus_Serialize,
   HooksTrustStatusView_Serialize,
@@ -177,6 +179,7 @@ import type {
   WakeLockChangedPayload,
   WebSearchConfigView_Serialize,
   WorkspaceFilePreview,
+  WorkspaceIsolationMode,
   WorktreeApplyOutcome,
   WorktreeStatusView,
 } from "../../bindings/tauri";
@@ -441,6 +444,17 @@ export interface AppState {
   projectPermissionPolicyByProject: Record<string, PermissionPolicy_Serialize>;
   sessionPermissionModeBySession: Record<string, PermissionMode | null>;
   draftPermissionMode: PermissionMode | null;
+  executionEnvironmentsByProject: Record<string, ExecutionEnvironmentsView_Serialize>;
+  executionEnvironmentsLoading: boolean;
+  draftExecutionDeviceId: string | null;
+  draftIsolationMode: WorkspaceIsolationMode;
+  pendingEnvironmentFork: {
+    sessionId: string;
+    targetDeviceId: string | null;
+    targetName: string;
+    isolationMode: WorkspaceIsolationMode | null;
+    reason: string;
+  } | null;
   permissionPolicyLoading: boolean;
   planMode: boolean;
   plansBySession: Record<string, PlanRecord_Serialize[]>;
@@ -750,6 +764,18 @@ export interface AppActions {
     mode: PermissionMode,
   ) => Promise<PermissionPolicy_Serialize | null>;
   setConversationPermissionMode: (mode: PermissionMode | null) => Promise<PermissionMode | null>;
+  loadExecutionEnvironments: (
+    projectId?: string,
+    refreshMesh?: boolean,
+  ) => Promise<ExecutionEnvironmentsView_Serialize | null>;
+  setConversationExecutionTarget: (
+    deviceId: string | null,
+    targetName?: string,
+  ) => Promise<ExecutionTargetUpdateOutcome_Serialize | null>;
+  setConversationIsolationMode: (mode: WorkspaceIsolationMode) => Promise<void>;
+  confirmPendingEnvironmentFork: () => Promise<SessionSummary | null>;
+  dismissPendingEnvironmentFork: () => void;
+  switchLocalGitBranch: (branch: string) => Promise<boolean>;
   resolveInterrupt: (
     sessionId: string,
     interruptId: string,
@@ -1615,6 +1641,11 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     projectPermissionPolicyByProject: {},
     sessionPermissionModeBySession: {},
     draftPermissionMode: null,
+    executionEnvironmentsByProject: {},
+    executionEnvironmentsLoading: false,
+    draftExecutionDeviceId: null,
+    draftIsolationMode: "local-checkout",
+    pendingEnvironmentFork: null,
     permissionPolicyLoading: false,
     planMode: false,
     plansBySession: {},
@@ -1888,6 +1919,12 @@ export type WorkspaceSlice = Pick<
   | "loadTrustedP2pPeers"
   | "removeTrustedP2pPeer"
   | "bindProjectLocalRoots"
+  | "loadExecutionEnvironments"
+  | "setConversationExecutionTarget"
+  | "setConversationIsolationMode"
+  | "confirmPendingEnvironmentFork"
+  | "dismissPendingEnvironmentFork"
+  | "switchLocalGitBranch"
   | "refreshSyncedWorkspaceData"
   | "handleSyncStatusChanged"
   | "subscribeSyncStatusEvents"

@@ -861,8 +861,9 @@ impl Database {
                      model_provider, model_id, credential_kind, reasoning_effort,
                      compact_window_start, compact_recap_json, archivist_cursor,
                      agent_name, system_prompt_override, pinned, archived, marked_unread, sort_order,
+                     execution_device_id, isolation_mode,
                      created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                 params![
                     payload.id,
                     payload.project_id,
@@ -882,6 +883,8 @@ impl Database {
                     if payload.archived { 1i64 } else { 0i64 },
                     if payload.marked_unread { 1i64 } else { 0i64 },
                     payload.sort_order,
+                    payload.execution_device_id,
+                    payload.isolation_mode.as_str(),
                     payload.created_at_ms,
                     payload.updated_at_ms,
                 ],
@@ -916,7 +919,9 @@ impl Database {
                  archived = ?12,
                  marked_unread = ?13,
                  sort_order = COALESCE(?14, sort_order),
-                 updated_at_ms = MAX(updated_at_ms, ?15)
+                 execution_device_id = ?15,
+                 isolation_mode = ?16,
+                 updated_at_ms = MAX(updated_at_ms, ?17)
              WHERE id = ?1",
             params![
                 payload.id,
@@ -933,6 +938,8 @@ impl Database {
                 if payload.archived { 1i64 } else { 0i64 },
                 if payload.marked_unread { 1i64 } else { 0i64 },
                 payload.sort_order,
+                payload.execution_device_id,
+                payload.isolation_mode.as_str(),
                 payload.updated_at_ms,
             ],
         )?;

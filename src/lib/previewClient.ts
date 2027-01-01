@@ -32,6 +32,8 @@ import type {
   CredentialAccountsOverview,
   DesktopPreferences_Serialize,
   DiagnosticsReport_Serialize,
+  ExecutionEnvironmentsView_Serialize,
+  ExecutionTargetUpdateOutcome_Serialize,
   ExternalRuntimeStatus_Serialize,
   GenerateSessionTitleInput_Deserialize,
   HooksTrustStatusView_Serialize,
@@ -54,6 +56,8 @@ import type {
   McpToolDescriptor,
   MemoryAutoWriteRecord_Serialize,
   MemoryConsolidateOutcome,
+  MeshFetchedFile,
+  MeshProxyLocalModelResponse,
   MessagePartView_Serialize,
   MessageSearchHit,
   ModelTier,
@@ -103,6 +107,7 @@ import type {
   SubagentRoleRoutesView,
   SwarmDefaultsConfig_Serialize,
   SwarmRunView_Serialize,
+  SwitchLocalGitBranchResult_Serialize,
   SyncFolderProbe_Serialize,
   SyncRunReport,
   SyncStatusView_Serialize,
@@ -119,6 +124,7 @@ import type {
   TurnEvent_Deserialize,
   UpdateCheckResult_Serialize,
   UpdateInstallResult_Serialize,
+  UpdateSessionExecutionTargetInput_Deserialize,
   VoiceConfig_Serialize,
   VoiceConfigView_Serialize,
   VoiceDownloadProgressEvent_Deserialize,
@@ -131,6 +137,7 @@ import type {
   VoiceTranscriptionResult_Serialize,
   WebSearchConfigView_Serialize,
   WorkspaceFilePreview,
+  WorkspaceIsolationMode,
 } from "../bindings/tauri";
 import {
   DEFAULT_PERMISSION_POLICY,
@@ -642,6 +649,8 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
     workspaceMode: session.workspaceMode ?? "inherit",
     worktreePath: session.worktreePath ?? null,
     worktreeBranch: session.worktreeBranch ?? null,
+    executionDeviceId: session.executionDeviceId ?? null,
+    isolationMode: session.isolationMode ?? "local-checkout",
     agentState: session.agentState ?? "idle",
     unreadMailCount: session.unreadMailCount ?? 0,
     runtimeKind: session.runtimeKind ?? "native",
@@ -3814,6 +3823,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         workspaceMode: "inherit",
         worktreePath: null,
         worktreeBranch: null,
+        executionDeviceId: null,
+        isolationMode: "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
         runtimeKind: "native",
@@ -3873,6 +3884,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         workspaceMode: input.workspaceMode ?? "inherit",
         worktreePath: isWorktree ? `/tmp/seri-worktrees/${input.projectId}/${id}` : null,
         worktreeBranch: isWorktree ? `seri/session-${id.slice(-8)}` : null,
+        executionDeviceId: null,
+        isolationMode: isWorktree ? "git-worktree" : "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
         runtimeKind: isAcp ? "acp" : "native",
@@ -6323,6 +6336,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         workspaceMode: "inherit",
         worktreePath: null,
         worktreeBranch: null,
+        executionDeviceId: null,
+        isolationMode: "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
         runtimeKind: "native",
@@ -8022,6 +8037,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           workspaceMode: "inherit",
           worktreePath: null,
           worktreeBranch: null,
+          executionDeviceId: null,
+          isolationMode: "local-checkout",
           agentState: "idle",
           unreadMailCount: 0,
           runtimeKind: "native",
@@ -8936,6 +8953,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           workspaceMode: "inherit",
           worktreePath: null,
           worktreeBranch: null,
+          executionDeviceId: null,
+          isolationMode: "local-checkout",
           agentState: "idle",
           unreadMailCount: 0,
           runtimeKind: "native",
@@ -9019,6 +9038,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         workspaceMode: "inherit",
         worktreePath: null,
         worktreeBranch: null,
+        executionDeviceId: null,
+        isolationMode: "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
         runtimeKind: "native",
@@ -9206,6 +9227,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             : null,
         worktreeBranch:
           effectiveWorkspaceMode === "worktree" ? `seri/${agentName ?? "agent"}` : null,
+        executionDeviceId: null,
+        isolationMode: effectiveWorkspaceMode === "worktree" ? "git-worktree" : "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
         runtimeKind: "native",
@@ -9246,6 +9269,8 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           workspaceMode: "inherit",
           worktreePath: null,
           worktreeBranch: null,
+          executionDeviceId: null,
+          isolationMode: "local-checkout",
           agentState: "idle",
           unreadMailCount: 0,
           runtimeKind: "native",
@@ -9894,6 +9919,115 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             }
           : null,
       };
+    },
+    async getExecutionEnvironments(projectId): Promise<ExecutionEnvironmentsView_Serialize> {
+      const project = projects.get(projectId);
+      const hasLocalRoot = Boolean(
+        project && project.kind !== "general" && project.roots.length > 0,
+      );
+      return {
+        selfDeviceId: "preview-local-device",
+        selfDeviceName: "This Computer",
+        syncConfigured: false,
+        environments: [
+          {
+            deviceId: "preview-local-device",
+            nodeId: null,
+            name: "This Computer",
+            isLocal: true,
+            online: true,
+            os: "windows",
+            role: "workstation",
+            gpuSummary: null,
+            localModels: [],
+            hasLocalRoot,
+            gitState: {
+              projectId,
+              hasLocalRoot,
+              isGitRepo: hasLocalRoot,
+              currentBranch: hasLocalRoot ? "dev" : null,
+              localBranches: hasLocalRoot ? ["dev", "main"] : [],
+              remoteBranches: hasLocalRoot ? ["origin/dev", "origin/main"] : [],
+              hasRemote: hasLocalRoot,
+              githubConnected: false,
+            },
+            lastSeenMs: nextTimestamp(),
+          },
+        ],
+      };
+    },
+    async refreshMeshCapabilities(projectId): Promise<ExecutionEnvironmentsView_Serialize> {
+      return this.getExecutionEnvironments(projectId);
+    },
+    async updateSessionExecutionTarget(
+      sessionId: string,
+      input: UpdateSessionExecutionTargetInput_Deserialize,
+    ): Promise<ExecutionTargetUpdateOutcome_Serialize> {
+      const session = sessions.get(sessionId);
+      if (!session) throw new Error(`Session '${sessionId}' not found.`);
+      if (input.executionDeviceId !== undefined) {
+        session.executionDeviceId = input.executionDeviceId ?? null;
+      }
+      if (input.isolationMode !== undefined && input.isolationMode !== null) {
+        session.isolationMode = input.isolationMode;
+      }
+      session.updatedAtMs = nextTimestamp();
+      return {
+        session: { ...session },
+        requiresFork: false,
+        reason: null,
+      };
+    },
+    async forkSessionToEnvironment(
+      sessionId: string,
+      targetDeviceId: string | null,
+      isolationMode: WorkspaceIsolationMode | null,
+      newTitle?: string | null,
+    ): Promise<SessionSummary_Serialize> {
+      const base = sessions.get(sessionId);
+      if (!base) throw new Error(`Session '${sessionId}' not found.`);
+      const now = nextTimestamp();
+      const baseMessages = messages.filter((m) => m.sessionId === base.id);
+      const forked: SessionSummary_Serialize = {
+        ...base,
+        id: `preview-fork-${now}`,
+        parentSessionId: base.id,
+        forkFromSeq: Math.max(0, baseMessages.length - 1),
+        title: newTitle?.trim() || `${base.title} (fork)`,
+        executionDeviceId: targetDeviceId,
+        isolationMode: isolationMode ?? base.isolationMode,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      sessions.set(forked.id, forked);
+      for (const msg of baseMessages) {
+        messages.push({ ...msg, sessionId: forked.id });
+      }
+      return { ...forked };
+    },
+    async switchLocalGitBranch(
+      projectId: string,
+      branch: string,
+    ): Promise<SwitchLocalGitBranchResult_Serialize> {
+      return {
+        branch,
+        gitState: {
+          projectId,
+          hasLocalRoot: true,
+          isGitRepo: true,
+          currentBranch: branch,
+          localBranches: [branch, "main"].filter((v, idx, arr) => arr.indexOf(v) === idx),
+          remoteBranches: ["origin/dev", "origin/main"],
+          hasRemote: true,
+          githubConnected: false,
+        },
+      };
+    },
+    async meshFetchProjectFile(): Promise<MeshFetchedFile> {
+      throw new Error("Cross-device file fetch is only available in desktop runtime.");
+    },
+    async meshProxyLocalModel(): Promise<MeshProxyLocalModelResponse> {
+      throw new Error("Cross-device local model proxy is only available in desktop runtime.");
     },
   };
 }

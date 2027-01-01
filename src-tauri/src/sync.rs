@@ -36,7 +36,7 @@ pub struct SyncRuntime {
     syncing: AtomicBool,
     last_error: Mutex<Option<String>>,
     oauth_cancel: Mutex<Option<CancellationToken>>,
-    p2p_node: tokio::sync::Mutex<Option<Arc<IrohSyncNode>>>,
+    pub(crate) p2p_node: tokio::sync::Mutex<Option<Arc<IrohSyncNode>>>,
 }
 
 impl SyncRuntime {
@@ -211,6 +211,7 @@ pub async fn ensure_p2p_node(
     .map_err(|err| err.to_string())?;
 
     let state_cb = state.clone();
+    node.set_mesh_handler(crate::mesh::AppMeshRequestHandler::new(state.clone()));
     node.set_on_peer_added(Arc::new(move |peer| {
         let mut peers = load_trusted_p2p_peers(&state_cb);
         peers.retain(|p| p.node_id != peer.node_id);

@@ -23,6 +23,7 @@ pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
 pub mod mcp_apps;
+pub mod mesh;
 pub mod mode_runner;
 pub mod permissions;
 pub mod persistent;
@@ -324,6 +325,13 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::pair_with_computer,
             commands::list_trusted_p2p_peers,
             commands::remove_trusted_p2p_peer,
+            commands::get_execution_environments,
+            commands::refresh_mesh_capabilities,
+            commands::update_session_execution_target,
+            commands::fork_session_to_environment,
+            commands::switch_local_git_branch,
+            commands::mesh_fetch_project_file,
+            commands::mesh_proxy_local_model,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -360,6 +368,18 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<crate::sync::ConfigureSyncResult>()
         .typ::<seri_sync::ComputerPairingInvite>()
         .typ::<seri_sync::TrustedPeerRecord>()
+        .typ::<seri_sync::NodeCapabilities>()
+        .typ::<seri_sync::NodeProjectGitState>()
+        .typ::<seri_sync::MeshOsKind>()
+        .typ::<seri_sync::MeshNodeRole>()
+        .typ::<seri_sync::MeshFetchedFile>()
+        .typ::<seri_storage::models::WorkspaceIsolationMode>()
+        .typ::<seri_storage::models::UpdateSessionExecutionTargetInput>()
+        .typ::<mesh::ExecutionEnvironmentOption>()
+        .typ::<mesh::ExecutionEnvironmentsView>()
+        .typ::<mesh::ExecutionTargetUpdateOutcome>()
+        .typ::<mesh::SwitchLocalGitBranchResult>()
+        .typ::<mesh::MeshProxyLocalModelResponse>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

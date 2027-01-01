@@ -14,6 +14,8 @@ import type {
   CredentialAccountsOverview,
   DesktopPreferences_Serialize,
   EnqueueChatMessageInput_Deserialize,
+  ExecutionEnvironmentsView_Serialize,
+  ExecutionTargetUpdateOutcome_Serialize,
   ExternalRuntimeStatus_Serialize,
   GenerateSessionTitleInput_Deserialize,
   InterruptResponse_Deserialize,
@@ -24,6 +26,8 @@ import type {
   McpServerStatusView,
   MemoryAutoWriteRecord_Serialize,
   MemoryContentsView_Serialize,
+  MeshFetchedFile,
+  MeshProxyLocalModelResponse,
   MessageSearchHit,
   ModelTier,
   PermissionMode,
@@ -859,7 +863,8 @@ export function createRemoteClient(
     applyArenaGraft: () => desktopOnlyError("Applying Arena graft"),
     getPersistentDefaults: () => desktopOnlyError("Persistent mode settings"),
     savePersistentDefaults: () => desktopOnlyError("Persistent mode settings"),
-    startPersistentRun: () => desktopOnlyError("Starting Persistent mode"),
+    startPersistentRun: (input) =>
+      rpc<PersistentRunView_Serialize>("start_persistent_run", { input }),
     resumePersistentRun: () => desktopOnlyError("Resuming Persistent mode"),
     pausePersistentRun: () => desktopOnlyError("Pausing Persistent mode"),
     steerPersistentRun: () => desktopOnlyError("Steering Persistent mode"),
@@ -870,7 +875,7 @@ export function createRemoteClient(
       rpc<PersistentRunView_Serialize | null>("get_persistent_run_by_session", { sessionId }),
     getSwarmDefaults: () => desktopOnlyError("Swarm mode settings"),
     saveSwarmDefaults: () => desktopOnlyError("Swarm mode settings"),
-    runSwarm: () => desktopOnlyError("Running Swarm mode"),
+    runSwarm: (input) => rpc<SwarmRunView_Serialize>("run_swarm", { input }),
     cancelSwarmRun: () => desktopOnlyError("Canceling Swarm mode"),
     cancelSwarmWorker: () => desktopOnlyError("Canceling Swarm worker"),
     sendSwarmMessage: () => desktopOnlyError("Messaging Swarm worker"),
@@ -964,6 +969,37 @@ export function createRemoteClient(
     terminalClose: async () => {},
     getTerminalConfig: () => desktopOnlyError("Terminal settings"),
     updateTerminalConfig: () => desktopOnlyError("Terminal settings"),
+    getExecutionEnvironments: (projectId) =>
+      rpc<ExecutionEnvironmentsView_Serialize>("get_execution_environments", { projectId }),
+    refreshMeshCapabilities: (projectId) =>
+      rpc<ExecutionEnvironmentsView_Serialize>("refresh_mesh_capabilities", { projectId }),
+    updateSessionExecutionTarget: (sessionId, input) =>
+      rpc<ExecutionTargetUpdateOutcome_Serialize>("update_session_execution_target", {
+        sessionId,
+        input,
+      }),
+    forkSessionToEnvironment: (sessionId, targetDeviceId, isolationMode, newTitle = null) =>
+      rpc<SessionSummary_Serialize>("fork_session_to_environment", {
+        sessionId,
+        targetDeviceId,
+        isolationMode,
+        newTitle,
+      }),
+    switchLocalGitBranch: () => desktopOnlyError("Switching local git branches"),
+    meshFetchProjectFile: (deviceId, projectId, relativePath, maxBytes = null) =>
+      rpc<MeshFetchedFile>("mesh_fetch_project_file", {
+        deviceId,
+        projectId,
+        relativePath,
+        maxBytes,
+      }),
+    meshProxyLocalModel: (deviceId, endpointId, path, bodyJson) =>
+      rpc<MeshProxyLocalModelResponse>("mesh_proxy_local_model", {
+        deviceId,
+        endpointId,
+        path,
+        bodyJson,
+      }),
   };
 
   return client;
