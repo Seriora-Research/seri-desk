@@ -1,5 +1,6 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use seri_core::{
@@ -8,11 +9,14 @@ use seri_core::{
     detect_git_branch, detect_user_home_dir, escape_xml_attr, mark_run_firing, pause_schedule,
     prune_old_runs, record_run_outcome, recover_and_skip_missed_schedules,
     recover_on_tick_if_wake_jump, resume_schedule, run_turn_with_guard, sanitize_untrusted_text,
-    trigger_schedule_now, update_validated_schedule, ClaimedScheduleRun, ConversationArchive,
-    DoneReason, InterruptGate, MaxDuration, NoopToolExecutor, PromptMode, PromptTiers,
-    ProviderModelStreamer, ProviderSummaryGenerator, RunFailureKind, RunOutcome, RunTelemetry,
-    RuntimePromptContext, ScheduledToolExecutor, ToolExecutor, TurnConfig, TurnContext,
-    DEFAULT_WAKE_JUMP_THRESHOLD_MS,
+    trigger_schedule_now, update_validated_schedule, AcpError, AcpPromptBlock, AcpSessionNewParams,
+    AcpSessionUpdate, ClaimedScheduleRun, CodexApprovalDecision, CodexApprovalPolicy,
+    CodexInputBlock, CodexSandboxMode, CodexThreadStartParams, CodexTurnStartParams,
+    ConversationArchive, DoneReason, ExternalRuntimeProtocol, InterruptGate, MaxDuration,
+    NoopToolExecutor, PromptMode, PromptTiers, ProviderModelStreamer, ProviderSummaryGenerator,
+    RunFailureKind, RunOutcome, RunTelemetry, RuntimePromptContext, ScheduledToolExecutor,
+    SessionTurnGuard, ToolCallContext, ToolExecutor, TurnConfig, TurnContext,
+    DEFAULT_ACP_REQUEST_TIMEOUT, DEFAULT_CODEX_REQUEST_TIMEOUT, DEFAULT_WAKE_JUMP_THRESHOLD_MS,
 };
 use seri_extensions::{
     connector_action_target_path, discover_hook_dirs, load_sanitized_agents_md, normalize_dir_key,
@@ -22,13 +26,14 @@ use seri_extensions::{
 };
 use seri_providers::{
     CatalogService, ChatMessage, ContentPart, CredentialKind, MessageRole, ProviderRegistry,
-    ReasoningEffort, StallConfig, StreamRequest, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
+    ReasoningEffort, StallConfig, StreamRequest,
 };
 use seri_storage::models::{
-    AutomationCapabilityGrant, CreateScheduleInput, NewReviewProposalInput, ReflexRunStatus,
-    ReviewProposalKind, ScheduleRecord, ScheduleRunRecord, ScheduleTargetKind, SessionSummary,
-    UpdateScheduleInput,
+    AutomationCapabilityGrant, CreateScheduleInput, NewReviewProposalInput, Project,
+    ReflexRunStatus, ReviewProposalKind, ScheduleRecord, ScheduleRunRecord, ScheduleTargetKind,
+    SessionRuntimeKind, SessionSummary, UpdateScheduleInput,
 };
+use seri_storage::redact::redact_text;
 use seri_tools::{
     CategoryAction, PermissionMode, PermissionPolicy, PostToolHook, PreToolHook, ToolSuite,
 };
@@ -36,6 +41,13 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use crate::acp::{
+    format_acp_error, format_codex_error, AcpSessionEvent, CodexSessionEvent, ExternalRuntimeHub,
+};
+use crate::acp_mcp_bridge::{
+    tool_definitions_to_codex_dynamic_tools, tool_outcome_to_bridge_reply, AcpMcpBridge,
+    ActiveBridgeTurn, RecordedToolEvents,
+};
 use crate::automation_catalog::{
     deliver_automation_result, describe_delivery_targets, AutomationPreviewResult,
     QUIET_ALERT_OVERLAY,
@@ -351,6 +363,10 @@ fn subscription_available_for_route(
     let Some(desc) = seri_core::find_external_runtime_by_provider_id(provider_id) else {
         return false;
     };
+    #[cfg(test)]
+    if state.acp.has_test_connector(desc.id, credential_id) {
+        return true;
+    }
     if crate::acp::ExternalRuntimeHub::resolve_binary_path(&state.db, desc)
         .ok()
         .flatten()
@@ -658,16 +674,21 @@ pub(crate) fn resolve_scheduled_model_route(
 
     let catalog = CatalogService::load_from_db(&state.db).map_err(|err| err.to_string())?;
 
-    for sub_provider in [GROK_PROVIDER_ID, CODEX_PROVIDER_ID] {
-        if credential_available_for_route(state, sub_provider, CredentialKind::Subscription, None) {
-            if let Some(model) = catalog.models_iter().find(|m| {
-                m.provider_id == sub_provider && m.credential_kind == CredentialKind::Subscription
-            }) {
+    for desc in seri_core::BUILTIN_EXTERNAL_RUNTIMES {
+        if credential_available_for_route(
+            state,
+            desc.provider_id,
+            CredentialKind::Subscription,
+            None,
+        ) {
+            let default_account_id = ExternalRuntimeHub::resolve_account_id(&state.db, desc, None);
+            let cached = ExternalRuntimeHub::load_cached_models_for(&state.db, desc);
+            if let Some(model) = cached.into_iter().next() {
                 return Ok(ScheduledModelRoute {
-                    provider_id: model.provider_id.clone(),
-                    model_id: model.model_id.clone(),
+                    provider_id: model.provider_id,
+                    model_id: model.model_id,
                     credential_kind: CredentialKind::Subscription,
-                    credential_id: None,
+                    credential_id: Some(default_account_id),
                     reasoning_effort: None,
                 });
             }
@@ -1224,6 +1245,9 @@ fn classify_scheduled_error(error: &str) -> RunFailureKind {
     let lower = error.to_ascii_lowercase();
     if lower.contains("reconnect your subscription")
         || lower.contains("expired or disconnected")
+        || lower.contains("sign in required")
+        || lower.contains("not authenticated")
+        || lower.contains("cli was not found")
         || lower.contains("unauthorized")
         || lower.contains("invalid api key")
         || lower.contains("status 401")
@@ -1935,6 +1959,20 @@ async fn run_scheduled_turn_inner(
         }
     };
 
+    if crate::mode_runner::is_acp_provider_id(&route.provider_id) {
+        return run_scheduled_external_runtime_turn(
+            state,
+            schedule,
+            session_id,
+            turn_guard,
+            &project,
+            &route,
+            target_integration_meta.as_ref(),
+            dry_run_preview,
+        )
+        .await;
+    }
+
     let target = match resolve_turn_target(
         state,
         session_id,
@@ -2159,6 +2197,683 @@ async fn run_scheduled_turn_inner(
             let error = err.to_string();
             let kind = classify_scheduled_error(&error);
             RunOutcome::FailedWithKind { error, kind }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_scheduled_external_runtime_turn(
+    state: &AppState,
+    schedule: &ScheduleRecord,
+    session_id: &str,
+    turn_guard: SessionTurnGuard,
+    project: &Project,
+    route: &ScheduledModelRoute,
+    target_integration_meta: Option<&seri_storage::models::IntegrationThreadMeta>,
+    dry_run_preview: bool,
+) -> RunOutcome {
+    let cancel = turn_guard.cancel_token();
+    let Some(descriptor) = seri_core::find_external_runtime_by_provider_id(&route.provider_id)
+    else {
+        return RunOutcome::FailedWithKind {
+            error: format!(
+                "Unsupported external runtime provider '{}'.",
+                route.provider_id
+            ),
+            kind: RunFailureKind::AuthOrConfig,
+        };
+    };
+    let account_id = ExternalRuntimeHub::resolve_account_id(
+        &state.db,
+        descriptor,
+        route.credential_id.as_deref(),
+    );
+
+    let _ = state.db.update_session_route_with_credential(
+        session_id,
+        descriptor.provider_id,
+        &route.model_id,
+        credential_kind_to_str(CredentialKind::Subscription),
+        Some(&account_id),
+        route.reasoning_effort.map(ReasoningEffort::as_str),
+    );
+    let _ = state.db.update_session_acp_binding(
+        session_id,
+        SessionRuntimeKind::Acp,
+        Some(descriptor.id),
+        None,
+    );
+
+    let mut archive = match ConversationArchive::load_from_db(&state.db, session_id) {
+        Ok(a) => a,
+        Err(err) => {
+            return RunOutcome::Failed {
+                error: err.to_string(),
+            };
+        }
+    };
+    archive.push(ChatMessage {
+        role: MessageRole::User,
+        parts: vec![ContentPart::Text {
+            text: schedule.prompt.clone(),
+        }],
+    });
+
+    let workspace_roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+    let mut effective_extensions = state
+        .plugins
+        .resolve_effective_extensions(&state.db, &schedule.project_id, &workspace_roots)
+        .unwrap_or_default();
+    crate::extensions::merge_user_mcp_servers(state, &mut effective_extensions.mcp_servers);
+
+    let effective_policy = match resolve_effective_policy(&state.db, &schedule.project_id) {
+        Ok(policy) => policy,
+        Err(error) => return RunOutcome::Failed { error },
+    };
+    let (scheduled_tools, known_secret_literals) = build_scheduled_connector_executor(
+        state,
+        schedule,
+        &workspace_roots,
+        &effective_extensions,
+        &effective_policy,
+        target_integration_meta,
+        dry_run_preview,
+        &cancel,
+    )
+    .await;
+    let scheduled_tools = Arc::new(scheduled_tools);
+    let scheduled_defs = scheduled_tools.definitions();
+
+    let agents_md = load_sanitized_agents_md(&workspace_roots);
+    let always_rules_tier = render_always_rules_tier(&effective_extensions.rules);
+    let session_context = [
+        agents_md.as_deref().unwrap_or_default().trim(),
+        always_rules_tier.trim(),
+    ]
+    .into_iter()
+    .filter(|section| !section.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
+
+    let memory_tier = state
+        .memories
+        .render_memory_tier(Some(&schedule.project_id))
+        .ok()
+        .filter(|text| !text.trim().is_empty());
+
+    let local_date = current_local_date();
+    let local_tz = current_local_timezone_offset();
+    let user_home = detect_user_home_dir();
+    let git_branch = detect_git_branch(&workspace_roots);
+    let mut tool_names: Vec<&str> = scheduled_defs.iter().map(|d| d.name.as_str()).collect();
+    tool_names.sort_unstable();
+    let tools_note = if tool_names.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\nSeri Desktop has provided these authenticated read-only/staged automation tools directly to you: {}. Call them directly for Gmail, Google Calendar, Google Drive, Slack, Linear, GitHub, and other connected services. Do NOT claim an integration is disconnected when a matching Seri tool is listed.",
+            tool_names.join(", ")
+        )
+    };
+    let scheduled_overlay = if schedule.notify_only_on_actionable {
+        format!("{SCHEDULED_RUN_OVERLAY}{QUIET_ALERT_OVERLAY}{tools_note}")
+    } else {
+        format!("{SCHEDULED_RUN_OVERLAY}{tools_note}")
+    };
+    let system_prompt = build_system_prompt(&PromptTiers {
+        stable: build_stable_tier(PromptMode::ReadOnly),
+        session_context,
+        volatile: build_volatile_tier(&RuntimePromptContext {
+            model_display_name: &route.model_id,
+            model_tier: None,
+            platform: std::env::consts::OS,
+            local_date: Some(&local_date),
+            local_timezone: Some(&local_tz),
+            project_name: Some(&project.name),
+            project_kind: Some(project.kind.as_str()),
+            workspace_roots: &workspace_roots,
+            user_home_dir: user_home.as_deref(),
+            git_branch: git_branch.as_deref(),
+            permission_mode: Some(PermissionMode::ReadOnly.as_str()),
+            memory: memory_tier.as_deref(),
+            policy: None,
+            overlay: Some(&scheduled_overlay),
+        }),
+    });
+
+    let cwd_str = workspace_roots
+        .first()
+        .cloned()
+        .unwrap_or_else(|| state.data_dir.clone())
+        .to_string_lossy()
+        .to_string();
+    let timeout = Duration::from_secs(u64::from(schedule.max_duration_seconds).max(30));
+
+    enum ExternalAutoOutcome {
+        Completed {
+            assistant_text: String,
+            tool_calls: Vec<(String, String, String)>,
+            tool_results: Vec<(String, String, bool)>,
+            input_tokens: u64,
+            output_tokens: u64,
+        },
+        TimedOut,
+        Cancelled,
+        Failed(String),
+    }
+
+    let exec_outcome = match descriptor.protocol {
+        ExternalRuntimeProtocol::CodexAppServer => {
+            let slot = match state.acp.codex_slot(&account_id) {
+                Ok(s) => s,
+                Err(error) => {
+                    let kind = classify_scheduled_error(&error);
+                    return RunOutcome::FailedWithKind { error, kind };
+                }
+            };
+            let client = match slot.ensure_connected(&state.db, &state.data_dir).await {
+                Ok(c) => c,
+                Err(error) => {
+                    let kind = classify_scheduled_error(&error);
+                    return RunOutcome::FailedWithKind { error, kind };
+                }
+            };
+            let dynamic_tools = tool_definitions_to_codex_dynamic_tools(&scheduled_defs);
+            let thread = match client
+                .thread_start(
+                    CodexThreadStartParams {
+                        cwd: cwd_str.clone(),
+                        model: (!route.model_id.trim().is_empty())
+                            .then(|| route.model_id.trim().to_string()),
+                        approval_policy: CodexApprovalPolicy::OnRequest,
+                        sandbox: CodexSandboxMode::ReadOnly,
+                        ephemeral: true,
+                        developer_instructions: Some(system_prompt),
+                        dynamic_tools,
+                    },
+                    DEFAULT_CODEX_REQUEST_TIMEOUT,
+                )
+                .await
+            {
+                Ok(t) => t,
+                Err(err) => {
+                    let error = format_codex_error("thread/start", &err, &client.stderr_tail());
+                    slot.set_last_error(Some(error.clone()));
+                    let kind = classify_scheduled_error(&error);
+                    return RunOutcome::FailedWithKind { error, kind };
+                }
+            };
+            slot.mark_thread_known(&thread.thread_id);
+
+            let (_reg, mut rx) = slot.register_turn_listener(&thread.thread_id);
+            let effort_str = route.reasoning_effort.map(|e| match e {
+                ReasoningEffort::Off => "none".to_string(),
+                ReasoningEffort::Low => "low".to_string(),
+                ReasoningEffort::Medium => "medium".to_string(),
+                ReasoningEffort::High => "high".to_string(),
+                ReasoningEffort::Max => "xhigh".to_string(),
+            });
+            let turn = match client
+                .turn_start(
+                    CodexTurnStartParams {
+                        thread_id: thread.thread_id.clone(),
+                        input: vec![CodexInputBlock::Text {
+                            text: schedule.prompt.clone(),
+                        }],
+                        model: (!route.model_id.trim().is_empty())
+                            .then(|| route.model_id.trim().to_string()),
+                        effort: effort_str,
+                        cwd: Some(cwd_str),
+                        approval_policy: Some(CodexApprovalPolicy::OnRequest),
+                        sandbox: Some(CodexSandboxMode::ReadOnly),
+                    },
+                    DEFAULT_CODEX_REQUEST_TIMEOUT,
+                )
+                .await
+            {
+                Ok(t) => t,
+                Err(err) => {
+                    let error = format_codex_error("turn/start", &err, &client.stderr_tail());
+                    slot.set_last_error(Some(error.clone()));
+                    let kind = classify_scheduled_error(&error);
+                    return RunOutcome::FailedWithKind { error, kind };
+                }
+            };
+
+            let mut assistant_text = String::new();
+            let records = Arc::new(StdMutex::new(RecordedToolEvents::default()));
+            let mut tool_tasks = tokio::task::JoinSet::new();
+            let mut input_tokens = 0u64;
+            let mut output_tokens = 0u64;
+            let deadline = tokio::time::sleep(timeout);
+            tokio::pin!(deadline);
+
+            let result = loop {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {
+                        let _ = client
+                            .turn_interrupt(&thread.thread_id, &turn.turn_id, Duration::from_secs(5))
+                            .await;
+                        break ExternalAutoOutcome::Cancelled;
+                    }
+                    () = &mut deadline => {
+                        let _ = client
+                            .turn_interrupt(&thread.thread_id, &turn.turn_id, Duration::from_secs(5))
+                            .await;
+                        break ExternalAutoOutcome::TimedOut;
+                    }
+                    maybe_ev = rx.recv() => {
+                        let Some(ev) = maybe_ev else {
+                            break ExternalAutoOutcome::Failed(
+                                "Codex App-Server stream closed unexpectedly during scheduled run."
+                                    .to_string(),
+                            );
+                        };
+                        match ev {
+                            CodexSessionEvent::AgentMessageDelta { text, .. } => {
+                                assistant_text.push_str(&text);
+                            }
+                            CodexSessionEvent::ApprovalRequest { responder, .. } => {
+                                // Scheduled automations run fail-closed in ReadOnly mode.
+                                let _ = responder.respond(CodexApprovalDecision::Decline);
+                            }
+                            CodexSessionEvent::DynamicToolCall { request, responder } => {
+                                let call_id = request.call_id.clone();
+                                let tool_name = request.tool.clone();
+                                let raw_args = serde_json::to_string(&request.arguments)
+                                    .unwrap_or_else(|_| "{}".to_string());
+                                let redacted_args = redact_text(&raw_args).text;
+                                if let Ok(mut guard) = records.lock() {
+                                    guard.calls.push((
+                                        call_id.clone(),
+                                        tool_name.clone(),
+                                        redacted_args,
+                                    ));
+                                }
+
+                                let executor = Arc::clone(&scheduled_tools);
+                                let task_project = schedule.project_id.clone();
+                                let task_session = session_id.to_string();
+                                let task_roots = workspace_roots.clone();
+                                let task_cancel = cancel.clone();
+                                let task_records = Arc::clone(&records);
+                                tool_tasks.spawn(async move {
+                                    let ctx = ToolCallContext {
+                                        project_id: task_project,
+                                        session_id: task_session,
+                                        tool_call_id: call_id.clone(),
+                                        workspace_roots: task_roots,
+                                    };
+                                    let outcome = executor
+                                        .execute(&tool_name, &request.arguments, ctx, task_cancel)
+                                        .await;
+                                    let reply = tool_outcome_to_bridge_reply(outcome);
+                                    let preview: String = redact_text(&reply.preview)
+                                        .text
+                                        .chars()
+                                        .take(2_000)
+                                        .collect();
+                                    if let Ok(mut guard) = task_records.lock() {
+                                        guard.results.push((call_id, preview, reply.is_error));
+                                    }
+                                    let _ = responder.respond(reply.success, reply.text);
+                                });
+                            }
+                            CodexSessionEvent::TurnCompleted {
+                                turn_id,
+                                error_message,
+                                input_tokens: in_tok,
+                                output_tokens: out_tok,
+                                ..
+                            } => {
+                                if turn_id.is_empty() || turn_id == turn.turn_id {
+                                    input_tokens = in_tok;
+                                    output_tokens = out_tok;
+                                    if let Some(err) = error_message {
+                                        break ExternalAutoOutcome::Failed(err);
+                                    }
+                                    break ExternalAutoOutcome::Completed {
+                                        assistant_text: String::new(),
+                                        tool_calls: Vec::new(),
+                                        tool_results: Vec::new(),
+                                        input_tokens,
+                                        output_tokens,
+                                    };
+                                }
+                            }
+                            CodexSessionEvent::TransportClosed { stderr_tail, .. } => {
+                                let msg = if stderr_tail.is_empty() {
+                                    "Codex App-Server disconnected during scheduled run.".to_string()
+                                } else {
+                                    format!("Codex App-Server disconnected: {stderr_tail}")
+                                };
+                                break ExternalAutoOutcome::Failed(msg);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            };
+
+            tool_tasks.abort_all();
+            while tool_tasks.join_next().await.is_some() {}
+            drop(_reg);
+
+            match result {
+                ExternalAutoOutcome::Completed { .. } => {
+                    let (tool_calls, tool_results) = records
+                        .lock()
+                        .map(|mut g| (std::mem::take(&mut g.calls), std::mem::take(&mut g.results)))
+                        .unwrap_or_default();
+                    ExternalAutoOutcome::Completed {
+                        assistant_text,
+                        tool_calls,
+                        tool_results,
+                        input_tokens,
+                        output_tokens,
+                    }
+                }
+                other => other,
+            }
+        }
+        ExternalRuntimeProtocol::AcpStdio => {
+            let slot = match state.acp.acp_slot(descriptor.id, &account_id) {
+                Ok(s) => s,
+                Err(error) => {
+                    let kind = classify_scheduled_error(&error);
+                    return RunOutcome::FailedWithKind { error, kind };
+                }
+            };
+            let client = match slot.ensure_connected(&state.db, &state.data_dir).await {
+                Ok(c) => c,
+                Err(error) => {
+                    let kind = classify_scheduled_error(&error);
+                    return RunOutcome::FailedWithKind { error, kind };
+                }
+            };
+
+            let bridge = if slot.supports_http_mcp() && !scheduled_defs.is_empty() {
+                match AcpMcpBridge::start(scheduled_defs.clone()).await {
+                    Ok(b) => Some(b),
+                    Err(err) => {
+                        eprintln!("[seri-auto] failed to start ACP MCP bridge: {err}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let _bridge_guard = if let Some(ref b) = bridge {
+                Some(
+                    b.attach_turn(ActiveBridgeTurn {
+                        executor: Arc::clone(&scheduled_tools) as Arc<dyn ToolExecutor>,
+                        project_id: schedule.project_id.clone(),
+                        session_id: session_id.to_string(),
+                        workspace_roots: workspace_roots.clone(),
+                        cancel: cancel.clone(),
+                    })
+                    .await,
+                )
+            } else {
+                None
+            };
+            let mcp_servers = bridge
+                .as_ref()
+                .map(|b| vec![b.acp_mcp_server_entry()])
+                .unwrap_or_default();
+
+            let created = match client
+                .session_new(
+                    AcpSessionNewParams {
+                        cwd: cwd_str,
+                        mcp_servers,
+                    },
+                    DEFAULT_ACP_REQUEST_TIMEOUT,
+                )
+                .await
+            {
+                Ok(s) => s,
+                Err(err) => {
+                    let error = format_acp_error(
+                        descriptor.display_name,
+                        "session/new",
+                        &err,
+                        &client.stderr_tail(),
+                    );
+                    slot.set_last_error(Some(error.clone()));
+                    let kind = classify_scheduled_error(&error);
+                    return RunOutcome::FailedWithKind { error, kind };
+                }
+            };
+            slot.mark_session_known(&created.session_id);
+
+            let requested_model = route.model_id.trim();
+            if !requested_model.is_empty()
+                && client
+                    .session_set_config_option(
+                        &created.session_id,
+                        "model",
+                        requested_model,
+                        DEFAULT_ACP_REQUEST_TIMEOUT,
+                    )
+                    .await
+                    .is_err()
+            {
+                let _ = client
+                    .session_set_model(
+                        &created.session_id,
+                        requested_model,
+                        DEFAULT_ACP_REQUEST_TIMEOUT,
+                    )
+                    .await;
+            }
+
+            let (_reg, mut rx) = slot.register_turn_listener(&created.session_id);
+            let pump = tokio::spawn(async move {
+                let mut assistant_text = String::new();
+                let mut tool_calls: Vec<(String, String, String)> = Vec::new();
+                let mut tool_names: HashMap<String, String> = HashMap::new();
+                let mut finished_tools: HashSet<String> = HashSet::new();
+                let mut tool_results: Vec<(String, String, bool)> = Vec::new();
+
+                while let Some(ev) = rx.recv().await {
+                    match ev {
+                        AcpSessionEvent::SessionUpdate(update) => match update {
+                            AcpSessionUpdate::AgentMessageChunk { text } => {
+                                assistant_text.push_str(&text);
+                            }
+                            AcpSessionUpdate::ToolCall {
+                                tool_call_id,
+                                title,
+                                raw_input,
+                                ..
+                            } => {
+                                let call_id = if tool_call_id.is_empty() {
+                                    format!("acp-auto-{}", uuid::Uuid::new_v4())
+                                } else {
+                                    tool_call_id
+                                };
+                                if !tool_names.contains_key(&call_id) {
+                                    let raw = raw_input
+                                        .and_then(|v| serde_json::to_string(&v).ok())
+                                        .unwrap_or_else(|| "{}".to_string());
+                                    tool_names.insert(call_id.clone(), title.clone());
+                                    tool_calls.push((call_id, title, redact_text(&raw).text));
+                                }
+                            }
+                            AcpSessionUpdate::ToolCallUpdate {
+                                tool_call_id,
+                                status,
+                                content,
+                                raw_output,
+                                is_error,
+                                ..
+                            } => {
+                                let is_terminal = matches!(
+                                    status.as_deref(),
+                                    Some("completed" | "failed" | "error" | "rejected")
+                                );
+                                if is_terminal && finished_tools.insert(tool_call_id.clone()) {
+                                    let raw_preview = content
+                                        .or_else(|| {
+                                            raw_output.and_then(|v| serde_json::to_string(&v).ok())
+                                        })
+                                        .unwrap_or_else(|| {
+                                            status.unwrap_or_else(|| "completed".to_string())
+                                        });
+                                    let preview: String = redact_text(&raw_preview)
+                                        .text
+                                        .chars()
+                                        .take(2_000)
+                                        .collect();
+                                    tool_results.push((tool_call_id, preview, is_error));
+                                }
+                            }
+                            _ => {}
+                        },
+                        AcpSessionEvent::PermissionRequest { request, responder } => {
+                            let decision = crate::mode_runner::select_acp_permission_outcome(
+                                false,
+                                &request.options,
+                            );
+                            let _ = responder.respond(decision);
+                        }
+                        AcpSessionEvent::TransportClosed { .. } => break,
+                    }
+                }
+                (assistant_text, tool_calls, tool_results)
+            });
+
+            let combined_prompt = format!(
+                "<seri_automation_instructions>\n{system_prompt}\n</seri_automation_instructions>\n\n{}",
+                schedule.prompt
+            );
+            let prompt_res = client
+                .session_prompt(
+                    &created.session_id,
+                    vec![AcpPromptBlock::Text {
+                        text: combined_prompt,
+                    }],
+                    cancel.clone(),
+                    timeout,
+                )
+                .await;
+
+            drop(_bridge_guard);
+            if let Some(b) = bridge {
+                b.shutdown();
+            }
+            drop(_reg);
+            let (assistant_text, tool_calls, tool_results) = pump.await.unwrap_or_default();
+
+            match prompt_res {
+                Ok(res) => ExternalAutoOutcome::Completed {
+                    assistant_text,
+                    tool_calls,
+                    tool_results,
+                    input_tokens: res.input_tokens,
+                    output_tokens: res.output_tokens,
+                },
+                Err(AcpError::Cancelled) => ExternalAutoOutcome::Cancelled,
+                Err(AcpError::Timeout(_)) => ExternalAutoOutcome::TimedOut,
+                Err(err) => {
+                    let msg = format_acp_error(
+                        descriptor.display_name,
+                        "session/prompt",
+                        &err,
+                        &client.stderr_tail(),
+                    );
+                    slot.set_last_error(Some(msg.clone()));
+                    ExternalAutoOutcome::Failed(msg)
+                }
+            }
+        }
+    };
+
+    drop(turn_guard);
+
+    match exec_outcome {
+        ExternalAutoOutcome::TimedOut => RunOutcome::TimedOut {
+            error: format!(
+                "Scheduled run exceeded max duration of {}s.",
+                schedule.max_duration_seconds
+            ),
+        },
+        ExternalAutoOutcome::Cancelled => RunOutcome::Failed {
+            error: "Scheduled run was cancelled.".to_string(),
+        },
+        ExternalAutoOutcome::Failed(error) => {
+            let kind = classify_scheduled_error(&error);
+            RunOutcome::FailedWithKind { error, kind }
+        }
+        ExternalAutoOutcome::Completed {
+            assistant_text,
+            tool_calls,
+            tool_results,
+            input_tokens,
+            output_tokens,
+        } => {
+            if !tool_calls.is_empty() {
+                let parts = tool_calls
+                    .into_iter()
+                    .map(|(id, name, args_json)| {
+                        let arguments = serde_json::from_str::<serde_json::Value>(&args_json)
+                            .unwrap_or_else(|_| serde_json::json!({}));
+                        ContentPart::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                        }
+                    })
+                    .collect();
+                archive.push(ChatMessage {
+                    role: MessageRole::Assistant,
+                    parts,
+                });
+            }
+            for (call_id, content, is_error) in tool_results {
+                archive.push(ChatMessage {
+                    role: MessageRole::Tool,
+                    parts: vec![ContentPart::ToolResult {
+                        tool_call_id: call_id,
+                        content,
+                        is_error,
+                    }],
+                });
+            }
+            if !assistant_text.trim().is_empty() {
+                archive.push(ChatMessage {
+                    role: MessageRole::Assistant,
+                    parts: vec![ContentPart::Text {
+                        text: assistant_text,
+                    }],
+                });
+            }
+            let _ = archive.persist_to_db(&state.db, session_id, &HashSet::new());
+
+            let raw_summary = extract_assistant_summary(&archive);
+            let (was_quiet, summary, delivery_receipts) = deliver_automation_result(
+                state,
+                schedule,
+                &raw_summary,
+                &known_secret_literals,
+                dry_run_preview,
+                cancel,
+            )
+            .await;
+            let dedupe_hash = Some(blake3::hash(summary.as_bytes()).to_hex().to_string());
+            RunOutcome::OkWithTelemetry {
+                summary,
+                telemetry: RunTelemetry {
+                    input_tokens,
+                    output_tokens,
+                    cost_usd: 0.0,
+                    dedupe_hash,
+                    delivery_receipts,
+                    was_quiet,
+                },
+            }
         }
     }
 }
@@ -3131,7 +3846,7 @@ mod tests {
                 cadence_kind: ScheduleCadenceKind::Interval,
                 cadence_value: "3600".to_string(),
                 timezone: Some("UTC".to_string()),
-                model_provider: Some(GROK_PROVIDER_ID.to_string()),
+                model_provider: Some(seri_providers::GROK_PROVIDER_ID.to_string()),
                 model_id: Some("grok-4.7".to_string()),
                 credential_kind: Some("subscription".to_string()),
                 enabled: Some(true),
@@ -3248,5 +3963,203 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn scheduled_automation_runs_on_codex_app_server_with_dynamic_tools_and_fail_closed_approvals(
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::init_with_secrets(
+            dir.path().to_path_buf(),
+            Arc::new(seri_storage::secrets::MemorySecretStore::new()),
+        )
+        .unwrap();
+
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            async fn send(writer: &mut tokio::io::DuplexStream, payload: serde_json::Value) {
+                let mut line = serde_json::to_string(&payload).unwrap();
+                line.push('\n');
+                writer.write_all(line.as_bytes()).await.unwrap();
+                writer.flush().await.unwrap();
+            }
+            let mut lines = BufReader::new(server_read).lines();
+
+            while let Ok(Some(line)) = lines.next_line().await {
+                let msg: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let method = msg
+                    .get("method")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let id = msg.get("id").cloned();
+                match method {
+                    "initialize" => {
+                        assert_eq!(msg["params"]["capabilities"]["experimentalApi"], true);
+                        send(
+                            &mut server_write,
+                            serde_json::json!({ "id": id, "result": { "userAgent": "codex/0.180.0" } }),
+                        )
+                        .await;
+                    }
+                    "model/list" => {
+                        send(
+                            &mut server_write,
+                            serde_json::json!({
+                                "id": id,
+                                "result": {
+                                    "data": [{ "id": "gpt-5.4", "displayName": "GPT-5.4", "isDefault": true }],
+                                    "nextCursor": null
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "account/read" => {
+                        send(
+                            &mut server_write,
+                            serde_json::json!({
+                                "id": id,
+                                "result": {
+                                    "account": { "type": "chatgpt", "email": "dev@seriora.ai", "planType": "plus" },
+                                    "requiresOpenaiAuth": true
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "thread/start" => {
+                        assert_eq!(msg["params"]["ephemeral"], true);
+                        assert_eq!(msg["params"]["sandbox"], "read-only");
+                        assert_eq!(msg["params"]["approvalPolicy"], "on-request");
+                        assert!(msg["params"]["developerInstructions"]
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("scheduled automation"));
+                        send(
+                            &mut server_write,
+                            serde_json::json!({ "id": id, "result": { "thread": { "id": "thr_auto_1" } } }),
+                        )
+                        .await;
+                    }
+                    "turn/start" => {
+                        send(
+                            &mut server_write,
+                            serde_json::json!({ "id": id, "result": { "turn": { "id": "turn_auto_1" } } }),
+                        )
+                        .await;
+                        // Verify shell approvals are auto-declined fail-closed during scheduled runs
+                        send(
+                            &mut server_write,
+                            serde_json::json!({
+                                "id": 91,
+                                "method": "item/commandExecution/requestApproval",
+                                "params": {
+                                    "threadId": "thr_auto_1",
+                                    "turnId": "turn_auto_1",
+                                    "itemId": "cmd_bad",
+                                    "command": "rm -rf /"
+                                }
+                            }),
+                        )
+                        .await;
+                        let reply: serde_json::Value =
+                            serde_json::from_str(&lines.next_line().await.unwrap().unwrap())
+                                .unwrap();
+                        assert_eq!(reply["id"], 91);
+                        assert_eq!(reply["result"]["decision"], "decline");
+
+                        send(
+                            &mut server_write,
+                            serde_json::json!({
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": "thr_auto_1",
+                                    "turnId": "turn_auto_1",
+                                    "itemId": "msg_1",
+                                    "delta": "Morning digest: 2 calendar events, 1 urgent email."
+                                }
+                            }),
+                        )
+                        .await;
+                        send(
+                            &mut server_write,
+                            serde_json::json!({
+                                "method": "turn/completed",
+                                "params": {
+                                    "threadId": "thr_auto_1",
+                                    "turn": { "id": "turn_auto_1", "status": "completed" },
+                                    "usage": { "inputTokens": 210, "outputTokens": 32 }
+                                }
+                            }),
+                        )
+                        .await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let cell = Arc::new(StdMutex::new(Some((client_read, client_write))));
+        state.acp.set_codex_test_connector(
+            crate::acp::DEFAULT_RUNTIME_ACCOUNT_ID,
+            Arc::new(move || {
+                let (r, w) = cell.lock().unwrap().take().unwrap();
+                Ok(seri_core::CodexAppServerClient::from_io(
+                    r,
+                    w,
+                    seri_core::StderrRingBuffer::default(),
+                ))
+            }),
+        );
+
+        let refreshed = state
+            .acp
+            .refresh_models_for(&state, seri_core::CODEX_RUNTIME_ID, None)
+            .await
+            .expect("refresh codex models");
+        assert_eq!(refreshed.len(), 1);
+
+        // Verify resolve_scheduled_model_route picks up the connected Codex subscription with ZERO API keys configured!
+        let resolved =
+            resolve_scheduled_model_route(&state, seri_storage::models::GENERAL_PROJECT_ID)
+                .expect("should resolve external subscription route");
+        assert_eq!(resolved.provider_id, seri_core::CODEX_PROVIDER_ID);
+        assert_eq!(resolved.model_id, "gpt-5.4");
+        assert_eq!(resolved.credential_kind, CredentialKind::Subscription);
+
+        let sched = create_schedule_impl(
+            &state,
+            CreateScheduleInput {
+                project_id: seri_storage::models::GENERAL_PROJECT_ID.to_string(),
+                name: "Morning Digest".to_string(),
+                prompt: "Summarize my calendar and unread emails.".to_string(),
+                cadence_kind: ScheduleCadenceKind::Interval,
+                cadence_value: "3600".to_string(),
+                timezone: Some("UTC".to_string()),
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let run = run_schedule_now_impl(&state, &sched.id)
+            .await
+            .expect("scheduled automation run on codex-app-server");
+        assert_eq!(run.status, seri_storage::models::ScheduleRunStatus::Ok);
+        assert!(run
+            .summary
+            .as_deref()
+            .unwrap_or("")
+            .contains("Morning digest: 2 calendar events"));
+        assert_eq!(run.input_tokens, 210);
+        assert_eq!(run.output_tokens, 32);
+
+        server_task.await.unwrap();
+        state.acp.shutdown().await;
     }
 }

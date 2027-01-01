@@ -12,9 +12,9 @@ use crate::acp::process::{spawn_acp_process, spawn_stderr_drain, StderrRingBuffe
 use crate::acp::types::AcpSpawnSpec;
 use crate::codex_app_server::types::{
     CodexAccountInfo, CodexApprovalDecision, CodexApprovalKind, CodexApprovalRequest,
-    CodexClientInfo, CodexError, CodexInitializeResult, CodexLoginStartResult, CodexModelInfo,
-    CodexModelListPage, CodexPlanEntry, CodexThreadHandle, CodexThreadStartParams, CodexTurnHandle,
-    CodexTurnStartParams,
+    CodexClientInfo, CodexDynamicToolCallRequest, CodexError, CodexInitializeResult,
+    CodexLoginStartResult, CodexModelInfo, CodexModelListPage, CodexPlanEntry, CodexThreadHandle,
+    CodexThreadStartParams, CodexTurnHandle, CodexTurnStartParams,
 };
 use crate::process::ProcessTreeGuard;
 
@@ -49,6 +49,55 @@ impl Drop for CodexApprovalResponder {
                 &self.write_tx,
                 &self.rpc_id,
                 CodexApprovalDecision::Cancel.to_rpc_result(),
+            );
+        }
+    }
+}
+
+pub struct CodexDynamicToolCallResponder {
+    rpc_id: Value,
+    write_tx: mpsc::UnboundedSender<String>,
+    replied: bool,
+}
+
+impl CodexDynamicToolCallResponder {
+    fn new(rpc_id: Value, write_tx: mpsc::UnboundedSender<String>) -> Self {
+        Self {
+            rpc_id,
+            write_tx,
+            replied: false,
+        }
+    }
+
+    pub fn respond(mut self, success: bool, text: String) -> Result<(), CodexError> {
+        self.replied = true;
+        send_rpc_response(
+            &self.write_tx,
+            &self.rpc_id,
+            json!({
+                "success": success,
+                "contentItems": [{
+                    "type": "inputText",
+                    "text": text,
+                }]
+            }),
+        )
+    }
+}
+
+impl Drop for CodexDynamicToolCallResponder {
+    fn drop(&mut self) {
+        if !self.replied {
+            let _ = send_rpc_response(
+                &self.write_tx,
+                &self.rpc_id,
+                json!({
+                    "success": false,
+                    "contentItems": [{
+                        "type": "inputText",
+                        "text": "Dynamic tool call cancelled."
+                    }]
+                }),
             );
         }
     }
@@ -103,6 +152,10 @@ pub enum CodexInboundEvent {
     ApprovalRequest {
         request: CodexApprovalRequest,
         responder: CodexApprovalResponder,
+    },
+    DynamicToolCall {
+        request: CodexDynamicToolCallRequest,
+        responder: CodexDynamicToolCallResponder,
     },
     TransportClosed {
         exit_code: Option<i32>,
@@ -312,6 +365,9 @@ impl CodexAppServerClient {
                         "name": client_info.name,
                         "title": client_info.title,
                         "version": client_info.version,
+                    },
+                    "capabilities": {
+                        "experimentalApi": true,
                     }
                 }),
                 timeout,
@@ -396,6 +452,27 @@ impl CodexAppServerClient {
         }
         if let Some(model) = params.model.filter(|m| !m.trim().is_empty()) {
             payload.insert("model".to_string(), Value::String(model));
+        }
+        if let Some(instructions) = params
+            .developer_instructions
+            .filter(|s| !s.trim().is_empty())
+        {
+            payload.insert(
+                "developerInstructions".to_string(),
+                Value::String(instructions),
+            );
+        }
+        if !params.dynamic_tools.is_empty() {
+            payload.insert(
+                "dynamicTools".to_string(),
+                Value::Array(
+                    params
+                        .dynamic_tools
+                        .iter()
+                        .map(crate::codex_app_server::types::CodexDynamicToolSpec::to_rpc_value)
+                        .collect(),
+                ),
+            );
         }
         let value = self
             .call("thread/start", Value::Object(payload), timeout)
@@ -670,6 +747,18 @@ fn handle_inbound_message(
                         let _ = send_rpc_error(write_tx, &rpc_id, -32602, &err.to_string());
                     }
                 }
+            } else if method_name == "item/tool/call" {
+                match CodexDynamicToolCallRequest::from_rpc_params(rpc_id.clone(), &params) {
+                    Ok(request) => {
+                        let responder =
+                            CodexDynamicToolCallResponder::new(rpc_id, write_tx.clone());
+                        let _ = event_tx
+                            .send(CodexInboundEvent::DynamicToolCall { request, responder });
+                    }
+                    Err(err) => {
+                        let _ = send_rpc_error(write_tx, &rpc_id, -32602, &err.to_string());
+                    }
+                }
             } else {
                 let _ = send_rpc_error(
                     write_tx,
@@ -732,7 +821,7 @@ fn parse_notification(method: &str, params: &Value) -> Option<CodexInboundEvent>
             let item_type = str_field(item, &["type"]);
             if matches!(
                 item_type.as_str(),
-                "agentMessage" | "userMessage" | "reasoning" | ""
+                "agentMessage" | "userMessage" | "reasoning" | "dynamicToolCall" | ""
             ) {
                 return None;
             }
@@ -779,7 +868,7 @@ fn parse_notification(method: &str, params: &Value) -> Option<CodexInboundEvent>
             let item_type = str_field(item, &["type"]);
             if matches!(
                 item_type.as_str(),
-                "agentMessage" | "userMessage" | "reasoning" | ""
+                "agentMessage" | "userMessage" | "reasoning" | "dynamicToolCall" | ""
             ) {
                 return None;
             }

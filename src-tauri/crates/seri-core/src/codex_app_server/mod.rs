@@ -4,14 +4,16 @@ pub mod client;
 pub mod types;
 
 pub use client::{
-    CodexAppServerClient, CodexApprovalResponder, CodexInboundEvent, DEFAULT_CODEX_REQUEST_TIMEOUT,
+    CodexAppServerClient, CodexApprovalResponder, CodexDynamicToolCallResponder, CodexInboundEvent,
+    DEFAULT_CODEX_REQUEST_TIMEOUT,
 };
 pub use types::{
     CodexAccountInfo, CodexApprovalDecision, CodexApprovalKind, CodexApprovalPolicy,
-    CodexApprovalRequest, CodexClientInfo, CodexError, CodexInitializeResult, CodexInputBlock,
-    CodexLoginStartResult, CodexModelInfo, CodexModelListPage, CodexPlanEntry, CodexSandboxMode,
-    CodexThreadHandle, CodexThreadStartParams, CodexTurnHandle, CodexTurnStartParams,
-    SERI_CODEX_CLIENT_NAME, SERI_CODEX_CLIENT_TITLE,
+    CodexApprovalRequest, CodexClientInfo, CodexDynamicToolCallRequest, CodexDynamicToolSpec,
+    CodexError, CodexInitializeResult, CodexInputBlock, CodexLoginStartResult, CodexModelInfo,
+    CodexModelListPage, CodexPlanEntry, CodexSandboxMode, CodexThreadHandle,
+    CodexThreadStartParams, CodexTurnHandle, CodexTurnStartParams, SERI_CODEX_CLIENT_NAME,
+    SERI_CODEX_CLIENT_TITLE,
 };
 
 #[cfg(test)]
@@ -285,6 +287,8 @@ mod tests {
                     approval_policy: CodexApprovalPolicy::OnRequest,
                     sandbox: CodexSandboxMode::WorkspaceWrite,
                     ephemeral: false,
+                    developer_instructions: None,
+                    dynamic_tools: Vec::new(),
                 },
                 Duration::from_secs(5),
             )
@@ -407,5 +411,146 @@ mod tests {
         }
 
         server.await.expect("server received cancel decision");
+    }
+
+    #[tokio::test]
+    async fn codex_app_server_dynamic_tools_and_item_tool_call_roundtrip() {
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+
+        let (client, mut events) =
+            CodexAppServerClient::from_io(client_read, client_write, StderrRingBuffer::default());
+
+        let server = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+
+            let init_req: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(init_req["method"], "initialize");
+            assert_eq!(init_req["params"]["capabilities"]["experimentalApi"], true);
+            send_line(
+                &mut server_write,
+                &json!({ "id": init_req["id"], "result": { "userAgent": "codex/0.180.0" } }),
+            )
+            .await;
+
+            let _init_notif: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+
+            let thread_req: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(thread_req["method"], "thread/start");
+            assert_eq!(
+                thread_req["params"]["developerInstructions"],
+                "Use Seri Gmail tools directly."
+            );
+            assert_eq!(
+                thread_req["params"]["dynamicTools"][0]["name"],
+                "google_workspace_gmail_search"
+            );
+            assert_eq!(thread_req["params"]["dynamicTools"][0]["type"], "function");
+            send_line(
+                &mut server_write,
+                &json!({ "id": thread_req["id"], "result": { "thread": { "id": "thr_dyn" } } }),
+            )
+            .await;
+
+            // Server invokes dynamic tool on client
+            send_line(
+                &mut server_write,
+                &json!({
+                    "id": 201,
+                    "method": "item/tool/call",
+                    "params": {
+                        "callId": "call_gmail_1",
+                        "threadId": "thr_dyn",
+                        "turnId": "turn_1",
+                        "tool": "google_workspace_gmail_search",
+                        "arguments": { "query": "newer_than:1d" }
+                    }
+                }),
+            )
+            .await;
+
+            let reply: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(reply["id"], 201);
+            assert_eq!(reply["result"]["success"], true);
+            assert_eq!(reply["result"]["contentItems"][0]["type"], "inputText");
+            assert!(reply["result"]["contentItems"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Invoice #42"));
+
+            // Dropped responder sends failure fallback
+            send_line(
+                &mut server_write,
+                &json!({
+                    "id": 202,
+                    "method": "item/tool/call",
+                    "params": {
+                        "callId": "call_gmail_2",
+                        "threadId": "thr_dyn",
+                        "turnId": "turn_1",
+                        "tool": "google_workspace_gmail_search",
+                        "arguments": {}
+                    }
+                }),
+            )
+            .await;
+
+            let drop_reply: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(drop_reply["id"], 202);
+            assert_eq!(drop_reply["result"]["success"], false);
+        });
+
+        client
+            .initialize(CodexClientInfo::seri_desktop(), Duration::from_secs(5))
+            .await
+            .expect("initialize");
+
+        let thread = client
+            .thread_start(
+                CodexThreadStartParams {
+                    cwd: "/workspace/demo".to_string(),
+                    model: Some("gpt-5.4".to_string()),
+                    approval_policy: CodexApprovalPolicy::OnRequest,
+                    sandbox: CodexSandboxMode::ReadOnly,
+                    ephemeral: true,
+                    developer_instructions: Some("Use Seri Gmail tools directly.".to_string()),
+                    dynamic_tools: vec![CodexDynamicToolSpec {
+                        name: "google_workspace_gmail_search".to_string(),
+                        description: "Search Gmail messages.".to_string(),
+                        input_schema: json!({
+                            "type": "object",
+                            "properties": { "query": { "type": "string" } }
+                        }),
+                    }],
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("thread/start");
+        assert_eq!(thread.thread_id, "thr_dyn");
+
+        match events.recv().await.expect("first dynamic tool call") {
+            CodexInboundEvent::DynamicToolCall { request, responder } => {
+                assert_eq!(request.call_id, "call_gmail_1");
+                assert_eq!(request.tool, "google_workspace_gmail_search");
+                assert_eq!(request.arguments["query"], "newer_than:1d");
+                responder
+                    .respond(true, "1 email found: Invoice #42".to_string())
+                    .expect("respond dynamic tool");
+            }
+            _ => panic!("expected DynamicToolCall"),
+        }
+
+        match events.recv().await.expect("second dynamic tool call") {
+            CodexInboundEvent::DynamicToolCall { responder, .. } => drop(responder),
+            _ => panic!("expected second DynamicToolCall"),
+        }
+
+        server.await.expect("mock server verified dynamic tools");
     }
 }

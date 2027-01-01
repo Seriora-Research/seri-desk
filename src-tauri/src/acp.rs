@@ -11,7 +11,8 @@ use seri_core::{
     AcpClientInfo, AcpError, AcpInboundEvent, AcpModelInfo, AcpPermissionOutcome,
     AcpPermissionRequest, AcpPermissionResponder, AcpSessionNewParams, AcpSessionUpdate,
     AcpSpawnSpec, CodexAppServerClient, CodexApprovalDecision, CodexApprovalRequest,
-    CodexApprovalResponder, CodexClientInfo, CodexError, CodexInboundEvent, CodexModelInfo,
+    CodexApprovalResponder, CodexClientInfo, CodexDynamicToolCallRequest,
+    CodexDynamicToolCallResponder, CodexError, CodexInboundEvent, CodexModelInfo,
     ExternalRuntimeDescriptor, ExternalRuntimeProtocol, ANTIGRAVITY_PROVIDER_ID,
     ANTIGRAVITY_RUNTIME_ID, BUILTIN_EXTERNAL_RUNTIMES, CODEX_PROVIDER_ID, CODEX_RUNTIME_ID,
     DEFAULT_ACP_REQUEST_TIMEOUT, DEFAULT_CODEX_REQUEST_TIMEOUT, GROK_BUILD_PROVIDER_ID,
@@ -25,6 +26,7 @@ use specta_typescript::Number;
 use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex};
 use uuid::Uuid;
 
+use crate::acp_mcp_bridge::AcpMcpBridge;
 use crate::state::AppState;
 
 pub const ANTIGRAVITY_ACP_PROVIDER_ID: &str = ANTIGRAVITY_PROVIDER_ID;
@@ -182,6 +184,10 @@ pub enum CodexSessionEvent {
         request: CodexApprovalRequest,
         responder: CodexApprovalResponder,
     },
+    DynamicToolCall {
+        request: CodexDynamicToolCallRequest,
+        responder: CodexDynamicToolCallResponder,
+    },
     TransportClosed {
         exit_code: Option<i32>,
         stderr_tail: String,
@@ -263,8 +269,11 @@ pub struct AcpSlot {
     account_id: String,
     conn: AsyncMutex<Option<LiveAcpConnection>>,
     running: AtomicBool,
+    supports_http_mcp: AtomicBool,
     subscribers: Arc<StdMutex<HashMap<String, mpsc::UnboundedSender<AcpSessionEvent>>>>,
     known_sessions: Arc<StdMutex<HashSet<String>>>,
+    session_fingerprints: Arc<StdMutex<HashMap<String, String>>>,
+    session_bridges: Arc<StdMutex<HashMap<String, Arc<AcpMcpBridge>>>>,
     active_turns: Arc<AtomicUsize>,
     last_activity_ms: Arc<AtomicU64>,
     last_auth_methods: StdMutex<Vec<AcpAuthMethod>>,
@@ -281,8 +290,11 @@ impl AcpSlot {
             account_id,
             conn: AsyncMutex::new(None),
             running: AtomicBool::new(false),
+            supports_http_mcp: AtomicBool::new(false),
             subscribers: Arc::new(StdMutex::new(HashMap::new())),
             known_sessions: Arc::new(StdMutex::new(HashSet::new())),
+            session_fingerprints: Arc::new(StdMutex::new(HashMap::new())),
+            session_bridges: Arc::new(StdMutex::new(HashMap::new())),
             active_turns: Arc::new(AtomicUsize::new(0)),
             last_activity_ms: Arc::new(AtomicU64::new(now_ms_u64())),
             last_auth_methods: StdMutex::new(Vec::new()),
@@ -297,6 +309,10 @@ impl AcpSlot {
         self.running.load(Ordering::SeqCst)
     }
 
+    pub fn supports_http_mcp(&self) -> bool {
+        self.supports_http_mcp.load(Ordering::SeqCst)
+    }
+
     pub fn touch_activity(&self) {
         self.last_activity_ms.store(now_ms_u64(), Ordering::SeqCst);
     }
@@ -308,9 +324,68 @@ impl AcpSlot {
             .is_some_and(|set| set.contains(acp_session_id))
     }
 
+    pub fn session_matches_fingerprint(&self, acp_session_id: &str, fingerprint: &str) -> bool {
+        if !self.is_session_known(acp_session_id) {
+            return false;
+        }
+        self.session_fingerprints
+            .lock()
+            .ok()
+            .and_then(|map| map.get(acp_session_id).cloned())
+            .as_deref()
+            == Some(fingerprint)
+    }
+
     pub fn mark_session_known(&self, acp_session_id: &str) {
         if let Ok(mut set) = self.known_sessions.lock() {
             set.insert(acp_session_id.to_string());
+        }
+    }
+
+    pub fn mark_session_with_fingerprint(&self, acp_session_id: &str, fingerprint: String) {
+        self.mark_session_known(acp_session_id);
+        if let Ok(mut map) = self.session_fingerprints.lock() {
+            map.insert(acp_session_id.to_string(), fingerprint);
+        }
+    }
+
+    pub fn get_session_bridge(&self, acp_session_id: &str) -> Option<Arc<AcpMcpBridge>> {
+        self.session_bridges
+            .lock()
+            .ok()
+            .and_then(|map| map.get(acp_session_id).cloned())
+    }
+
+    pub fn set_session_bridge(&self, acp_session_id: &str, bridge: Option<Arc<AcpMcpBridge>>) {
+        if let Ok(mut map) = self.session_bridges.lock() {
+            if let Some(old) = map.remove(acp_session_id) {
+                old.shutdown();
+            }
+            if let Some(b) = bridge {
+                map.insert(acp_session_id.to_string(), b);
+            }
+        }
+    }
+
+    pub fn remove_session_binding(&self, acp_session_id: &str) {
+        if let Ok(mut set) = self.known_sessions.lock() {
+            set.remove(acp_session_id);
+        }
+        if let Ok(mut fps) = self.session_fingerprints.lock() {
+            fps.remove(acp_session_id);
+        }
+        if let Ok(mut bridges) = self.session_bridges.lock() {
+            if let Some(old) = bridges.remove(acp_session_id) {
+                old.shutdown();
+            }
+        }
+    }
+
+    fn clear_session_bridges(&self) {
+        if let Ok(mut bridges) = self.session_bridges.lock() {
+            for (_, bridge) in bridges.drain() {
+                bridge.shutdown();
+            }
         }
     }
 
@@ -363,9 +438,14 @@ impl AcpSlot {
 
         *guard = None;
         self.running.store(false, Ordering::SeqCst);
+        self.supports_http_mcp.store(false, Ordering::SeqCst);
         if let Ok(mut known) = self.known_sessions.lock() {
             known.clear();
         }
+        if let Ok(mut fps) = self.session_fingerprints.lock() {
+            fps.clear();
+        }
+        self.clear_session_bridges();
 
         let (client, events, binary_label) = self.spawn_raw_client(db, data_dir)?;
         let init = match client
@@ -386,6 +466,12 @@ impl AcpSlot {
             }
         };
 
+        let http_mcp = init
+            .agent_capabilities
+            .pointer("/mcpCapabilities/http")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        self.supports_http_mcp.store(http_mcp, Ordering::SeqCst);
         if let Ok(mut methods) = self.last_auth_methods.lock() {
             *methods = init.auth_methods;
         }
@@ -478,9 +564,14 @@ impl AcpSlot {
                         stderr_tail,
                     } => {
                         slot.running.store(false, Ordering::SeqCst);
+                        slot.supports_http_mcp.store(false, Ordering::SeqCst);
                         if let Ok(mut known) = slot.known_sessions.lock() {
                             known.clear();
                         }
+                        if let Ok(mut fps) = slot.session_fingerprints.lock() {
+                            fps.clear();
+                        }
+                        slot.clear_session_bridges();
                         if !stderr_tail.is_empty() {
                             slot.set_last_error(Some(stderr_tail.clone()));
                         }
@@ -510,9 +601,14 @@ impl AcpSlot {
             live.client.shutdown();
         }
         self.running.store(false, Ordering::SeqCst);
+        self.supports_http_mcp.store(false, Ordering::SeqCst);
         if let Ok(mut known) = self.known_sessions.lock() {
             known.clear();
         }
+        if let Ok(mut fps) = self.session_fingerprints.lock() {
+            fps.clear();
+        }
+        self.clear_session_bridges();
     }
 }
 
@@ -523,6 +619,7 @@ pub struct CodexSlot {
     running: AtomicBool,
     subscribers: Arc<StdMutex<HashMap<String, mpsc::UnboundedSender<CodexSessionEvent>>>>,
     known_threads: Arc<StdMutex<HashSet<String>>>,
+    thread_fingerprints: Arc<StdMutex<HashMap<String, String>>>,
     active_turns: Arc<AtomicUsize>,
     last_activity_ms: Arc<AtomicU64>,
     login_tx: broadcast::Sender<CodexLoginCompletionNotice>,
@@ -542,6 +639,7 @@ impl CodexSlot {
             running: AtomicBool::new(false),
             subscribers: Arc::new(StdMutex::new(HashMap::new())),
             known_threads: Arc::new(StdMutex::new(HashSet::new())),
+            thread_fingerprints: Arc::new(StdMutex::new(HashMap::new())),
             active_turns: Arc::new(AtomicUsize::new(0)),
             last_activity_ms: Arc::new(AtomicU64::new(now_ms_u64())),
             login_tx,
@@ -567,9 +665,28 @@ impl CodexSlot {
             .is_some_and(|set| set.contains(thread_id))
     }
 
+    pub fn thread_matches_fingerprint(&self, thread_id: &str, fingerprint: &str) -> bool {
+        if !self.is_thread_known(thread_id) {
+            return false;
+        }
+        self.thread_fingerprints
+            .lock()
+            .ok()
+            .and_then(|map| map.get(thread_id).cloned())
+            .as_deref()
+            == Some(fingerprint)
+    }
+
     pub fn mark_thread_known(&self, thread_id: &str) {
         if let Ok(mut set) = self.known_threads.lock() {
             set.insert(thread_id.to_string());
+        }
+    }
+
+    pub fn mark_thread_with_fingerprint(&self, thread_id: &str, fingerprint: String) {
+        self.mark_thread_known(thread_id);
+        if let Ok(mut map) = self.thread_fingerprints.lock() {
+            map.insert(thread_id.to_string(), fingerprint);
         }
     }
 
@@ -624,6 +741,9 @@ impl CodexSlot {
         self.running.store(false, Ordering::SeqCst);
         if let Ok(mut known) = self.known_threads.lock() {
             known.clear();
+        }
+        if let Ok(mut fps) = self.thread_fingerprints.lock() {
+            fps.clear();
         }
 
         let (client, events, binary_label) = self.spawn_raw_client(db, data_dir)?;
@@ -848,6 +968,23 @@ impl CodexSlot {
                             let _ = responder.respond(CodexApprovalDecision::Cancel);
                         }
                     }
+                    CodexInboundEvent::DynamicToolCall { request, responder } => {
+                        slot.touch_activity();
+                        let tx = slot
+                            .subscribers
+                            .lock()
+                            .ok()
+                            .and_then(|map| map.get(&request.thread_id).cloned());
+                        if let Some(tx) = tx {
+                            let _ =
+                                tx.send(CodexSessionEvent::DynamicToolCall { request, responder });
+                        } else {
+                            let _ = responder.respond(
+                                false,
+                                "No active turn listener for dynamic tool call.".to_string(),
+                            );
+                        }
+                    }
                     CodexInboundEvent::TransportClosed {
                         exit_code,
                         stderr_tail,
@@ -855,6 +992,9 @@ impl CodexSlot {
                         slot.running.store(false, Ordering::SeqCst);
                         if let Ok(mut known) = slot.known_threads.lock() {
                             known.clear();
+                        }
+                        if let Ok(mut fps) = slot.thread_fingerprints.lock() {
+                            fps.clear();
                         }
                         if !stderr_tail.is_empty() {
                             slot.set_last_error(Some(stderr_tail.clone()));
@@ -887,6 +1027,9 @@ impl CodexSlot {
         self.running.store(false, Ordering::SeqCst);
         if let Ok(mut known) = self.known_threads.lock() {
             known.clear();
+        }
+        if let Ok(mut fps) = self.thread_fingerprints.lock() {
+            fps.clear();
         }
     }
 }
@@ -1000,6 +1143,31 @@ impl ExternalRuntimeHub {
         if let Ok(mut guard) = slot.test_connector.lock() {
             *guard = Some(connector);
         };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_test_connector(&self, runtime_id: &str, account_id: Option<&str>) -> bool {
+        let target_acc = account_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_RUNTIME_ACCOUNT_ID);
+        if runtime_id == CODEX_RUNTIME_ID {
+            let key = RuntimeSlotKey::new(runtime_id, target_acc);
+            return self
+                .inner
+                .codex_slots
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&key).cloned())
+                .is_some_and(|slot| slot.test_connector.lock().ok().is_some_and(|g| g.is_some()));
+        }
+        let key = RuntimeSlotKey::new(runtime_id, target_acc);
+        self.inner
+            .acp_slots
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&key).cloned())
+            .is_some_and(|slot| slot.test_connector.lock().ok().is_some_and(|g| g.is_some()))
     }
 
     fn ensure_idle_reaper_started(&self) {

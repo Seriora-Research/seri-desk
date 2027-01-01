@@ -224,6 +224,8 @@ pub(crate) async fn run_codex_mode_turn(
                 approval_policy,
                 sandbox,
                 ephemeral: true,
+                developer_instructions: None,
+                dynamic_tools: Vec::new(),
             },
             DEFAULT_CODEX_REQUEST_TIMEOUT,
         )
@@ -282,6 +284,12 @@ pub(crate) async fn run_codex_mode_turn(
                             CodexApprovalDecision::Accept
                         };
                         let _ = responder.respond(decision);
+                    }
+                    CodexSessionEvent::DynamicToolCall { responder, .. } => {
+                        let _ = responder.respond(
+                            false,
+                            "Dynamic tools are not enabled for this mode turn.".to_string(),
+                        );
                     }
                     CodexSessionEvent::TurnCompleted {
                         turn_id,
