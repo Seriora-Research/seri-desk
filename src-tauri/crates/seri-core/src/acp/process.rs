@@ -72,9 +72,32 @@ pub fn spawn_acp_process(spec: &AcpSpawnSpec) -> Result<SpawnedAcpChild, AcpErro
         ));
     }
 
-    let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args)
-        .stdin(Stdio::piped())
+    #[cfg(windows)]
+    let mut cmd = {
+        let is_batch_shim = spec
+            .program
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+        if is_batch_shim {
+            let mut c = Command::new("cmd.exe");
+            c.arg("/C").arg(&spec.program).args(&spec.args);
+            c
+        } else {
+            let mut c = Command::new(&spec.program);
+            c.args(&spec.args);
+            c
+        }
+    };
+
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new(&spec.program);
+        c.args(&spec.args);
+        c
+    };
+
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);

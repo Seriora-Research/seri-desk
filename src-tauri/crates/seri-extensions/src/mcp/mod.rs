@@ -11,9 +11,12 @@ pub use client::{
 };
 pub use endpoint::{redact_mcp_text, McpEndpoint};
 pub use types::{
-    canonical_json_string, compute_server_identity, compute_tool_fingerprint, expand_env_refs,
-    filter_valid_mcp_grants, is_dangerous_mcp_env_var, is_valid_mcp_server_name, mcp_grant_key,
-    mcp_tool_name, parse_mcp_grant_key, validate_mcp_stdio_env, McpOAuthConfig, McpServerSpec,
-    McpToolDescriptor, McpTransportConfig, DANGEROUS_MCP_ENV_VARS, MCP_TOOL_PREFIX,
-    SAFE_STDIO_BASE_ENV_ALLOWLIST, TOOL_FINGERPRINT_HEX_LEN,
+    canonical_json_string, compute_server_identity, compute_tool_fingerprint,
+    compute_tool_fingerprint_with_ui, expand_env_refs, filter_valid_mcp_grants,
+    is_dangerous_mcp_env_var, is_mcp_app_mime_type, is_valid_mcp_server_name, is_valid_mcp_ui_uri,
+    mcp_grant_key, mcp_tool_name, parse_mcp_grant_key, parse_tool_ui_meta, parse_ui_resource_meta,
+    validate_mcp_stdio_env, McpOAuthConfig, McpServerSpec, McpToolDescriptor, McpToolUiMeta,
+    McpToolVisibility, McpTransportConfig, McpUiCsp, McpUiPermissions, McpUiResource,
+    McpUiResourceMeta, DANGEROUS_MCP_ENV_VARS, MAX_MCP_UI_RESOURCE_BYTES, MCP_APP_EXTENSION_ID,
+    MCP_APP_MIME_TYPE, MCP_TOOL_PREFIX, SAFE_STDIO_BASE_ENV_ALLOWLIST, TOOL_FINGERPRINT_HEX_LEN,
 };

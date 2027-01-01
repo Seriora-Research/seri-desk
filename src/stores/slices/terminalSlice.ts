@@ -109,6 +109,7 @@ export const createTerminalSlice: SliceCreator<TerminalSlice> = ({ client, set, 
           browserSplitOpen: false,
           activeCodeFilePath: null,
           splitSessionId: null,
+          activeMcpAppView: null,
         };
       });
     },
@@ -159,6 +160,7 @@ export const createTerminalSlice: SliceCreator<TerminalSlice> = ({ client, set, 
           browserSplitOpen: false,
           activeCodeFilePath: null,
           splitSessionId: null,
+          activeMcpAppView: null,
         }));
         return created;
       } catch (err) {

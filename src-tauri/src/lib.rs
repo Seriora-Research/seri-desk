@@ -21,6 +21,7 @@ pub mod daemon;
 pub mod desktop;
 pub mod diagnostics;
 pub mod extensions;
+pub mod mcp_apps;
 pub mod mode_runner;
 pub mod permissions;
 pub mod persistent;
@@ -80,20 +81,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::export_session_markdown,
             commands::search_messages,
             commands::list_provider_statuses,
-            commands::list_subscriptions_overview,
-            commands::update_grok_oauth_config,
-            commands::update_codex_oauth_config,
-            commands::start_grok_device_flow,
-            commands::cancel_subscription_connect,
             commands::list_credential_accounts,
             commands::add_api_key_account,
             commands::test_api_key_account,
             commands::rename_credential_account,
             commands::set_default_credential_account,
             commands::delete_credential_account,
-            commands::complete_grok_device_flow_account,
-            commands::connect_codex_subscription_account,
-            commands::import_external_codex_auth_account,
             commands::list_local_endpoints,
             commands::create_local_endpoint,
             commands::update_local_endpoint,
@@ -142,6 +135,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::set_plugin_enabled,
             commands::uninstall_plugin,
             commands::list_mcp_servers,
+            commands::list_session_mcp_app_views,
+            commands::open_mcp_app_link,
+            commands::call_mcp_app_tool,
+            commands::update_mcp_app_model_context,
+            commands::sanitize_mcp_app_message,
             commands::approve_mcp_stdio_server,
             commands::refresh_mcp_server_tools,
             commands::save_user_mcp_server,
@@ -182,10 +180,14 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::save_web_search_config,
             commands::get_subagent_role_routes,
             commands::save_subagent_role_routes,
-            commands::get_acp_runtime_status,
-            commands::refresh_acp_models,
-            commands::start_acp_login,
-            commands::set_acp_binary_path,
+            commands::list_external_runtimes,
+            commands::refresh_external_runtime_models,
+            commands::start_external_runtime_login,
+            commands::add_external_runtime_account,
+            commands::rename_external_runtime_account,
+            commands::set_default_external_runtime_account,
+            commands::remove_external_runtime_account,
+            commands::set_external_runtime_binary_path,
             commands::get_lsp_status,
             commands::update_lsp_config,
             commands::get_browser_runtime_status,
@@ -478,6 +480,36 @@ pub fn run() {
                                     "artifact worker failed",
                                 ),
                             },
+                        },
+                    };
+                    responder.respond(response);
+                });
+            },
+        )
+        .register_asynchronous_uri_scheme_protocol(
+            "seri-mcp-app",
+            move |ctx, request, responder| {
+                let app_handle = ctx.app_handle().clone();
+                let uri = request.uri().to_string();
+                tauri::async_runtime::spawn(async move {
+                    let response = match app_handle
+                        .try_state::<state::AppState>()
+                        .map(|s| s.inner().clone())
+                    {
+                        None => mcp_apps::mcp_app_error_response(
+                            tauri::http::StatusCode::SERVICE_UNAVAILABLE,
+                            "application state unavailable",
+                        ),
+                        Some(app_state) => match tokio::task::spawn_blocking(move || {
+                            mcp_apps::handle_mcp_app_request(&app_state, &uri)
+                        })
+                        .await
+                        {
+                            Ok(resp) => resp,
+                            Err(_) => mcp_apps::mcp_app_error_response(
+                                tauri::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                "MCP App protocol worker failed",
+                            ),
                         },
                     };
                     responder.respond(response);

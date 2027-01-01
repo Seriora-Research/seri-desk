@@ -588,7 +588,7 @@ export const ChatHeader = memo(function ChatHeader() {
       {/* Left chrome cluster: Seri mark + sidebar toggle + history arrows + search */}
       <div className="flex h-full shrink-0 items-center gap-0.5 pl-1">
         <div className="mr-1.5 flex h-7 items-center gap-1.5 px-1.5" title="Seri Desktop">
-          <SeriLogo width={44} height={9} className="shrink-0 text-[var(--ds-text-primary)]" />
+          <SeriLogo width={48} height={11} className="shrink-0 text-[var(--ds-text-primary)]" />
         </div>
 
         <button
@@ -812,16 +812,30 @@ export const ChatHeader = memo(function ChatHeader() {
                   </span>
                 )}
                 {(activeSession.runtimeKind === "acp" ||
-                  selectedModel?.providerId === "antigravity-acp") && (
-                  <span
-                    data-testid="session-acp-badge"
-                    title="Powered by Google Antigravity official ACP runtime"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
-                    ACP
-                  </span>
-                )}
+                  selectedModel?.providerId === "antigravity-acp" ||
+                  selectedModel?.providerId === "grok-acp" ||
+                  selectedModel?.providerId === "codex-app-server") &&
+                  (() => {
+                    const extProvider = activeSession.modelProvider ?? selectedModel?.providerId;
+                    const isCodex = extProvider === "codex-app-server";
+                    const isGrok = extProvider === "grok-acp";
+                    return (
+                      <span
+                        data-testid="session-acp-badge"
+                        title={
+                          isCodex
+                            ? "Powered by OpenAI Codex App-Server"
+                            : isGrok
+                              ? "Powered by Grok Build official ACP runtime"
+                              : "Powered by Google Antigravity official ACP runtime"
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
+                        {isCodex ? "Codex" : "ACP"}
+                      </span>
+                    );
+                  })()}
               </>
             )}
 

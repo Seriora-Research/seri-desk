@@ -967,9 +967,9 @@ describe("appStore", () => {
         invokedAtT0.push("listProviderStatuses");
         return baseClient.listProviderStatuses();
       },
-      listSubscriptionsOverview: async () => {
-        invokedAtT0.push("listSubscriptionsOverview");
-        return baseClient.listSubscriptionsOverview();
+      listExternalRuntimes: async () => {
+        invokedAtT0.push("listExternalRuntimes");
+        return baseClient.listExternalRuntimes();
       },
       listCredentialAccounts: async () => {
         invokedAtT0.push("listCredentialAccounts");
@@ -1015,7 +1015,7 @@ describe("appStore", () => {
         "appInfo",
         "listProjects",
         "listProviderStatuses",
-        "listSubscriptionsOverview",
+        "listExternalRuntimes",
         "listCredentialAccounts",
         "listCatalogModels",
         "getModelVisibility",

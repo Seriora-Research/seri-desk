@@ -1,7 +1,5 @@
 import type { StoreApi, UseBoundStore } from "zustand";
 import type {
-  AcpLoginOutcome,
-  AcpRuntimeStatus,
   AddApiKeyAccountResult_Serialize,
   AppInfo,
   ApplyArenaOutcome_Serialize,
@@ -28,7 +26,6 @@ import type {
   BrowserViewportState,
   CatalogModel_Serialize,
   CheckpointRecord,
-  CodexOAuthConfig,
   CompactionOutcomeView,
   CompiledReflexDraft_Serialize,
   ComputerPairingInvite,
@@ -51,12 +48,12 @@ import type {
   CreateProjectInput,
   CreateScheduleInput_Deserialize,
   CredentialAccountRecord_Serialize,
-  CredentialAccountsOverview_Serialize,
+  CredentialAccountsOverview,
   DesktopPreferences_Deserialize,
   DesktopPreferences_Serialize,
-  DeviceFlowChallenge,
   DiagnosticsReport_Serialize,
-  GrokOAuthConfig,
+  ExternalRuntimeLoginOutcome_Serialize,
+  ExternalRuntimeStatus_Serialize,
   HooksTrustStatusView_Serialize,
   ImportConnectorLocalInput_Deserialize,
   InstantiateTreeBlueprintInput_Deserialize,
@@ -72,6 +69,8 @@ import type {
   LspConfig_Deserialize,
   LspStatusOverview_Serialize,
   MarkReadOutcome,
+  McpAppToolCallResponse_Serialize,
+  McpAppViewSummary_Serialize,
   McpRegistryServerEntry,
   McpServerStatusView,
   McpToolDescriptor,
@@ -138,8 +137,6 @@ import type {
   StartConnectorOAuthInput_Deserialize,
   StorageGcReport,
   SubagentRoleRoutesView,
-  SubscriptionAccountView_Serialize,
-  SubscriptionsOverview_Serialize,
   SwarmDefaultsConfig_Deserialize,
   SwarmDefaultsConfig_Serialize,
   SwarmRunView_Serialize,
@@ -234,6 +231,9 @@ export type SettingsSection =
 
 export type SettingsSubTab =
   | "accounts"
+  | "subscriptions"
+  | "api-keys"
+  | "local"
   | "catalog"
   | "hooks"
   | "lsp"
@@ -390,10 +390,8 @@ export interface AppState {
   error: string | null;
   providerStatuses: ProviderStatusView_Serialize[];
   providersLoading: boolean;
-  subscriptionsOverview: SubscriptionsOverview_Serialize | null;
-  subscriptionsLoading: boolean;
-  acpStatus: AcpRuntimeStatus | null;
-  acpLoading: boolean;
+  externalRuntimes: ExternalRuntimeStatus_Serialize[];
+  externalRuntimesLoading: boolean;
   lspStatus: LspStatusOverview_Serialize | null;
   lspLoading: boolean;
   browserStatus: BrowserRuntimeStatus_Serialize | null;
@@ -406,6 +404,7 @@ export interface AppState {
   activeBrowserUrlBySession: Record<string, string>;
   browserSplitOpen: boolean;
   browserSplitDismissedBySession: Record<string, boolean>;
+  activeMcpAppView: McpAppViewSummary_Serialize | null;
   terminals: TerminalMeta_Serialize[];
   terminalShells: ShellProfile_Serialize[];
   terminalShellsLoading: boolean;
@@ -414,7 +413,7 @@ export interface AppState {
   terminalSplitOpen: boolean;
   activeTerminalId: string | null;
   terminalScopeFilter: "session" | "project";
-  credentialAccounts: CredentialAccountsOverview_Serialize | null;
+  credentialAccounts: CredentialAccountsOverview | null;
   credentialAccountsLoading: boolean;
   localDiscoveries: LocalEndpointDiscovery_Serialize[];
   localLoading: boolean;
@@ -588,11 +587,37 @@ export interface AppActions {
   setNewProjectModalOpen: (open: boolean) => void;
   clearError: () => void;
   refreshProviderStatuses: () => Promise<void>;
-  refreshSubscriptionsOverview: () => Promise<void>;
-  refreshAcpStatus: () => Promise<AcpRuntimeStatus | null>;
-  refreshAcpModels: () => Promise<CatalogModel_Serialize[]>;
-  startAcpLogin: () => Promise<AcpLoginOutcome>;
-  setAcpBinaryPath: (path: string | null) => Promise<AcpRuntimeStatus>;
+  refreshExternalRuntimes: () => Promise<ExternalRuntimeStatus_Serialize[]>;
+  refreshExternalRuntimeModels: (
+    runtimeId: string,
+    accountId?: string | null,
+  ) => Promise<CatalogModel_Serialize[]>;
+  startExternalRuntimeLogin: (
+    runtimeId: string,
+    accountId?: string | null,
+    forceReauth?: boolean | null,
+  ) => Promise<ExternalRuntimeLoginOutcome_Serialize>;
+  addExternalRuntimeAccount: (
+    runtimeId: string,
+    label: string,
+  ) => Promise<ExternalRuntimeStatus_Serialize>;
+  renameExternalRuntimeAccount: (
+    runtimeId: string,
+    accountId: string,
+    label: string,
+  ) => Promise<ExternalRuntimeStatus_Serialize>;
+  setDefaultExternalRuntimeAccount: (
+    runtimeId: string,
+    accountId: string,
+  ) => Promise<ExternalRuntimeStatus_Serialize>;
+  removeExternalRuntimeAccount: (
+    runtimeId: string,
+    accountId: string,
+  ) => Promise<ExternalRuntimeStatus_Serialize>;
+  setExternalRuntimeBinaryPath: (
+    runtimeId: string,
+    path: string | null,
+  ) => Promise<ExternalRuntimeStatus_Serialize>;
   refreshLspStatus: () => Promise<LspStatusOverview_Serialize | null>;
   updateLspConfig: (config: LspConfig_Deserialize) => Promise<LspStatusOverview_Serialize>;
   refreshBrowserStatus: () => Promise<BrowserRuntimeStatus_Serialize | null>;
@@ -640,11 +665,7 @@ export interface AppActions {
   subscribeVoiceDownloadProgress: (
     listener: (event: VoiceDownloadProgressEvent_Deserialize) => void,
   ) => () => void;
-  updateGrokOauthConfig: (config: GrokOAuthConfig) => Promise<GrokOAuthConfig>;
-  updateCodexOauthConfig: (config: CodexOAuthConfig) => Promise<CodexOAuthConfig>;
-  startGrokDeviceFlow: () => Promise<DeviceFlowChallenge>;
-  cancelSubscriptionConnect: (providerId: string) => Promise<void>;
-  refreshCredentialAccounts: () => Promise<CredentialAccountsOverview_Serialize>;
+  refreshCredentialAccounts: () => Promise<CredentialAccountsOverview>;
   addApiKeyAccount: (
     providerId: string,
     label: string | null,
@@ -656,25 +677,8 @@ export interface AppActions {
     accountId: string,
     label: string,
   ) => Promise<CredentialAccountRecord_Serialize>;
-  setDefaultCredentialAccount: (accountId: string) => Promise<CredentialAccountsOverview_Serialize>;
-  deleteCredentialAccount: (accountId: string) => Promise<CredentialAccountsOverview_Serialize>;
-  completeGrokDeviceFlowAccount: (
-    deviceCode: string,
-    intervalSecs: number,
-    expiresInSecs: number,
-    label: string | null,
-    existingAccountId?: string | null,
-  ) => Promise<SubscriptionAccountView_Serialize>;
-  connectCodexSubscriptionAccount: (
-    label: string | null,
-    existingAccountId?: string | null,
-  ) => Promise<SubscriptionAccountView_Serialize>;
-  importExternalCodexAuthAccount: (
-    label: string | null,
-  ) => Promise<SubscriptionAccountView_Serialize>;
-  disconnectSubscriptionAccount: (
-    accountId: string,
-  ) => Promise<CredentialAccountsOverview_Serialize>;
+  setDefaultCredentialAccount: (accountId: string) => Promise<CredentialAccountsOverview>;
+  deleteCredentialAccount: (accountId: string) => Promise<CredentialAccountsOverview>;
   discoverLocalEndpoints: () => Promise<void>;
   createLocalEndpoint: (
     input: CreateLocalEndpointInput,
@@ -818,6 +822,16 @@ export interface AppActions {
   uninstallPlugin: (pluginId: string) => Promise<void>;
   approveMcpStdioServer: (projectId: string, serverName: string) => Promise<void>;
   refreshMcpServerTools: (projectId: string, serverName: string) => Promise<McpToolDescriptor[]>;
+  openMcpAppLink: (url: string) => Promise<string>;
+  openMcpAppSplit: (view: McpAppViewSummary_Serialize) => void;
+  closeMcpAppSplit: () => void;
+  callMcpAppTool: (
+    viewId: string,
+    toolName: string,
+    argumentsJson: string,
+  ) => Promise<McpAppToolCallResponse_Serialize>;
+  updateMcpAppModelContext: (viewId: string, contentText: string) => Promise<void>;
+  sanitizeMcpAppMessage: (viewId: string, text: string) => Promise<string>;
   saveUserMcpServer: (
     projectId: string,
     input: SaveUserMcpServerInput_Deserialize,
@@ -1550,10 +1564,8 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     error: null,
     providerStatuses: [],
     providersLoading: false,
-    subscriptionsOverview: null,
-    subscriptionsLoading: false,
-    acpStatus: null,
-    acpLoading: false,
+    externalRuntimes: [],
+    externalRuntimesLoading: false,
     lspStatus: null,
     lspLoading: false,
     browserStatus: null,
@@ -1566,6 +1578,7 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     activeBrowserUrlBySession: {},
     browserSplitOpen: false,
     browserSplitDismissedBySession: {},
+    activeMcpAppView: null,
     terminals: [],
     terminalShells: [],
     terminalShellsLoading: false,
@@ -1781,7 +1794,7 @@ export interface StoreSliceContext {
   ) => Promise<void>;
   loadSessionsForProject: (projectId: string, preferredSessionId?: string | null) => Promise<void>;
   syncCatalogAndSelection: (refreshRemote?: boolean) => Promise<void>;
-  syncSubscriptionsAndProviders: () => Promise<CredentialAccountsOverview_Serialize>;
+  syncSubscriptionsAndProviders: () => Promise<CredentialAccountsOverview>;
 }
 
 export type SliceCreator<TSlice> = (ctx: StoreSliceContext) => TSlice;
@@ -1918,25 +1931,20 @@ export type ChatSlice = Pick<
 export type ModelsSlice = Pick<
   AppActions,
   | "refreshProviderStatuses"
-  | "refreshSubscriptionsOverview"
-  | "refreshAcpStatus"
-  | "refreshAcpModels"
-  | "startAcpLogin"
-  | "setAcpBinaryPath"
-  | "updateGrokOauthConfig"
-  | "updateCodexOauthConfig"
-  | "startGrokDeviceFlow"
-  | "cancelSubscriptionConnect"
+  | "refreshExternalRuntimes"
+  | "refreshExternalRuntimeModels"
+  | "startExternalRuntimeLogin"
+  | "addExternalRuntimeAccount"
+  | "renameExternalRuntimeAccount"
+  | "setDefaultExternalRuntimeAccount"
+  | "removeExternalRuntimeAccount"
+  | "setExternalRuntimeBinaryPath"
   | "refreshCredentialAccounts"
   | "addApiKeyAccount"
   | "testApiKeyAccount"
   | "renameCredentialAccount"
   | "setDefaultCredentialAccount"
   | "deleteCredentialAccount"
-  | "completeGrokDeviceFlowAccount"
-  | "connectCodexSubscriptionAccount"
-  | "importExternalCodexAuthAccount"
-  | "disconnectSubscriptionAccount"
   | "discoverLocalEndpoints"
   | "createLocalEndpoint"
   | "updateLocalEndpoint"
@@ -2018,6 +2026,12 @@ export type ExtensionsSlice = Pick<
   | "uninstallPlugin"
   | "approveMcpStdioServer"
   | "refreshMcpServerTools"
+  | "openMcpAppLink"
+  | "openMcpAppSplit"
+  | "closeMcpAppSplit"
+  | "callMcpAppTool"
+  | "updateMcpAppModelContext"
+  | "sanitizeMcpAppMessage"
   | "saveUserMcpServer"
   | "setUserMcpServerEnabled"
   | "deleteUserMcpServer"

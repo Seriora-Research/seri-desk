@@ -2,6 +2,7 @@ import { AlertCircle, X } from "lucide-react";
 import { lazy, Suspense, useEffect } from "react";
 import type {
   BackgroundProcessSummary_Serialize,
+  McpAppViewSummary_Serialize,
   ModeProgressEvent_Deserialize,
   RecoveryStateSnapshot_Serialize,
   ReflexRunEvent_Deserialize,
@@ -30,6 +31,7 @@ import {
   useAppSelector,
   useAppStore,
 } from "./stores/appStore";
+import { getLiveStreamStore } from "./stores/liveStreamStore";
 
 const CommandPalette = lazy(() =>
   import("./features/palette/CommandPalette").then((m) => ({ default: m.CommandPalette })),
@@ -53,6 +55,9 @@ const CodeSplitPane = lazy(() =>
 );
 const TerminalSplitPane = lazy(() =>
   import("./features/terminal/TerminalSplitPane").then((m) => ({ default: m.TerminalSplitPane })),
+);
+const McpAppSplitPane = lazy(() =>
+  import("./features/mcp-apps/McpAppSplitPane").then((m) => ({ default: m.McpAppSplitPane })),
 );
 const EvolveModal = lazy(() =>
   import("./features/settings/EvolveModal").then((m) => ({ default: m.EvolveModal })),
@@ -140,6 +145,7 @@ function DesktopShell() {
   const activeCodeFilePath = useAppSelector((s) => s.activeCodeFilePath);
   const browserSplitOpen = useAppSelector((s) => s.browserSplitOpen);
   const terminalSplitOpen = useAppSelector((s) => s.terminalSplitOpen);
+  const activeMcpAppView = useAppSelector((s) => s.activeMcpAppView);
   const activeBrowserUrl = useAppSelector((s) =>
     s.activeSessionId ? (s.activeBrowserUrlBySession[s.activeSessionId] ?? null) : null,
   );
@@ -241,6 +247,10 @@ function DesktopShell() {
               <Suspense fallback={null}>
                 <CodeSplitPane />
               </Suspense>
+            ) : activeMcpAppView ? (
+              <Suspense fallback={null}>
+                <McpAppSplitPane />
+              </Suspense>
             ) : (
               splitSessionId && (
                 <Suspense fallback={null}>
@@ -316,6 +326,9 @@ export function App({ store = useAppStore }: AppProps) {
       }),
       sub<SessionSummary_Serialize>("seri:session-upserted", (payload) => {
         store.getState().handleSessionUpserted(payload);
+      }),
+      sub<McpAppViewSummary_Serialize>("seri:mcp-app-view", (payload) => {
+        getLiveStreamStore(store).getState().recordLiveMcpAppView(payload);
       }),
       sub<BackgroundTurnEvent>("background-turn-event", (payload) => {
         store.getState().handleBackgroundTurnEvent(payload);

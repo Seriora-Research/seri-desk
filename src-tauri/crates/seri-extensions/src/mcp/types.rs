@@ -12,6 +12,10 @@ use crate::review::sha256_hex;
 
 pub const MCP_TOOL_PREFIX: &str = "mcp_";
 pub const TOOL_FINGERPRINT_HEX_LEN: usize = 12;
+pub const MCP_APP_EXTENSION_ID: &str = "io.modelcontextprotocol/ui";
+pub const MCP_APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
+pub const MAX_MCP_UI_RESOURCE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MCP_UI_URI_LEN: usize = 512;
 
 pub const SAFE_STDIO_BASE_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
@@ -246,6 +250,218 @@ pub struct McpServerSpec {
     pub source: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum McpToolVisibility {
+    Model,
+    App,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolUiMeta {
+    pub resource_uri: String,
+    #[serde(default)]
+    pub visibility: Vec<McpToolVisibility>,
+}
+
+impl McpToolUiMeta {
+    pub fn is_visible_to_model(&self) -> bool {
+        self.visibility.is_empty() || self.visibility.contains(&McpToolVisibility::Model)
+    }
+
+    pub fn is_callable_by_app(&self) -> bool {
+        self.visibility.is_empty() || self.visibility.contains(&McpToolVisibility::App)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpUiCsp {
+    #[serde(default)]
+    pub connect_domains: Vec<String>,
+    #[serde(default)]
+    pub resource_domains: Vec<String>,
+    #[serde(default)]
+    pub frame_domains: Vec<String>,
+    #[serde(default)]
+    pub base_uri_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpUiPermissions {
+    #[serde(default)]
+    pub camera: bool,
+    #[serde(default)]
+    pub microphone: bool,
+    #[serde(default)]
+    pub geolocation: bool,
+    #[serde(default)]
+    pub clipboard_write: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpUiResourceMeta {
+    #[serde(default)]
+    pub csp: McpUiCsp,
+    #[serde(default)]
+    pub permissions: McpUiPermissions,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub prefers_border: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpUiResource {
+    pub uri: String,
+    pub mime_type: String,
+    pub html: String,
+    #[serde(default)]
+    pub meta: McpUiResourceMeta,
+}
+
+pub fn is_valid_mcp_ui_uri(uri: &str) -> bool {
+    let trimmed = uri.trim();
+    if trimmed.len() <= 5 || trimmed.len() > MAX_MCP_UI_URI_LEN {
+        return false;
+    }
+    if !trimmed.starts_with("ui://") {
+        return false;
+    }
+    !trimmed
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+pub fn is_mcp_app_mime_type(mime: &str) -> bool {
+    let normalized: String = mime
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    normalized == MCP_APP_MIME_TYPE
+        || normalized.starts_with("text/html;profile=mcp-app;")
+        || normalized.starts_with("text/html;charset=utf-8;profile=mcp-app")
+}
+
+pub fn parse_tool_ui_meta(tool_entry: &Value) -> Option<McpToolUiMeta> {
+    let meta = tool_entry.get("_meta")?.as_object()?;
+    let ui_obj = meta.get("ui").and_then(Value::as_object);
+
+    let resource_uri = ui_obj
+        .and_then(|u| {
+            u.get("resourceUri")
+                .or_else(|| u.get("resource_uri"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| meta.get("ui/resourceUri").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|uri| is_valid_mcp_ui_uri(uri))?
+        .to_string();
+
+    let mut visibility = Vec::new();
+    if let Some(arr) = ui_obj
+        .and_then(|u| u.get("visibility"))
+        .and_then(Value::as_array)
+    {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                match s.trim().to_ascii_lowercase().as_str() {
+                    "model" if !visibility.contains(&McpToolVisibility::Model) => {
+                        visibility.push(McpToolVisibility::Model);
+                    }
+                    "app" | "app-only" if !visibility.contains(&McpToolVisibility::App) => {
+                        visibility.push(McpToolVisibility::App);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Some(McpToolUiMeta {
+        resource_uri,
+        visibility,
+    })
+}
+
+pub fn parse_ui_resource_meta(content_entry: &Value) -> McpUiResourceMeta {
+    let Some(ui) = content_entry
+        .get("_meta")
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("ui"))
+        .and_then(Value::as_object)
+    else {
+        return McpUiResourceMeta::default();
+    };
+
+    let parse_str_list = |obj: &serde_json::Map<String, Value>, camel: &str, snake: &str| {
+        obj.get(camel)
+            .or_else(|| obj.get(snake))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+
+    let csp = ui
+        .get("csp")
+        .and_then(Value::as_object)
+        .map(|c| McpUiCsp {
+            connect_domains: parse_str_list(c, "connectDomains", "connect_domains"),
+            resource_domains: parse_str_list(c, "resourceDomains", "resource_domains"),
+            frame_domains: parse_str_list(c, "frameDomains", "frame_domains"),
+            base_uri_domains: parse_str_list(c, "baseUriDomains", "base_uri_domains"),
+        })
+        .unwrap_or_default();
+
+    let permissions = ui
+        .get("permissions")
+        .and_then(Value::as_object)
+        .map(|p| {
+            let has_perm = |camel: &str, snake: &str| {
+                p.get(camel)
+                    .or_else(|| p.get(snake))
+                    .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
+            };
+            McpUiPermissions {
+                camera: has_perm("camera", "camera"),
+                microphone: has_perm("microphone", "microphone"),
+                geolocation: has_perm("geolocation", "geolocation"),
+                clipboard_write: has_perm("clipboardWrite", "clipboard_write"),
+            }
+        })
+        .unwrap_or_default();
+
+    let domain = ui
+        .get("domain")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let prefers_border = ui
+        .get("prefersBorder")
+        .or_else(|| ui.get("prefers_border"))
+        .and_then(Value::as_bool);
+
+    McpUiResourceMeta {
+        csp,
+        permissions,
+        domain,
+        prefers_border,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct McpToolDescriptor {
@@ -257,6 +473,8 @@ pub struct McpToolDescriptor {
     pub fingerprint: String,
     #[serde(default)]
     pub read_only_hint: Option<bool>,
+    #[serde(default)]
+    pub ui_meta: Option<McpToolUiMeta>,
 }
 
 impl McpToolDescriptor {
@@ -277,12 +495,30 @@ impl McpToolDescriptor {
             input_schema,
             fingerprint,
             read_only_hint: None,
+            ui_meta: None,
         }
     }
 
     pub fn with_read_only_hint(mut self, read_only_hint: Option<bool>) -> Self {
         self.read_only_hint = read_only_hint;
         self
+    }
+
+    pub fn with_ui_meta(mut self, ui_meta: Option<McpToolUiMeta>) -> Self {
+        self.fingerprint = compute_tool_fingerprint_with_ui(
+            &self.name,
+            &self.description,
+            &self.input_schema,
+            ui_meta.as_ref(),
+        );
+        self.ui_meta = ui_meta;
+        self
+    }
+
+    pub fn is_visible_to_model(&self) -> bool {
+        self.ui_meta
+            .as_ref()
+            .is_none_or(McpToolUiMeta::is_visible_to_model)
     }
 
     pub fn qualified_name(&self) -> String {
@@ -401,11 +637,28 @@ pub fn compute_server_identity(spec: &McpServerSpec) -> String {
 }
 
 pub fn compute_tool_fingerprint(name: &str, description: &str, input_schema: &Value) -> String {
-    let payload = json!({
-        "name": name,
-        "description": description,
-        "inputSchema": input_schema,
-    });
+    compute_tool_fingerprint_with_ui(name, description, input_schema, None)
+}
+
+pub fn compute_tool_fingerprint_with_ui(
+    name: &str,
+    description: &str,
+    input_schema: &Value,
+    ui_meta: Option<&McpToolUiMeta>,
+) -> String {
+    let payload = match ui_meta {
+        Some(ui) => json!({
+            "name": name,
+            "description": description,
+            "inputSchema": input_schema,
+            "ui": ui,
+        }),
+        None => json!({
+            "name": name,
+            "description": description,
+            "inputSchema": input_schema,
+        }),
+    };
     let full = sha256_hex(canonical_json_string(&payload).as_bytes());
     full[..TOOL_FINGERPRINT_HEX_LEN].to_string()
 }

@@ -30,7 +30,7 @@ function ProjectRow({ project }: ProjectRowProps) {
   const catalogModels = useAppSelector((s) => s.catalogModels);
   const modelVisibility = useAppSelector((s) => s.modelVisibility);
   const providerStatuses = useAppSelector((s) => s.providerStatuses);
-  const subscriptionsOverview = useAppSelector((s) => s.subscriptionsOverview);
+  const externalRuntimes = useAppSelector((s) => s.externalRuntimes);
   const credentialAccounts = useAppSelector((s) => s.credentialAccounts);
   const localDiscoveries = useAppSelector((s) => s.localDiscoveries);
 
@@ -46,7 +46,7 @@ function ProjectRow({ project }: ProjectRowProps) {
     const avail = getAvailableCatalogModels(
       catalogModels,
       providerStatuses,
-      subscriptionsOverview,
+      externalRuntimes,
       credentialAccounts,
       localDiscoveries,
     );
@@ -58,7 +58,7 @@ function ProjectRow({ project }: ProjectRowProps) {
     localDiscoveries,
     modelVisibility,
     providerStatuses,
-    subscriptionsOverview,
+    externalRuntimes,
   ]);
 
   const defaultRouteValue = useMemo(() => {

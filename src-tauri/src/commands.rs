@@ -9,12 +9,9 @@ use seri_extensions::{
     PolicyEvolveProgress, PolicyEvolveReport, ReviewProposalView,
 };
 use seri_providers::{
-    apply_codex_catalog_overlay, apply_discoveries_to_catalog, apply_grok_catalog_overlay,
-    enrich_catalog_models, fetch_codex_catalog_models_for_slot, fetch_grok_catalog_models_for_slot,
-    refresh_models_dev_catalog, start_grok_device_flow as start_grok_device_flow_oidc,
-    CatalogModel, CatalogService, CodexOAuthConfig, DeviceFlowChallenge, GrokOAuthConfig,
-    KeyValidationResult, LocalEndpointDiscovery, LocalHealthStatus, ModelTier, ProviderKind,
-    SubscriptionStatus, CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
+    apply_discoveries_to_catalog, enrich_catalog_models, refresh_models_dev_catalog, CatalogModel,
+    CatalogService, KeyValidationResult, LocalEndpointDiscovery, LocalHealthStatus, ModelTier,
+    ProviderKind,
 };
 use seri_storage::models::{
     CheckpointRecord, CreateLocalEndpointInput, CreateProjectInput, CreateScheduleInput,
@@ -38,7 +35,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::acp::{AcpLoginOutcome, AcpRuntimeManager, AcpRuntimeStatus};
+use crate::acp::{ExternalRuntimeHub, ExternalRuntimeLoginOutcome, ExternalRuntimeStatus};
 use crate::automation::{
     approve_hooks_dir_impl, cancel_schedule_run_impl, create_schedule_impl, delete_schedule_impl,
     list_project_hooks_impl, list_schedule_runs_impl, list_schedules_impl, pause_schedule_impl,
@@ -66,13 +63,10 @@ use crate::chat::{
     UpdateSessionAgentConfigRequest,
 };
 use crate::credentials::{
-    add_api_key_account_impl, complete_grok_device_flow_account_impl,
-    connect_codex_pkce_account_with, delete_credential_account_impl,
-    import_codex_cli_auth_account_impl, list_credential_accounts_impl, list_provider_statuses_impl,
-    list_subscriptions_overview_impl, rename_credential_account_impl,
-    resolve_subscription_account_with, set_default_credential_account_impl,
-    test_api_key_account_impl, AddApiKeyAccountResult, CredentialAccountsOverview,
-    SubscriptionAccountView,
+    add_api_key_account_impl, delete_credential_account_impl, list_credential_accounts_impl,
+    list_provider_statuses_impl, rename_credential_account_impl,
+    set_default_credential_account_impl, test_api_key_account_impl, AddApiKeyAccountResult,
+    CredentialAccountsOverview,
 };
 use crate::desktop::{
     check_for_updates_impl, finish_startup_impl, get_desktop_preferences_impl,
@@ -120,14 +114,9 @@ use crate::state::{
     BROWSER_SCREENCAST_FRAME_EVENT, BROWSER_STATE_CHANGED_EVENT, LSP_CONFIG_SETTING_KEY,
 };
 
-const GROK_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.xai.config";
-const CODEX_OAUTH_CONFIG_SETTING_KEY: &str = "oauth.openai.config";
-pub(crate) const GROK_SUB_CATALOG_CACHE_KEY: &str = "catalog.xai.subscription_models";
-pub(crate) const CODEX_SUB_CATALOG_CACHE_KEY: &str = "catalog.openai.subscription_models";
 pub(crate) const LOCAL_CATALOG_CACHE_KEY: &str = "catalog.local.models";
 pub(crate) const CATALOG_UPDATED_EVENT: &str = "seri:catalog-updated";
 const MODEL_VISIBILITY_SETTING_KEY: &str = "catalog.model_visibility";
-const SUBSCRIPTION_CATALOG_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct AppInfo {
@@ -147,15 +136,6 @@ pub struct ProviderStatusView {
     pub masked_key: Option<String>,
     pub supports_subscription: bool,
     pub shadowed_by_subscription: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct SubscriptionsOverview {
-    pub grok: SubscriptionStatus,
-    pub codex: SubscriptionStatus,
-    pub grok_config: GrokOAuthConfig,
-    pub codex_config: CodexOAuthConfig,
 }
 
 async fn run_blocking<T, F>(state: &State<'_, AppState>, f: F) -> Result<T, String>
@@ -814,68 +794,6 @@ pub async fn list_provider_statuses(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn list_subscriptions_overview(
-    state: State<'_, AppState>,
-) -> Result<SubscriptionsOverview, String> {
-    run_blocking(&state, move |state| {
-        list_subscriptions_overview_impl(&state)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn update_grok_oauth_config(
-    state: State<'_, AppState>,
-    config: GrokOAuthConfig,
-) -> Result<GrokOAuthConfig, String> {
-    run_blocking(&state, move |state| {
-        update_grok_oauth_config_impl(&state, config)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn update_codex_oauth_config(
-    state: State<'_, AppState>,
-    config: CodexOAuthConfig,
-) -> Result<CodexOAuthConfig, String> {
-    run_blocking(&state, move |state| {
-        update_codex_oauth_config_impl(&state, config)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn start_grok_device_flow(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<DeviceFlowChallenge, String> {
-    let config = load_grok_oauth_config(&state)?;
-    let cancel = state.begin_oauth_connect(GROK_PROVIDER_ID);
-    let result = start_grok_device_flow_oidc(state.oauth.http_client(), &config, &cancel).await;
-    state.finish_oauth_connect(GROK_PROVIDER_ID, &cancel);
-
-    let (challenge, endpoints) = result.map_err(|err| err.to_string())?;
-    state.store_grok_endpoints(challenge.device_code.clone(), endpoints);
-    try_open_browser_url(&app, &challenge.verification_uri_complete);
-    Ok(challenge)
-}
-
-#[tauri::command]
-#[specta::specta]
-pub fn cancel_subscription_connect(
-    state: State<'_, AppState>,
-    provider_id: String,
-) -> Result<(), String> {
-    state.cancel_oauth_connect(provider_id.trim());
-    Ok(())
-}
-
-#[tauri::command]
-#[specta::specta]
 pub async fn list_credential_accounts(
     state: State<'_, AppState>,
 ) -> Result<CredentialAccountsOverview, String> {
@@ -943,68 +861,6 @@ pub async fn delete_credential_account(
 ) -> Result<CredentialAccountsOverview, String> {
     run_blocking(&state, move |state| {
         let res = delete_credential_account_impl(&state, &account_id);
-        if res.is_ok() {
-            state.catalog_cache.invalidate();
-        }
-        res
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn complete_grok_device_flow_account(
-    state: State<'_, AppState>,
-    device_code: String,
-    interval_secs: u32,
-    expires_in_secs: u32,
-    label: Option<String>,
-    existing_account_id: Option<String>,
-) -> Result<SubscriptionAccountView, String> {
-    let res = complete_grok_device_flow_account_impl(
-        &state,
-        &device_code,
-        interval_secs,
-        expires_in_secs,
-        label.as_deref(),
-        existing_account_id.as_deref(),
-    )
-    .await;
-    if res.is_ok() {
-        state.catalog_cache.invalidate();
-    }
-    res
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn connect_codex_subscription_account(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    label: Option<String>,
-    existing_account_id: Option<String>,
-) -> Result<SubscriptionAccountView, String> {
-    let res = connect_codex_pkce_account_with(
-        &state,
-        label.as_deref(),
-        existing_account_id.as_deref(),
-        |url| try_open_browser_url(&app, url),
-    )
-    .await;
-    if res.is_ok() {
-        state.catalog_cache.invalidate();
-    }
-    res
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn import_external_codex_auth_account(
-    state: State<'_, AppState>,
-    label: Option<String>,
-) -> Result<SubscriptionAccountView, String> {
-    run_blocking(&state, move |state| {
-        let res = import_codex_cli_auth_account_impl(&state, label.as_deref(), None);
         if res.is_ok() {
             state.catalog_cache.invalidate();
         }
@@ -2255,6 +2111,67 @@ pub async fn list_mcp_servers(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn list_session_mcp_app_views(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<crate::mcp_apps::McpAppViewSummary>, String> {
+    run_blocking(&state, move |state| {
+        crate::mcp_apps::list_session_mcp_app_views_impl(&state, &session_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_mcp_app_link(app: AppHandle, url: String) -> Result<String, String> {
+    crate::mcp_apps::open_mcp_app_link_impl(&app, &url)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn call_mcp_app_tool(
+    state: State<'_, AppState>,
+    view_id: String,
+    tool_name: String,
+    arguments_json: String,
+) -> Result<crate::mcp_apps::McpAppToolCallResponse, String> {
+    let arguments: serde_json::Value = if arguments_json.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(&arguments_json)
+            .map_err(|err| format!("Invalid MCP App tool arguments JSON: {err}"))?
+    };
+    crate::mcp_apps::call_mcp_app_tool_impl(&state, &view_id, &tool_name, arguments).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_mcp_app_model_context(
+    state: State<'_, AppState>,
+    view_id: String,
+    content_text: String,
+) -> Result<(), String> {
+    run_blocking(&state, move |state| {
+        crate::mcp_apps::update_mcp_app_model_context_impl(&state, &view_id, &content_text)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn sanitize_mcp_app_message(
+    state: State<'_, AppState>,
+    view_id: String,
+    text: String,
+) -> Result<String, String> {
+    run_blocking(&state, move |state| {
+        crate::mcp_apps::sanitize_mcp_app_message_impl(&state, &view_id, &text)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn approve_mcp_stdio_server(
     state: State<'_, AppState>,
     project_id: String,
@@ -2925,33 +2842,109 @@ pub async fn save_subagent_role_routes(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_acp_runtime_status(
+pub async fn list_external_runtimes(
     state: State<'_, AppState>,
-) -> Result<AcpRuntimeStatus, String> {
-    Ok(state.acp.status(&state.db).await)
+) -> Result<Vec<ExternalRuntimeStatus>, String> {
+    Ok(state.acp.list_statuses(&state.db).await)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn refresh_acp_models(state: State<'_, AppState>) -> Result<Vec<CatalogModel>, String> {
-    state.acp.refresh_models(&state).await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn start_acp_login(state: State<'_, AppState>) -> Result<AcpLoginOutcome, String> {
-    state.acp.start_login(&state).await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn set_acp_binary_path(
+pub async fn refresh_external_runtime_models(
     state: State<'_, AppState>,
-    path: Option<String>,
-) -> Result<AcpRuntimeStatus, String> {
+    runtime_id: String,
+    account_id: Option<String>,
+) -> Result<Vec<CatalogModel>, String> {
     state
         .acp
-        .set_custom_binary_path(&state.db, path.as_deref())
+        .refresh_models_for(&state, &runtime_id, account_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_external_runtime_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    runtime_id: String,
+    account_id: Option<String>,
+    force_reauth: Option<bool>,
+) -> Result<ExternalRuntimeLoginOutcome, String> {
+    state
+        .acp
+        .start_login_for(
+            &state,
+            &runtime_id,
+            account_id.as_deref(),
+            force_reauth.unwrap_or(false),
+            |url| try_open_browser_url(&app, url),
+        )
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn add_external_runtime_account(
+    state: State<'_, AppState>,
+    runtime_id: String,
+    label: String,
+) -> Result<ExternalRuntimeStatus, String> {
+    state
+        .acp
+        .add_account(&state.db, &state.data_dir, &runtime_id, &label)?;
+    state.acp.status_for(&state.db, &runtime_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_external_runtime_account(
+    state: State<'_, AppState>,
+    runtime_id: String,
+    account_id: String,
+    label: String,
+) -> Result<ExternalRuntimeStatus, String> {
+    state
+        .acp
+        .rename_account(&state.db, &runtime_id, &account_id, &label)?;
+    state.acp.status_for(&state.db, &runtime_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_default_external_runtime_account(
+    state: State<'_, AppState>,
+    runtime_id: String,
+    account_id: String,
+) -> Result<ExternalRuntimeStatus, String> {
+    state
+        .acp
+        .set_default_account(&state.db, &runtime_id, &account_id)?;
+    state.acp.status_for(&state.db, &runtime_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_external_runtime_account(
+    state: State<'_, AppState>,
+    runtime_id: String,
+    account_id: String,
+) -> Result<ExternalRuntimeStatus, String> {
+    state
+        .acp
+        .remove_account(&state, &runtime_id, &account_id)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_external_runtime_binary_path(
+    state: State<'_, AppState>,
+    runtime_id: String,
+    path: Option<String>,
+) -> Result<ExternalRuntimeStatus, String> {
+    state
+        .acp
+        .set_custom_binary_path_for(&state.db, &runtime_id, path.as_deref())
         .await
 }
 
@@ -4364,97 +4357,6 @@ fn try_open_browser_url(app: &AppHandle, url: &str) {
     let _ = app.opener().open_url(url, None::<&str>);
 }
 
-fn validate_http_url(label: &str, raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(format!("{label} cannot be empty."));
-    }
-    let parsed = Url::parse(trimmed).map_err(|err| format!("Invalid {label}: {err}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(format!("{label} must be an http(s) URL with a host."));
-    }
-    Ok(trimmed.trim_end_matches('/').to_string())
-}
-
-fn validate_non_empty(label: &str, raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(format!("{label} cannot be empty."));
-    }
-    Ok(trimmed.to_string())
-}
-
-pub(crate) fn load_grok_oauth_config_from_db(
-    db: &seri_storage::Database,
-) -> Result<GrokOAuthConfig, String> {
-    let Some(value) = db
-        .get_setting(GROK_OAUTH_CONFIG_SETTING_KEY)
-        .map_err(|err| err.to_string())?
-    else {
-        return Ok(GrokOAuthConfig::default());
-    };
-    let mut config: GrokOAuthConfig = serde_json::from_value(value).unwrap_or_default();
-    config.client_version =
-        seri_providers::oauth::grok::ensure_min_grok_client_version(&config.client_version);
-    Ok(config)
-}
-
-pub(crate) fn load_codex_oauth_config_from_db(
-    db: &seri_storage::Database,
-) -> Result<CodexOAuthConfig, String> {
-    let Some(value) = db
-        .get_setting(CODEX_OAUTH_CONFIG_SETTING_KEY)
-        .map_err(|err| err.to_string())?
-    else {
-        return Ok(CodexOAuthConfig::default());
-    };
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-pub(crate) fn load_grok_oauth_config(state: &AppState) -> Result<GrokOAuthConfig, String> {
-    load_grok_oauth_config_from_db(&state.db)
-}
-
-pub(crate) fn load_codex_oauth_config(state: &AppState) -> Result<CodexOAuthConfig, String> {
-    load_codex_oauth_config_from_db(&state.db)
-}
-
-pub(crate) fn update_grok_oauth_config_impl(
-    state: &AppState,
-    config: GrokOAuthConfig,
-) -> Result<GrokOAuthConfig, String> {
-    let normalized = GrokOAuthConfig {
-        issuer: validate_http_url("Grok issuer URL", &config.issuer)?,
-        client_id: validate_non_empty("Grok client ID", &config.client_id)?,
-        proxy_base_url: validate_http_url("Grok proxy base URL", &config.proxy_base_url)?,
-        client_version: validate_non_empty("Grok client version", &config.client_version)?,
-    };
-    let value = serde_json::to_value(&normalized).map_err(|err| err.to_string())?;
-    state
-        .db
-        .set_setting(GROK_OAUTH_CONFIG_SETTING_KEY, &value)
-        .map_err(|err| err.to_string())?;
-    Ok(normalized)
-}
-
-pub(crate) fn update_codex_oauth_config_impl(
-    state: &AppState,
-    config: CodexOAuthConfig,
-) -> Result<CodexOAuthConfig, String> {
-    let normalized = CodexOAuthConfig {
-        issuer: validate_http_url("ChatGPT issuer URL", &config.issuer)?,
-        client_id: validate_non_empty("ChatGPT client ID", &config.client_id)?,
-        backend_base_url: validate_http_url("ChatGPT backend base URL", &config.backend_base_url)?,
-        client_version: validate_non_empty("ChatGPT client version", &config.client_version)?,
-    };
-    let value = serde_json::to_value(&normalized).map_err(|err| err.to_string())?;
-    state
-        .db
-        .set_setting(CODEX_OAUTH_CONFIG_SETTING_KEY, &value)
-        .map_err(|err| err.to_string())?;
-    Ok(normalized)
-}
-
 pub(crate) fn delete_local_endpoint_impl(state: &AppState, id: &str) -> Result<(), String> {
     let id = id.trim();
     state
@@ -4515,39 +4417,11 @@ pub(crate) fn load_catalog_with_cached_overlays(
     db: &seri_storage::Database,
 ) -> Option<CatalogService> {
     let mut catalog = CatalogService::load_from_db(db).ok()?;
-    if let Some(models) = load_cached_subscription_models(db, GROK_SUB_CATALOG_CACHE_KEY) {
-        apply_grok_catalog_overlay(&mut catalog, models);
-    }
-    if let Some(models) = load_cached_subscription_models(db, CODEX_SUB_CATALOG_CACHE_KEY) {
-        apply_codex_catalog_overlay(&mut catalog, models);
-    }
     let local_models = load_cached_local_models(db);
     if !local_models.is_empty() {
         catalog.apply_local_models(local_models);
     }
     Some(catalog)
-}
-
-fn load_cached_subscription_models(
-    db: &seri_storage::Database,
-    setting_key: &str,
-) -> Option<Vec<CatalogModel>> {
-    let value = db.get_setting(setting_key).ok().flatten()?;
-    let models: Vec<CatalogModel> = serde_json::from_value(value).ok()?;
-    (!models.is_empty()).then_some(models)
-}
-
-fn save_cached_subscription_models(
-    db: &seri_storage::Database,
-    setting_key: &str,
-    models: &[CatalogModel],
-) {
-    if models.is_empty() {
-        return;
-    }
-    if let Ok(value) = serde_json::to_value(models) {
-        let _ = db.set_setting(setting_key, &value);
-    }
 }
 
 fn enabled_local_endpoint_ids(db: &seri_storage::Database) -> HashSet<String> {
@@ -4592,8 +4466,8 @@ fn finalize_catalog_models(state: &AppState, catalog: CatalogService) -> Vec<Cat
     let mut models = catalog.models();
     let ollama_ids = ollama_endpoint_ids(&state.db);
     enrich_catalog_models(&mut models, &ollama_ids);
-    let acp_models = AcpRuntimeManager::load_cached_models(&state.db);
-    models.extend(acp_models);
+    let runtime_models = ExternalRuntimeHub::load_all_cached_models(&state.db);
+    models.extend(runtime_models);
     models
 }
 
@@ -4622,19 +4496,6 @@ async fn refresh_local_catalog_background(state: AppState, prev_local_models: Ve
         state.catalog_cache.invalidate();
         return;
     };
-    if resolve_subscription_account_with(&state.db, &state.oauth, GROK_PROVIDER_ID, None).is_ok() {
-        if let Some(models) = load_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY)
-        {
-            apply_grok_catalog_overlay(&mut catalog, models);
-        }
-    }
-    if resolve_subscription_account_with(&state.db, &state.oauth, CODEX_PROVIDER_ID, None).is_ok() {
-        if let Some(models) =
-            load_cached_subscription_models(&state.db, CODEX_SUB_CATALOG_CACHE_KEY)
-        {
-            apply_codex_catalog_overlay(&mut catalog, models);
-        }
-    }
     if !fresh_local_models.is_empty() {
         catalog.apply_local_models(fresh_local_models);
     }
@@ -4656,34 +4517,6 @@ pub(crate) async fn list_catalog_models_impl(
         }
     }
 
-    let grok_acc =
-        resolve_subscription_account_with(&state.db, &state.oauth, GROK_PROVIDER_ID, None).ok();
-    let codex_acc =
-        resolve_subscription_account_with(&state.db, &state.oauth, CODEX_PROVIDER_ID, None).ok();
-
-    let cached_grok = grok_acc
-        .as_ref()
-        .and_then(|_| load_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY));
-    let cached_codex = codex_acc
-        .as_ref()
-        .and_then(|_| load_cached_subscription_models(&state.db, CODEX_SUB_CATALOG_CACHE_KEY));
-
-    let grok_secret_id = grok_acc
-        .as_ref()
-        .filter(|_| refresh_remote || cached_grok.is_none())
-        .map(|acc| acc.secret_id.clone());
-    let codex_secret_id = codex_acc
-        .as_ref()
-        .filter(|_| refresh_remote || cached_codex.is_none())
-        .map(|acc| acc.secret_id.clone());
-
-    let grok_cfg = grok_secret_id
-        .as_ref()
-        .and_then(|_| load_grok_oauth_config(state).ok());
-    let codex_cfg = codex_secret_id
-        .as_ref()
-        .and_then(|_| load_codex_oauth_config(state).ok());
-
     let base_catalog_fut = async {
         if refresh_remote {
             match refresh_models_dev_catalog(
@@ -4702,45 +4535,6 @@ pub(crate) async fn list_catalog_models_impl(
         }
     };
 
-    let grok_live_fut = async {
-        let (Some(secret_id), Some(cfg)) = (grok_secret_id.as_deref(), grok_cfg.as_ref()) else {
-            return None;
-        };
-        tokio::time::timeout(
-            SUBSCRIPTION_CATALOG_FETCH_TIMEOUT,
-            fetch_grok_catalog_models_for_slot(
-                &state.oauth,
-                secret_id,
-                cfg,
-                CancellationToken::new(),
-            ),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .filter(|models| !models.is_empty())
-    };
-
-    let codex_live_fut = async {
-        let (Some(secret_id), Some(cfg)) = (codex_secret_id.as_deref(), codex_cfg.as_ref()) else {
-            return None;
-        };
-        tokio::time::timeout(
-            SUBSCRIPTION_CATALOG_FETCH_TIMEOUT,
-            fetch_codex_catalog_models_for_slot(
-                &state.oauth,
-                secret_id,
-                cfg,
-                CancellationToken::new(),
-            ),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|fetched| fetched.models)
-        .filter(|models| !models.is_empty())
-    };
-
     let local_live_fut = async {
         if refresh_remote {
             Some(
@@ -4754,32 +4548,9 @@ pub(crate) async fn list_catalog_models_impl(
         }
     };
 
-    let (base_catalog_res, live_grok, live_codex, live_local_opt) = tokio::join!(
-        base_catalog_fut,
-        grok_live_fut,
-        codex_live_fut,
-        local_live_fut
-    );
+    let (base_catalog_res, live_local_opt) = tokio::join!(base_catalog_fut, local_live_fut);
 
     let mut catalog = base_catalog_res?;
-
-    if grok_acc.is_some() {
-        if let Some(models) = live_grok {
-            save_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY, &models);
-            apply_grok_catalog_overlay(&mut catalog, models);
-        } else if let Some(models) = cached_grok {
-            apply_grok_catalog_overlay(&mut catalog, models);
-        }
-    }
-
-    if codex_acc.is_some() {
-        if let Some(models) = live_codex {
-            save_cached_subscription_models(&state.db, CODEX_SUB_CATALOG_CACHE_KEY, &models);
-            apply_codex_catalog_overlay(&mut catalog, models);
-        } else if let Some(models) = cached_codex {
-            apply_codex_catalog_overlay(&mut catalog, models);
-        }
-    }
 
     let mut spawn_local_swr_prev: Option<Vec<CatalogModel>> = None;
     if let Some(discoveries_res) = live_local_opt {
@@ -4815,7 +4586,6 @@ pub(crate) async fn list_catalog_models_impl(
 mod tests {
     use std::sync::Arc;
 
-    use seri_providers::OAuthGrant;
     use seri_storage::models::LocalPreset;
     use seri_storage::secrets::MemorySecretStore;
     use tempfile::tempdir;
@@ -4849,27 +4619,11 @@ mod tests {
         assert!(!saved.validation.checked);
         let account_id = saved.account.expect("created api key account").id;
 
-        state
-            .oauth
-            .save_grant(
-                GROK_PROVIDER_ID,
-                &OAuthGrant {
-                    access_token: "tok".to_string(),
-                    refresh_token: Some("rt".to_string()),
-                    obtained_at_ms: 1_000,
-                    expires_at_ms: None,
-                    scope: None,
-                    account_id: Some("acct_xai_1".to_string()),
-                    plan_type: None,
-                },
-            )
-            .unwrap();
-
         let after = list_provider_statuses_impl(&state).unwrap();
         let xai = after.iter().find(|p| p.id == "xai").unwrap();
         assert!(xai.configured);
         assert_eq!(xai.masked_key.as_deref(), Some("xai-...5678"));
-        assert!(xai.shadowed_by_subscription);
+        assert!(!xai.shadowed_by_subscription);
 
         delete_credential_account_impl(&state, &account_id).unwrap();
         let after_delete = list_provider_statuses_impl(&state).unwrap();
@@ -4878,108 +4632,18 @@ mod tests {
         assert!(xai_after.masked_key.is_none());
     }
 
-    #[test]
-    fn oauth_config_roundtrip_and_disconnect_work() {
-        let (_dir, state) = test_state();
-
-        let overview = list_subscriptions_overview_impl(&state).unwrap();
-        assert!(!overview.grok.connected);
-        assert!(!overview.codex.connected);
-        assert!(overview.grok.borrowed_client_warning.is_some());
-        assert!(overview.codex.borrowed_client_warning.is_some());
-
-        let updated_grok = update_grok_oauth_config_impl(
-            &state,
-            GrokOAuthConfig {
-                issuer: "https://auth.example.test/".to_string(),
-                client_id: "custom-client".to_string(),
-                proxy_base_url: "https://proxy.example.test/v1/".to_string(),
-                client_version: "2.0.0".to_string(),
-            },
-        )
-        .unwrap();
-        assert_eq!(updated_grok.issuer, "https://auth.example.test");
-        assert_eq!(updated_grok.proxy_base_url, "https://proxy.example.test/v1");
-
-        let updated_codex = update_codex_oauth_config_impl(
-            &state,
-            CodexOAuthConfig {
-                issuer: "https://codex-auth.example.test".to_string(),
-                client_id: "codex-client".to_string(),
-                backend_base_url: "https://backend.example.test/codex".to_string(),
-                client_version: "0.200.0".to_string(),
-            },
-        )
-        .unwrap();
-        assert_eq!(updated_codex.client_id, "codex-client");
-
-        let reloaded = list_subscriptions_overview_impl(&state).unwrap();
-        assert_eq!(reloaded.grok_config, updated_grok);
-        assert_eq!(reloaded.codex_config, updated_codex);
-
-        let err = update_grok_oauth_config_impl(
-            &state,
-            GrokOAuthConfig {
-                issuer: "ftp://invalid".to_string(),
-                ..GrokOAuthConfig::default()
-            },
-        )
-        .unwrap_err();
-        assert!(err.contains("http(s)"));
-    }
-
     #[tokio::test]
-    async fn local_endpoint_delete_cleans_associated_secret_and_catalog_loads_offline() {
+    async fn external_runtime_cached_models_surface_in_catalog_and_drop_on_account_removal() {
         let (_dir, state) = test_state();
-
-        let ep = state
-            .db
-            .create_local_endpoint(CreateLocalEndpointInput {
-                name: "Custom Local".to_string(),
-                preset: LocalPreset::Custom,
-                base_url: "http://127.0.0.1:8000/v1".to_string(),
-            })
-            .unwrap();
-
-        let res = add_api_key_account_impl(&state, &ep.id, None, "local-secret-12345", true)
-            .await
-            .unwrap();
-        assert!(res.validation.ok);
-
-        let key = SecretKey::provider_api_key(&ep.id).unwrap();
-        assert!(state.secrets.has(&key).unwrap());
-
-        delete_local_endpoint_impl(&state, &ep.id).unwrap();
-        assert!(!state.secrets.has(&key).unwrap());
-
-        let models = list_catalog_models_impl(&state, false).await.unwrap();
-        assert!(!models.is_empty());
-    }
-
-    #[tokio::test]
-    async fn subscription_catalog_models_persist_across_non_remote_loads_and_drop_on_disconnect() {
-        let (_dir, state) = test_state();
-
-        let grok_grant = OAuthGrant {
-            access_token: "grok-tok-persist".to_string(),
-            refresh_token: Some("grok-rt".to_string()),
-            obtained_at_ms: now_ms(),
-            expires_at_ms: Some(now_ms() + 3_600_000),
-            scope: None,
-            account_id: Some("acct_grok".to_string()),
-            plan_type: Some("supergrok".to_string()),
-        };
-        state
-            .oauth
-            .save_grant_for_slot(GROK_PROVIDER_ID, &grok_grant)
-            .unwrap();
+        let grok_desc = seri_core::find_external_runtime_by_id(seri_core::GROK_BUILD_RUNTIME_ID)
+            .expect("grok-build runtime registered");
 
         let cached_grok = vec![CatalogModel {
-            provider_id: GROK_PROVIDER_ID.to_string(),
+            provider_id: grok_desc.provider_id.to_string(),
             model_id: "grok-4.7".to_string(),
             display_name: "Grok 4.7".to_string(),
             credential_kind: seri_providers::CredentialKind::Subscription,
-            context_window: 500_000,
+            context_window: 256_000,
             max_output_tokens: 32_768,
             supports_tool_calling: true,
             supports_vision: true,
@@ -4989,39 +4653,28 @@ mod tests {
             speed_tiers: Vec::new(),
             model_tier: seri_providers::ModelTier::default(),
         }];
-        save_cached_subscription_models(&state.db, GROK_SUB_CATALOG_CACHE_KEY, &cached_grok);
+        ExternalRuntimeHub::save_cached_models_for(&state.db, grok_desc, &cached_grok);
 
-        // Non-remote load (e.g., returning from Settings or restarting) must preserve sub models.
         let models = list_catalog_models_impl(&state, false).await.unwrap();
-        let grok = models
-            .iter()
-            .find(|m| {
-                m.provider_id == GROK_PROVIDER_ID
-                    && m.model_id == "grok-4.7"
-                    && m.credential_kind == seri_providers::CredentialKind::Subscription
-            })
-            .expect("expected cached Grok subscription model on non-remote load");
-        assert_eq!(grok.context_tiers.len(), 2);
-        assert_eq!(grok.context_tiers[0].tokens, 256_000);
-        assert_eq!(grok.context_tiers[1].tokens, 500_000);
-        assert!(grok.speed_tiers.is_empty());
+        assert!(models.iter().any(|m| {
+            m.provider_id == grok_desc.provider_id
+                && m.model_id == "grok-4.7"
+                && m.credential_kind == seri_providers::CredentialKind::Subscription
+        }));
 
-        // Disconnecting the subscription removes subscription models cleanly.
-        let overview = list_credential_accounts_impl(&state).unwrap();
-        let grok_acc = overview
-            .subscriptions
+        state
+            .acp
+            .remove_account(
+                &state,
+                seri_core::GROK_BUILD_RUNTIME_ID,
+                crate::acp::DEFAULT_RUNTIME_ACCOUNT_ID,
+            )
+            .await
+            .unwrap();
+        let after_remove = list_catalog_models_impl(&state, false).await.unwrap();
+        assert!(!after_remove
             .iter()
-            .find(|acc| acc.provider_id == GROK_PROVIDER_ID)
-            .expect("adopted grok subscription account");
-        delete_credential_account_impl(&state, &grok_acc.id).unwrap();
-        let after_disconnect = list_catalog_models_impl(&state, false).await.unwrap();
-        assert!(
-            !after_disconnect
-                .iter()
-                .any(|m| m.provider_id == GROK_PROVIDER_ID
-                    && m.credential_kind == seri_providers::CredentialKind::Subscription),
-            "expected disconnected Grok subscription models to disappear"
-        );
+            .any(|m| { m.provider_id == grok_desc.provider_id && m.model_id == "grok-4.7" }));
     }
 
     #[test]

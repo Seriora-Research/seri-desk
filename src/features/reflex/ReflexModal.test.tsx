@@ -58,6 +58,7 @@ describe("Phase 12 Seri Reflex UI", () => {
               content: "exit_code: 0\n",
               isError: false,
               diff: null,
+              mcpApp: null,
             },
           ],
         },
@@ -247,6 +248,7 @@ describe("Phase 12 Seri Reflex UI", () => {
               content: "# README",
               isError: false,
               diff: null,
+              mcpApp: null,
             },
             {
               type: "toolCall",
@@ -260,6 +262,7 @@ describe("Phase 12 Seri Reflex UI", () => {
               content: "ok",
               isError: false,
               diff: null,
+              mcpApp: null,
             },
           ],
         },

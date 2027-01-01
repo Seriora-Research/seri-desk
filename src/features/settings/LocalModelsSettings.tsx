@@ -362,31 +362,43 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
   return (
     <article
       data-testid={`local-endpoint-${endpoint.id}`}
-      className="flex flex-col gap-2.5 py-3.5 first:pt-1 last:pb-1"
+      className="flex flex-col gap-2.5 px-4 py-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)]" strokeWidth={1.5} />
-          <span className="truncate text-[13px] font-semibold text-[var(--ds-text-primary)]">
-            {endpoint.name}
-          </span>
-          <Badge variant="default">{presetLabel(endpoint.preset)}</Badge>
-          {isOnline ? (
-            <Badge
-              data-testid={`local-status-${endpoint.id}`}
-              dotColor="var(--ds-status-green-mid)"
-            >
-              Online{discovery.latencyMs !== null ? ` · ${discovery.latencyMs} ms` : ""}
-            </Badge>
-          ) : (
-            <Badge variant="muted" data-testid={`local-status-${endpoint.id}`}>
-              {endpoint.enabled ? "Offline" : "Disabled"}
-            </Badge>
-          )}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--ds-bg-recessed)]">
+            <Cpu
+              className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-secondary)]"
+              strokeWidth={1.5}
+            />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="truncate text-[13px] font-semibold text-[var(--ds-text-primary)]">
+                {endpoint.name}
+              </span>
+              <Badge variant="subtle">{presetLabel(endpoint.preset)}</Badge>
+              {isOnline ? (
+                <Badge
+                  data-testid={`local-status-${endpoint.id}`}
+                  dotColor="var(--ds-status-green-mid)"
+                >
+                  Online{discovery.latencyMs !== null ? ` · ${discovery.latencyMs} ms` : ""}
+                </Badge>
+              ) : (
+                <Badge variant="muted" data-testid={`local-status-${endpoint.id}`}>
+                  {endpoint.enabled ? "Offline" : "Disabled"}
+                </Badge>
+              )}
+            </div>
+            <p className="mt-0.5 font-mono text-[11px] text-[var(--ds-text-muted)]">
+              {endpoint.baseUrl}
+            </p>
+          </div>
         </div>
 
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--ds-text-secondary)]">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          <label className="flex cursor-pointer items-center gap-1.5 px-1.5 text-xs text-[var(--ds-text-secondary)]">
             <input
               type="checkbox"
               checked={endpoint.enabled}
@@ -409,7 +421,7 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
           >
             {({ arm, disabled }) => (
               <Button
-                variant="danger"
+                variant="ghost"
                 size="sm"
                 data-testid={`local-delete-${endpoint.id}`}
                 aria-label={`Delete ${endpoint.name}`}
@@ -423,8 +435,6 @@ function EndpointCard({ discovery, onError }: EndpointCardProps) {
           </InlineConfirm>
         </div>
       </div>
-
-      <p className="font-mono text-[11px] text-[var(--ds-text-muted)]">{endpoint.baseUrl}</p>
 
       {!isOnline && endpoint.enabled && discovery.error && (
         <p className="text-[11px] text-[var(--ds-text-muted)]">{discovery.error}</p>
@@ -681,11 +691,14 @@ export function LocalModelsSettings() {
         </div>
       )}
 
-      <div className="pt-2">
+      <div>
         {localDiscoveries.length === 0 ? (
-          <p className="py-2 text-xs text-[var(--ds-text-muted)]">No local endpoints configured.</p>
+          <div className="rounded-[12px] bg-[var(--ds-bg-surface)] px-4 py-6 text-center text-xs text-[var(--ds-text-muted)]">
+            No local or custom endpoints configured yet. Pick a preset above or add a custom
+            OpenAI-compatible URL.
+          </div>
         ) : (
-          <div className="divide-y divide-[var(--ds-border-color)]">
+          <div className="divide-y divide-[var(--ds-border-color)] overflow-hidden rounded-[12px] bg-[var(--ds-bg-surface)]">
             {localDiscoveries.map((discovery) => (
               <EndpointCard key={discovery.endpoint.id} discovery={discovery} onError={setError} />
             ))}

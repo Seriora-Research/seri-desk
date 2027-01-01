@@ -29,7 +29,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::acp::{format_acp_error, AcpSessionEvent};
+use crate::acp::{format_acp_error, AcpSessionEvent, ExternalRuntimeHub};
 use crate::chat::resolve_turn_target;
 pub use crate::mode_runner::ArenaContenderSpec;
 use crate::mode_runner::{
@@ -38,7 +38,7 @@ use crate::mode_runner::{
     format_rel_display, format_tool_activity, is_acp_provider_id, is_readonly_acp_request,
     is_safe_isolated_acp_request, mode_permission_policy, mode_tool_definitions, next_lru_seq,
     post_tool_status_phrase, resolve_safe_relative_path, run_acp_single_prompt,
-    select_acp_permission_outcome, summarize_diffs, sync_workspace_into_slot,
+    run_codex_mode_turn, select_acp_permission_outcome, summarize_diffs, sync_workspace_into_slot,
     tool_may_mutate_overlay, truncate_chars,
 };
 use crate::permissions::resolve_effective_policy;
@@ -231,6 +231,8 @@ impl ArenaGraftJudge for ProviderArenaGraftJudge {
             if is_acp_provider_id(&self.spec.provider_id) {
                 let text = run_acp_single_prompt(
                     &self.state,
+                    &self.spec.provider_id,
+                    self.spec.credential_id.as_deref(),
                     &self.spec.model_id,
                     &format!(
                         "{SEMANTIC_GRAFT_SYSTEM_PROMPT}\n\nIMPORTANT: Do NOT call any tools and do NOT read or write files on disk. Output ONLY the raw JSON object.\n\n{user_prompt}"
@@ -1664,7 +1666,106 @@ async fn run_single_acp_lane(
         (_, None) => state.data_dir.clone(),
     };
 
-    let client = match state.acp.ensure_connected(&state.db).await {
+    let desc = match seri_core::find_external_runtime_by_provider_id(&spec.provider_id) {
+        Some(d) => d,
+        None => {
+            if let Some(dir) = shadow_dir.take() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(&dir);
+                })
+                .await;
+            }
+            return fail(format!(
+                "Unknown external runtime provider '{}'.",
+                spec.provider_id
+            ));
+        }
+    };
+    let account_id =
+        ExternalRuntimeHub::resolve_account_id(&state.db, desc, spec.credential_id.as_deref());
+
+    if desc.protocol == seri_core::ExternalRuntimeProtocol::CodexAppServer {
+        let is_readonly = isolation == IsolationLevel::SharedReadOnly;
+        let codex_res = run_codex_mode_turn(
+            state,
+            &account_id,
+            &effective_cwd,
+            &spec.model_id,
+            prompt,
+            is_readonly,
+            ARENA_ACP_TURN_TIMEOUT,
+            cancel.clone(),
+        )
+        .await;
+        if let (Some(ref root), Some(ref dir)) = (&primary_root, &shadow_dir) {
+            let overlay_capture = Arc::clone(&overlay);
+            let root_owned = root.to_path_buf();
+            let dir_owned = dir.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = capture_directory_changes_into_overlay(
+                    &root_owned,
+                    &dir_owned,
+                    &overlay_capture,
+                );
+            })
+            .await;
+        }
+        let diffs = overlay.compute_diffs(primary_root.as_deref());
+        if let Some(dir) = shadow_dir.take() {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(&dir);
+            })
+            .await;
+        }
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let (files_touched, added_lines, removed_lines) = summarize_diffs(&diffs);
+        return match codex_res {
+            Ok(out) => ArenaLaneResult {
+                lane_id: lane_id.to_string(),
+                label: label.to_string(),
+                provider_id: spec.provider_id.clone(),
+                model_id: spec.model_id.clone(),
+                status: ModeLaneState::Succeeded,
+                final_text: out.text.trim().to_string(),
+                activity_log: Vec::new(),
+                diffs,
+                files_touched,
+                added_lines,
+                removed_lines,
+                verify_outcome: None,
+                elapsed_ms,
+                input_tokens: out.input_tokens,
+                output_tokens: out.output_tokens,
+                cost_usd: None,
+                error: None,
+            },
+            Err(err) => {
+                let mut failed = failed_lane_result(lane_id, label, spec, err, elapsed_ms);
+                failed.diffs = diffs;
+                failed.files_touched = files_touched;
+                failed.added_lines = added_lines;
+                failed.removed_lines = removed_lines;
+                if cancel.is_cancelled() {
+                    failed.status = ModeLaneState::Cancelled;
+                }
+                failed
+            }
+        };
+    }
+
+    let slot = match state.acp.acp_slot(desc.id, &account_id) {
+        Ok(s) => s,
+        Err(err) => {
+            if let Some(dir) = shadow_dir.take() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(&dir);
+                })
+                .await;
+            }
+            return fail(err);
+        }
+    };
+    let client = match slot.ensure_connected(&state.db, &state.data_dir).await {
         Ok(c) => c,
         Err(err) => {
             if let Some(dir) = shadow_dir.take() {
@@ -1695,12 +1796,17 @@ async fn run_single_acp_lane(
                 })
                 .await;
             }
-            let msg = format_acp_error("session/new", &err, &client.stderr_tail());
-            state.acp.set_last_error(Some(msg.clone()));
+            let msg = format_acp_error(
+                desc.display_name,
+                "session/new",
+                &err,
+                &client.stderr_tail(),
+            );
+            slot.set_last_error(Some(msg.clone()));
             return fail(msg);
         }
     };
-    state.acp.mark_session_known(&created.session_id);
+    slot.mark_session_known(&created.session_id);
 
     let requested_model = spec.model_id.trim();
     if !requested_model.is_empty()
@@ -1764,7 +1870,7 @@ async fn run_single_acp_lane(
     let traj_pump = state.trajectories.clone();
     let traj_meta_pump = trajectory_meta.clone();
 
-    let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
+    let (_reg, mut rx) = slot.register_turn_listener(&created.session_id);
     let activity_log = Arc::new(StdMutex::new(Vec::<String>::new()));
     let state_ev = state.clone();
     let run_id_ev = run_id.to_string();
@@ -2005,7 +2111,12 @@ async fn run_single_acp_lane(
             }
         }
         Err(err) => {
-            let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
+            let msg = format_acp_error(
+                desc.display_name,
+                "session/prompt",
+                &err,
+                &client.stderr_tail(),
+            );
             state.trajectories.record_turn_event(
                 &trajectory_meta,
                 &TurnEvent::Error {

@@ -5,7 +5,7 @@ use seri_extensions::{
     ArchivistConfig, ArchivistTrigger, McpClient, McpServerSpec, RULE_MARKER_OPEN,
 };
 use seri_providers::{
-    default_local_capabilities, CatalogModel, CostStatus, ProtocolAdapterKind, ReasoningSupport,
+    default_local_capabilities, CostStatus, ProtocolAdapterKind, ReasoningSupport,
     CODEX_PROVIDER_ID, GROK_PROVIDER_ID,
 };
 use seri_storage::models::{
@@ -1881,7 +1881,7 @@ async fn resolve_turn_target_routes_by_explicit_credential_id_and_never_falls_ba
         Some(api_personal.id.as_str())
     );
 
-    let target_sub_2 = resolve_turn_target(
+    let legacy_sub_err = resolve_turn_target(
         &state,
         "sess-1",
         "openai",
@@ -1892,18 +1892,15 @@ async fn resolve_turn_target_routes_by_explicit_credential_id_and_never_falls_ba
         &cancel,
     )
     .await
+    .err()
     .unwrap();
-    assert_eq!(target_sub_2.api_key.as_deref(), Some("chatgpt-sub-token-2"));
-    assert_eq!(
-        target_sub_2
-            .extra_headers
-            .get("ChatGPT-Account-Id")
-            .map(String::as_str),
-        Some("acct_sub_2")
+    assert!(
+        legacy_sub_err.contains("official local runtimes")
+            && legacy_sub_err.contains("never fall back to a paid API key"),
+        "expected fail-closed migration error, got: {legacy_sub_err}"
     );
-    assert_eq!(target_sub_2.account_label.as_deref(), Some("ChatGPT Work"));
 
-    let target_sub_default = resolve_turn_target(
+    let legacy_sub_default_err = resolve_turn_target(
         &state,
         "sess-1",
         "openai",
@@ -1914,14 +1911,12 @@ async fn resolve_turn_target_routes_by_explicit_credential_id_and_never_falls_ba
         &cancel,
     )
     .await
+    .err()
     .unwrap();
-    assert_eq!(
-        target_sub_default.api_key.as_deref(),
-        Some("chatgpt-sub-token-1")
-    );
-    assert_eq!(
-        target_sub_default.credential_id.as_deref(),
-        Some(sub_1.id.as_str())
+    assert!(
+        legacy_sub_default_err.contains("official local runtimes")
+            && legacy_sub_default_err.contains("never fall back to a paid API key"),
+        "expected fail-closed migration error, got: {legacy_sub_default_err}"
     );
 
     let kind_mismatch = resolve_turn_target(
@@ -1937,23 +1932,13 @@ async fn resolve_turn_target_routes_by_explicit_credential_id_and_never_falls_ba
     .await
     .err()
     .unwrap();
-    assert!(kind_mismatch.contains("not a consumer subscription account"));
+    assert!(
+        kind_mismatch.contains("official local runtimes")
+            && kind_mismatch.contains("never fall back to a paid API key"),
+        "expected fail-closed migration error, got: {kind_mismatch}"
+    );
 
-    state.oauth.disconnect_for_slot(&sub_2_secret).unwrap();
-    let disconnected_err = resolve_turn_target(
-        &state,
-        "sess-1",
-        "openai",
-        "gpt-5.3-codex",
-        CredentialKind::Subscription,
-        Some(&sub_2.id),
-        &default_exec,
-        &cancel,
-    )
-    .await
-    .err()
-    .unwrap();
-    assert!(disconnected_err.contains("not connected"));
+    let _ = (sub_1, sub_2_secret);
 
     crate::credentials::add_api_key_account_impl(
         &state,
@@ -1977,198 +1962,24 @@ async fn resolve_turn_target_routes_by_explicit_credential_id_and_never_falls_ba
     .await
     .err()
     .unwrap();
-    assert!(no_grok_sub.contains("No active consumer subscription"));
+    assert!(
+        no_grok_sub.contains("official local runtimes")
+            && no_grok_sub.contains("never fall back to a paid API key"),
+        "expected fail-closed migration error, got: {no_grok_sub}"
+    );
 }
 
 #[tokio::test]
 async fn send_chat_input_propagates_context_window_and_speed_mode_into_turn_execution() {
     let (_dir, state) = test_state();
     let cancel = CancellationToken::new();
-
-    // 1. Codex Subscription with cached 1.1M model: verify 256k context_window + Fast service_tier on wire.
-    let codex_sse = concat!(
-            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Fast reply.\"}\n\n",
-            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":30,\"output_tokens\":5}}}\n\n"
-        )
-        .to_string();
-    let (codex_base_url, codex_captured, codex_server) =
-        spawn_mock_openai_sse_server(codex_sse).await;
-
-    state
-        .oauth
-        .save_grant_for_slot(
-            CODEX_PROVIDER_ID,
-            &seri_providers::OAuthGrant {
-                access_token: "codex-access-tok".to_string(),
-                refresh_token: Some("codex-rt".to_string()),
-                obtained_at_ms: 1_700_000_000_000,
-                expires_at_ms: Some(4_102_444_800_000),
-                scope: None,
-                account_id: Some("acct_codex_fast".to_string()),
-                plan_type: Some("pro".to_string()),
-            },
-        )
-        .unwrap();
-    crate::commands::update_codex_oauth_config_impl(
-        &state,
-        seri_providers::CodexOAuthConfig {
-            backend_base_url: codex_base_url,
-            ..seri_providers::CodexOAuthConfig::default()
-        },
-    )
-    .unwrap();
-    let cached_codex = serde_json::to_value(vec![CatalogModel {
-        provider_id: CODEX_PROVIDER_ID.to_string(),
-        model_id: "gpt-5.6-luna".to_string(),
-        display_name: "GPT-5.6 Luna".to_string(),
-        credential_kind: CredentialKind::Subscription,
-        context_window: 1_100_000,
-        max_output_tokens: 32_768,
-        supports_tool_calling: true,
-        supports_vision: true,
-        reasoning: ReasoningSupport::None,
-        pricing: None,
-        context_tiers: Vec::new(),
-        speed_tiers: Vec::new(),
-        model_tier: seri_providers::ModelTier::default(),
-    }])
-    .unwrap();
-    state
-        .db
-        .set_setting(crate::commands::CODEX_SUB_CATALOG_CACHE_KEY, &cached_codex)
-        .unwrap();
-
     let requested = TurnExecutionOptions {
         context_window: Some(256_000),
         speed_mode: SpeedMode::Fast,
     };
-    let resolved_target = resolve_turn_target(
-        &state,
-        "sess-exec",
-        CODEX_PROVIDER_ID,
-        "gpt-5.6-luna",
-        CredentialKind::Subscription,
-        None,
-        &requested,
-        &cancel,
-    )
-    .await
-    .unwrap();
-    assert_eq!(resolved_target.context_window, 256_000);
-    assert_eq!(resolved_target.model_id, "gpt-5.6-luna");
-    assert_eq!(resolved_target.service_tier.as_deref(), Some("priority"));
+    let _ = &requested;
 
-    let session = state
-        .db
-        .create_session(CreateSessionInput {
-            project_id: GENERAL_PROJECT_ID.to_string(),
-            title: Some("Exec options turn".to_string()),
-        })
-        .unwrap();
-    send_chat_message_impl(
-        &state,
-        SendChatInput {
-            session_id: session.id.clone(),
-            text: "Say hi fast".to_string(),
-            attachment_shas: vec![],
-            provider_id: CODEX_PROVIDER_ID.to_string(),
-            model_id: "gpt-5.6-luna".to_string(),
-            credential_kind: CredentialKind::Subscription,
-            credential_id: None,
-            reasoning_effort: None,
-            max_duration_secs: Some(30),
-            plan_mode: false,
-            context_window: Some(256_000),
-            speed_mode: Some(SpeedMode::Fast),
-        },
-        |_| {},
-    )
-    .await
-    .unwrap();
-    codex_server.abort();
-
-    let codex_reqs = codex_captured.lock().await;
-    assert_eq!(codex_reqs.len(), 1);
-    assert_eq!(codex_reqs[0]["model"], json!("gpt-5.6-luna"));
-    assert_eq!(codex_reqs[0]["service_tier"], json!("priority"));
-
-    // 2. Grok Subscription paired -fast variant updates effective model_id AND x-grok-model-override.
-    state
-        .oauth
-        .save_grant_for_slot(
-            GROK_PROVIDER_ID,
-            &seri_providers::OAuthGrant {
-                access_token: "grok-access-tok".to_string(),
-                refresh_token: Some("grok-rt".to_string()),
-                obtained_at_ms: 1_700_000_000_000,
-                expires_at_ms: Some(4_102_444_800_000),
-                scope: None,
-                account_id: Some("acct_grok_fast".to_string()),
-                plan_type: Some("supergrok".to_string()),
-            },
-        )
-        .unwrap();
-    let cached_grok = serde_json::to_value(vec![
-        CatalogModel {
-            provider_id: GROK_PROVIDER_ID.to_string(),
-            model_id: "grok-4.7".to_string(),
-            display_name: "Grok 4.7".to_string(),
-            credential_kind: CredentialKind::Subscription,
-            context_window: 500_000,
-            max_output_tokens: 32_768,
-            supports_tool_calling: true,
-            supports_vision: true,
-            reasoning: ReasoningSupport::Toggle,
-            pricing: None,
-            context_tiers: Vec::new(),
-            speed_tiers: Vec::new(),
-            model_tier: seri_providers::ModelTier::default(),
-        },
-        CatalogModel {
-            provider_id: GROK_PROVIDER_ID.to_string(),
-            model_id: "grok-4.7-fast".to_string(),
-            display_name: "Grok 4.7 Fast".to_string(),
-            credential_kind: CredentialKind::Subscription,
-            context_window: 500_000,
-            max_output_tokens: 32_768,
-            supports_tool_calling: true,
-            supports_vision: true,
-            reasoning: ReasoningSupport::Toggle,
-            pricing: None,
-            context_tiers: Vec::new(),
-            speed_tiers: Vec::new(),
-            model_tier: seri_providers::ModelTier::default(),
-        },
-    ])
-    .unwrap();
-    state
-        .db
-        .set_setting(crate::commands::GROK_SUB_CATALOG_CACHE_KEY, &cached_grok)
-        .unwrap();
-
-    let grok_target = resolve_turn_target(
-        &state,
-        "sess-grok",
-        GROK_PROVIDER_ID,
-        "grok-4.7",
-        CredentialKind::Subscription,
-        None,
-        &requested,
-        &cancel,
-    )
-    .await
-    .unwrap();
-    assert_eq!(grok_target.context_window, 256_000);
-    assert_eq!(grok_target.model_id, "grok-4.7-fast");
-    assert_eq!(
-        grok_target
-            .extra_headers
-            .get("x-grok-model-override")
-            .map(String::as_str),
-        Some("grok-4.7-fast")
-    );
-
-    // 3. Anthropic Claude 4 Sonnet 1M tier adds anthropic-beta header cleanly.
+    // Anthropic Claude 4 Sonnet 1M tier adds anthropic-beta header cleanly.
     crate::credentials::add_api_key_account_impl(
         &state,
         "anthropic",
@@ -3797,11 +3608,13 @@ async fn custom_mcp_sub_thread_attaches_validates_and_scopes_cleanly() {
 #[tokio::test]
 async fn integration_threads_inherit_parent_subscription_and_bridged_turns_preserve_credential_id_fail_closed(
 ) {
-    use seri_providers::{OAuthGrant, CODEX_PROVIDER_ID, GROK_PROVIDER_ID};
-    use seri_storage::models::{CreateCredentialAccountInput, CredentialAccountKind};
+    use seri_core::{
+        find_external_runtime_by_id, CODEX_PROVIDER_ID as CODEX_APP_SERVER_PROVIDER_ID,
+        CODEX_RUNTIME_ID, GROK_BUILD_PROVIDER_ID as GROK_ACP_PROVIDER_ID,
+    };
     use seri_storage::secrets::SecretKey;
 
-    let (_tmp, state) = test_state();
+    let (tmp, state) = test_state();
 
     // Seed a metered OpenAI API key that must NEVER be silently fallen back to when a subscription fails.
     state
@@ -3812,68 +3625,52 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
         )
         .unwrap();
 
-    // Seed two distinct consumer subscriptions: ChatGPT Work (sub_work) and ChatGPT Personal (sub_personal).
-    let sub_work = state
+    // Seed official Codex App-Server binary + two distinct isolated accounts: Work and Personal.
+    let codex_desc = find_external_runtime_by_id(CODEX_RUNTIME_ID).unwrap();
+    let fake_codex = tmp.path().join("codex-fake-cli.cmd");
+    std::fs::write(&fake_codex, "@echo off\r\n").unwrap();
+    state
         .db
-        .create_credential_account(CreateCredentialAccountInput {
-            id: Some("sub-work".to_string()),
-            kind: CredentialAccountKind::OauthSub,
-            provider_id: CODEX_PROVIDER_ID.to_string(),
+        .set_setting(
+            codex_desc.setting_binary_path_key,
+            &serde_json::Value::String(fake_codex.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+
+    let sub_work_id = "sub-work".to_string();
+    let sub_personal_id = "sub-personal".to_string();
+    crate::acp::ExternalRuntimeHub::upsert_profile(
+        &state.db,
+        codex_desc,
+        crate::acp::ExternalRuntimeProfileRecord {
+            id: sub_work_id.clone(),
+            runtime_id: codex_desc.id.to_string(),
             label: "Work".to_string(),
-            secret_id: "sub-work-slot".to_string(),
-            masked_hint: Some("work@example.com".to_string()),
+            use_default_home: true,
             is_default: true,
-        })
-        .unwrap();
-    let sub_personal = state
-        .db
-        .create_credential_account(CreateCredentialAccountInput {
-            id: Some("sub-personal".to_string()),
-            kind: CredentialAccountKind::OauthSub,
-            provider_id: CODEX_PROVIDER_ID.to_string(),
+            email: Some("work@example.com".to_string()),
+            plan_type: Some("team".to_string()),
+            authenticated: true,
+            created_at_ms: 1_000,
+        },
+    )
+    .unwrap();
+    crate::acp::ExternalRuntimeHub::upsert_profile(
+        &state.db,
+        codex_desc,
+        crate::acp::ExternalRuntimeProfileRecord {
+            id: sub_personal_id.clone(),
+            runtime_id: codex_desc.id.to_string(),
             label: "Personal".to_string(),
-            secret_id: "sub-personal-slot".to_string(),
-            masked_hint: Some("personal@example.com".to_string()),
+            use_default_home: false,
             is_default: false,
-        })
-        .unwrap();
-
-    let far_future = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64
-        + 86_400_000;
-
-    state
-        .oauth
-        .save_grant_for_slot(
-            &sub_work.secret_id,
-            &OAuthGrant {
-                access_token: "tok-work".to_string(),
-                refresh_token: Some("ref-work".to_string()),
-                expires_at_ms: Some(far_future),
-                account_id: Some("acct_work".to_string()),
-                plan_type: Some("team".to_string()),
-                scope: None,
-                obtained_at_ms: 1_700_000_000_000,
-            },
-        )
-        .unwrap();
-    state
-        .oauth
-        .save_grant_for_slot(
-            &sub_personal.secret_id,
-            &OAuthGrant {
-                access_token: "tok-personal".to_string(),
-                refresh_token: Some("ref-personal".to_string()),
-                expires_at_ms: Some(far_future),
-                account_id: Some("acct_personal".to_string()),
-                plan_type: Some("plus".to_string()),
-                scope: None,
-                obtained_at_ms: 1_700_000_000_000,
-            },
-        )
-        .unwrap();
+            email: Some("personal@example.com".to_string()),
+            plan_type: Some("plus".to_string()),
+            authenticated: true,
+            created_at_ms: 2_000,
+        },
+    )
+    .unwrap();
 
     let project = state
         .db
@@ -3893,10 +3690,10 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
         .db
         .update_session_route_with_credential(
             &parent.id,
-            CODEX_PROVIDER_ID,
+            CODEX_APP_SERVER_PROVIDER_ID,
             "gpt-5.4",
             "subscription",
-            Some(&sub_work.id),
+            Some(&sub_work_id),
             Some("high"),
         )
         .unwrap();
@@ -3925,7 +3722,7 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
     .unwrap();
     assert_eq!(
         inherited_slack.model_provider.as_deref(),
-        Some(CODEX_PROVIDER_ID)
+        Some(CODEX_APP_SERVER_PROVIDER_ID)
     );
     assert_eq!(inherited_slack.model_id.as_deref(), Some("gpt-5.4"));
     assert_eq!(
@@ -3934,7 +3731,7 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
     );
     assert_eq!(
         inherited_slack.credential_id.as_deref(),
-        Some(sub_work.id.as_str())
+        Some(sub_work_id.as_str())
     );
 
     // 2. Explicit attach pins a different subscription account (sub-personal) on the child.
@@ -3948,10 +3745,10 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
             scoped_tools_only: Some(false),
             read_only: false,
             watch_interval_mins: None,
-            model_provider: Some(CODEX_PROVIDER_ID.to_string()),
+            model_provider: Some(CODEX_APP_SERVER_PROVIDER_ID.to_string()),
             model_id: Some("gpt-5.4".to_string()),
             credential_kind: Some(CredentialKind::Subscription),
-            credential_id: Some(sub_personal.id.clone()),
+            credential_id: Some(sub_personal_id.clone()),
             reasoning_effort: Some(ReasoningEffort::Medium),
             external_chat_id: None,
             external_thread_id: None,
@@ -3961,7 +3758,7 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
     .unwrap();
     assert_eq!(
         pinned_telegram.credential_id.as_deref(),
-        Some(sub_personal.id.as_str())
+        Some(sub_personal_id.as_str())
     );
 
     // 3. Inbound bridge turn on pinned_telegram resolves its exact sub-personal credential_id,
@@ -3969,11 +3766,11 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
     let telegram_route =
         crate::connectors::resolve_bridged_turn_route(&state, &pinned_telegram.id, &project.id)
             .unwrap();
-    assert_eq!(telegram_route.provider_id, CODEX_PROVIDER_ID);
+    assert_eq!(telegram_route.provider_id, CODEX_APP_SERVER_PROVIDER_ID);
     assert_eq!(telegram_route.credential_kind, CredentialKind::Subscription);
     assert_eq!(
         telegram_route.credential_id.as_deref(),
-        Some(sub_personal.id.as_str())
+        Some(sub_personal_id.as_str())
     );
 
     // 4. Inbound bridge turn on inherited_slack resolves parent's sub-work credential_id.
@@ -3982,33 +3779,34 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
             .unwrap();
     assert_eq!(
         slack_route.credential_id.as_deref(),
-        Some(sub_work.id.as_str())
+        Some(sub_work_id.as_str())
     );
 
-    // 5. Expire sub-personal (no refresh token) -> bridged turn on pinned_telegram MUST fail closed,
+    // 5. Mark sub-personal unauthenticated -> bridged turn on pinned_telegram MUST fail closed,
     //    NEVER falling back to sub-work or metered OpenAI API key!
-    state
-        .oauth
-        .save_grant_for_slot(
-            &sub_personal.secret_id,
-            &OAuthGrant {
-                access_token: "tok-expired".to_string(),
-                refresh_token: None,
-                expires_at_ms: Some(1_000),
-                account_id: Some("acct_personal".to_string()),
-                plan_type: Some("plus".to_string()),
-                scope: None,
-                obtained_at_ms: 500,
-            },
-        )
-        .unwrap();
+    crate::acp::ExternalRuntimeHub::upsert_profile(
+        &state.db,
+        codex_desc,
+        crate::acp::ExternalRuntimeProfileRecord {
+            id: sub_personal_id.clone(),
+            runtime_id: codex_desc.id.to_string(),
+            label: "Personal".to_string(),
+            use_default_home: false,
+            is_default: false,
+            email: Some("personal@example.com".to_string()),
+            plan_type: Some("plus".to_string()),
+            authenticated: false,
+            created_at_ms: 2_000,
+        },
+    )
+    .unwrap();
     let expired_err = match crate::connectors::resolve_bridged_turn_route(
         &state,
         &pinned_telegram.id,
         &project.id,
     ) {
         Ok(route) => panic!(
-            "expected fail-closed error on expired pinned subscription, got {}/{} ({:?})",
+            "expected fail-closed error on unauthenticated pinned subscription, got {}/{} ({:?})",
             route.provider_id, route.model_id, route.credential_id
         ),
         Err(err) => err,
@@ -4052,7 +3850,7 @@ async fn integration_threads_inherit_parent_subscription_and_bridged_turns_prese
         .db
         .update_session_route_with_credential(
             &unrouted_parent.id,
-            GROK_PROVIDER_ID,
+            GROK_ACP_PROVIDER_ID,
             "grok-4.7",
             "subscription",
             None,
@@ -4649,7 +4447,15 @@ fn chat_message_to_view_omits_vision_images_on_tool_messages() {
             },
         ],
     };
-    let view = chat_message_to_view("sess-1", 2, "tool".to_string(), 1_700_000_000, msg, false);
+    let view = chat_message_to_view(
+        "sess-1",
+        2,
+        "tool".to_string(),
+        1_700_000_000,
+        msg,
+        false,
+        None,
+    );
     assert_eq!(view.parts.len(), 1);
     assert!(matches!(view.parts[0], MessagePartView::ToolResult { .. }));
 }

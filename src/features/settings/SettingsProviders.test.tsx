@@ -1,7 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App } from "../../App";
-import type { SubscriptionStatus_Serialize } from "../../bindings/tauri";
 import { createPreviewClient, type PreviewSeed } from "../../lib/previewClient";
 import { createAppStore } from "../../stores/appStore";
 
@@ -32,14 +31,17 @@ async function openSettingsSection(
   fireEvent.click(within(modal).getByTestId("settings-nav-models"));
 
   if (section === "providers") {
+    fireEvent.click(await within(modal).findByTestId("models-subtab-api-keys"));
     await waitFor(() => {
       expect(within(modal).getByTestId("add-api-key-card")).toBeInTheDocument();
     });
   } else if (section === "subscriptions") {
     await waitFor(() => {
-      expect(within(modal).getByTestId("add-subscription-card")).toBeInTheDocument();
+      expect(within(modal).getByTestId("subscriptions-settings")).toBeInTheDocument();
+      expect(within(modal).getByTestId("external-runtime-codex")).toBeInTheDocument();
     });
   } else {
+    fireEvent.click(await within(modal).findByTestId("models-subtab-local"));
     await waitFor(() => {
       expect(within(modal).getByTestId("local-models-settings")).toBeInTheDocument();
       expect(store.getState().localLoading).toBe(false);
@@ -50,9 +52,67 @@ async function openSettingsSection(
 }
 
 describe("Settings: Providers, Subscriptions & Local Models", () => {
-  it("adds 3 API keys for the same provider via selector, tests, renames, switches active, and deletes without removing siblings", async () => {
+  it("lists all built-in API key providers and shows their base URL", async () => {
+    const { modal } = await openSettingsSection("providers");
+
+    const addCard = within(modal).getByTestId("add-api-key-card");
+    const providerSelect = within(addCard).getByTestId("api-key-provider-select");
+    const optionValues = Array.from((providerSelect as HTMLSelectElement).options).map(
+      (opt) => opt.value,
+    );
+    expect(optionValues).toEqual([
+      "anthropic",
+      "openai",
+      "google",
+      "xai",
+      "groq",
+      "openrouter",
+      "vercel",
+    ]);
+
+    fireEvent.change(providerSelect, { target: { value: "openrouter" } });
+    expect(within(addCard).getByTestId("api-key-provider-base-url")).toHaveTextContent(
+      "https://openrouter.ai/api/v1",
+    );
+  });
+
+  it("auto-detects API key provider via Smart Paste and lets the user switch Focused Tabs cleanly", async () => {
+    const { modal } = await openSettingsSection("providers", {
+      providerKeys: { openai: "sk-demo-existing-1234567890" },
+    });
+    const addCard = within(modal).getByTestId("add-api-key-card");
+    const secretInput = within(addCard).getByTestId("api-key-secret-input");
+    const providerSelect = within(addCard).getByTestId("api-key-provider-select");
+
+    fireEvent.change(secretInput, { target: { value: "xai-demo-secret-123456" } });
+    expect(providerSelect).toHaveValue("xai");
+    expect(within(addCard).getByTestId("smart-paste-detected")).toHaveTextContent("Detected: xAI");
+
+    fireEvent.change(secretInput, { target: { value: "sk-or-v1-demo-secret-999999" } });
+    expect(providerSelect).toHaveValue("openrouter");
+    expect(within(addCard).getByTestId("smart-paste-detected")).toHaveTextContent(
+      "Detected: OpenRouter",
+    );
+
+    fireEvent.change(secretInput, { target: { value: "gsk_demo_secret_888888" } });
+    expect(providerSelect).toHaveValue("groq");
+    expect(within(addCard).getByTestId("smart-paste-detected")).toHaveTextContent("Detected: Groq");
+
+    // Switching tabs renders each Focused Tab cleanly without stacking all sections.
+    fireEvent.click(within(modal).getByTestId("models-subtab-subscriptions"));
+    expect(within(modal).getByTestId("subscriptions-settings")).toBeInTheDocument();
+    expect(within(modal).queryByTestId("add-api-key-card")).not.toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByTestId("models-subtab-local"));
+    expect(within(modal).getByTestId("local-models-settings")).toBeInTheDocument();
+    expect(within(modal).queryByTestId("subscriptions-settings")).not.toBeInTheDocument();
+
+    fireEvent.click(within(modal).getByTestId("models-subtab-catalog"));
+    expect(await within(modal).findByTestId("settings-models-search")).toBeInTheDocument();
+  });
+
+  it("handles API key validation errors, warnings, multi-key save, rename, active switch, and delete without removing siblings", async () => {
     const { modal, store } = await openSettingsSection("providers", {
-      grokSubscription: { connected: true, accountId: "grok_acct_99" },
       validateProviderKey: (_providerId, apiKey) => {
         if (apiKey === "sk-bad-key-1234567890") {
           return {
@@ -73,31 +133,9 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
         return { ok: true, checked: true, warning: null, error: null };
       },
     });
-
     const addCard = within(modal).getByTestId("add-api-key-card");
     const providerSelect = within(addCard).getByTestId("api-key-provider-select");
-    const optionValues = Array.from((providerSelect as HTMLSelectElement).options).map(
-      (opt) => opt.value,
-    );
-    expect(optionValues).toEqual([
-      "anthropic",
-      "openai",
-      "google",
-      "xai",
-      "groq",
-      "openrouter",
-      "vercel",
-    ]);
-
-    fireEvent.change(providerSelect, { target: { value: "xai" } });
-    expect(within(addCard).getByTestId("provider-shadowed-xai")).toHaveTextContent(
-      "Subscription also connected",
-    );
-
     fireEvent.change(providerSelect, { target: { value: "openrouter" } });
-    expect(within(addCard).getByTestId("api-key-provider-base-url")).toHaveTextContent(
-      "https://openrouter.ai/api/v1",
-    );
 
     fireEvent.change(within(addCard).getByTestId("api-key-secret-input"), {
       target: { value: "sk-bad-key-1234567890" },
@@ -206,146 +244,131 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
     });
   });
 
-  it("connects multiple ChatGPT and Grok subscriptions via selector, switches active, renames, reconnects, disconnects one, and hides raw OAuth config fields", async () => {
-    let resolveGrokPoll: ((status: SubscriptionStatus_Serialize) => void) | undefined;
-
+  it("connects official ChatGPT Codex App-Server and Grok Build ACP runtimes with multi-account profiles and surfaces them in ModelSwitcher", async () => {
     const { modal, store } = await openSettingsSection("subscriptions", {
-      grokDeviceChallenge: {
-        userCode: "XAI-9942",
-        verificationUri: "https://auth.x.ai/device",
-        verificationUriComplete: "https://auth.x.ai/device?user_code=XAI-9942",
-        deviceCode: "dev-grok-1",
-        intervalSecs: 1,
-        expiresInSecs: 300,
-      },
-      completeGrokDeviceFlow: () =>
-        new Promise<SubscriptionStatus_Serialize>((resolve) => {
-          resolveGrokPoll = resolve;
-        }),
-      externalCodexAuth: {
-        accountId: "chatgpt_acct_42",
-        planType: "pro",
-      },
+      providerKeys: { google: "AIzaSyExampleKey1234567890" },
     });
 
-    const addCard = within(modal).getByTestId("add-subscription-card");
-    const serviceSelect = within(addCard).getByTestId("subscription-service-select");
-    expect(serviceSelect).toHaveValue("openai");
+    const codexSection = await within(modal).findByTestId("external-runtime-codex");
+    await waitFor(() => {
+      expect(within(codexSection).getByTestId("runtime-status-codex")).toHaveTextContent(
+        "CLI not found",
+      );
+    });
+    expect(within(codexSection).getByTestId("runtime-install-hint-codex")).toHaveTextContent(
+      "@openai/codex",
+    );
+    expect(within(codexSection).getByTestId("runtime-login-codex-default")).toBeDisabled();
 
-    fireEvent.change(within(addCard).getByTestId("subscription-label-input"), {
+    fireEvent.click(within(codexSection).getByTestId("runtime-cli-toggle-codex"));
+    fireEvent.change(within(codexSection).getByTestId("runtime-binary-input-codex"), {
+      target: { value: "/usr/local/bin/codex" },
+    });
+    fireEvent.click(within(codexSection).getByTestId("runtime-binary-save-codex"));
+
+    await waitFor(() => {
+      expect(within(codexSection).getByTestId("runtime-status-codex")).toHaveTextContent(
+        "Sign in required",
+      );
+    });
+
+    fireEvent.click(within(codexSection).getByTestId("runtime-login-codex-default"));
+    await waitFor(() => {
+      expect(within(codexSection).getByTestId("runtime-status-codex")).toHaveTextContent(
+        "Connected",
+      );
+      expect(within(codexSection).getByTestId("runtime-feedback-codex")).toHaveTextContent(
+        "Loaded 1 model(s)",
+      );
+    });
+
+    // Add a second isolated ChatGPT account ("Work"), sign in, set default, rename, and remove.
+    fireEvent.click(within(codexSection).getByTestId("runtime-add-account-toggle-codex"));
+    fireEvent.change(within(codexSection).getByTestId("runtime-add-account-input-codex"), {
       target: { value: "Work" },
     });
-    fireEvent.click(within(addCard).getByTestId("connect-subscription-btn"));
-    await waitFor(() => {
-      expect(store.getState().credentialAccounts?.subscriptions ?? []).toHaveLength(1);
-    });
-
-    fireEvent.change(within(addCard).getByTestId("subscription-label-input"), {
-      target: { value: "Personal" },
-    });
-    fireEvent.click(within(addCard).getByTestId("import-codex-auth-btn"));
-    await waitFor(() => {
-      expect(store.getState().credentialAccounts?.subscriptions ?? []).toHaveLength(2);
-    });
-
-    fireEvent.change(serviceSelect, { target: { value: "xai" } });
-    fireEvent.change(within(addCard).getByTestId("subscription-label-input"), {
-      target: { value: "Research" },
-    });
-    fireEvent.click(within(addCard).getByTestId("connect-subscription-btn"));
+    fireEvent.click(within(codexSection).getByTestId("runtime-add-account-submit-codex"));
 
     await waitFor(() => {
-      expect(within(addCard).getByTestId("grok-device-challenge")).toBeInTheDocument();
-      expect(within(addCard).getByTestId("grok-user-code")).toHaveTextContent("XAI-9942");
-      expect(within(addCard).getByTestId("grok-verification-link")).toHaveAttribute(
-        "href",
-        "https://auth.x.ai/device?user_code=XAI-9942",
-      );
-      expect(within(addCard).getByTestId("cancel-subscription-btn")).toBeInTheDocument();
+      const codexRt = store.getState().externalRuntimes.find((r) => r.runtimeId === "codex");
+      expect(codexRt?.accounts).toHaveLength(2);
     });
-
-    resolveGrokPoll?.({
-      providerId: "xai",
-      connected: true,
-      accountId: "xai_user_777",
-      planType: null,
-      expiresAtMs: Date.now() + 3_600_000,
-      borrowedClientWarning: "Borrowed Grok client",
-    });
-
-    await waitFor(() => {
-      expect(store.getState().credentialAccounts?.subscriptions ?? []).toHaveLength(3);
-    });
-
-    const list = within(modal).getByTestId("connected-subscriptions-list");
-    expect(within(list).getByText("Connected Subscriptions (3)")).toBeInTheDocument();
-
-    const subs = store.getState().credentialAccounts?.subscriptions ?? [];
-    const workSub = subs.find((s) => s.label === "Work");
-    const personalSub = subs.find((s) => s.label === "Personal");
-    const grokSub = subs.find((s) => s.label === "Research");
-    if (!workSub || !personalSub || !grokSub) {
-      throw new Error("Expected 3 subscription accounts.");
+    const workAcc = store
+      .getState()
+      .externalRuntimes.find((r) => r.runtimeId === "codex")
+      ?.accounts.find((a) => a.label === "Work");
+    if (!workAcc) {
+      throw new Error("Expected Work account on Codex runtime");
     }
 
-    expect(workSub.isDefault).toBe(true);
-    expect(personalSub.isDefault).toBe(false);
-    expect(grokSub.isDefault).toBe(true);
+    fireEvent.click(within(codexSection).getByTestId(`runtime-login-codex-${workAcc.id}`));
+    await waitFor(() => {
+      const updated = store
+        .getState()
+        .externalRuntimes.find((r) => r.runtimeId === "codex")
+        ?.accounts.find((a) => a.id === workAcc.id);
+      expect(updated?.authenticated).toBe(true);
+    });
 
-    const personalCard = within(list).getByTestId(`subscription-account-${personalSub.id}`);
-    expect(personalCard).toHaveTextContent("chatgpt_acct_42");
-    expect(personalCard).toHaveTextContent("pro");
-
-    fireEvent.click(within(personalCard).getByTestId(`set-default-account-${personalSub.id}`));
+    fireEvent.click(within(codexSection).getByTestId(`runtime-set-default-codex-${workAcc.id}`));
     await waitFor(() => {
       expect(
-        within(personalCard).getByTestId(`default-account-badge-${personalSub.id}`),
-      ).toHaveTextContent("Active");
+        within(codexSection).getByTestId(`runtime-default-badge-codex-${workAcc.id}`),
+      ).toHaveTextContent("Default");
     });
 
-    fireEvent.click(within(personalCard).getByTestId(`rename-account-${personalSub.id}`));
-    fireEvent.change(within(personalCard).getByTestId(`rename-account-input-${personalSub.id}`), {
-      target: { value: "Home Pro" },
+    fireEvent.click(within(codexSection).getByTestId(`rename-account-codex-${workAcc.id}`));
+    fireEvent.change(within(codexSection).getByTestId(`rename-account-input-codex-${workAcc.id}`), {
+      target: { value: "Team Pro" },
     });
-    fireEvent.click(within(personalCard).getByTestId(`rename-account-save-${personalSub.id}`));
+    fireEvent.click(within(codexSection).getByTestId(`rename-account-save-codex-${workAcc.id}`));
     await waitFor(() => {
-      expect(within(personalCard).getByTestId(`account-label-${personalSub.id}`)).toHaveTextContent(
-        "Home Pro",
+      expect(
+        within(codexSection).getByTestId(`account-label-codex-${workAcc.id}`),
+      ).toHaveTextContent("Team Pro");
+    });
+
+    // Also connect Google Antigravity (single-machine login: no Add account button).
+    const agySection = await within(modal).findByTestId("external-runtime-antigravity");
+    expect(
+      within(agySection).queryByTestId("runtime-add-account-toggle-antigravity"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(within(agySection).getByTestId("runtime-cli-toggle-antigravity"));
+    fireEvent.change(within(agySection).getByTestId("runtime-binary-input-antigravity"), {
+      target: { value: "/usr/local/bin/agy" },
+    });
+    fireEvent.click(within(agySection).getByTestId("runtime-binary-save-antigravity"));
+    await waitFor(() => {
+      expect(within(agySection).getByTestId("runtime-status-antigravity")).toHaveTextContent(
+        "Sign in required",
+      );
+    });
+    fireEvent.click(within(agySection).getByTestId("runtime-login-antigravity-default"));
+    await waitFor(() => {
+      expect(within(agySection).getByTestId("runtime-status-antigravity")).toHaveTextContent(
+        "Connected",
       );
     });
 
-    const workCard = within(list).getByTestId(`subscription-account-${workSub.id}`);
-    fireEvent.click(within(workCard).getByTestId(`reconnect-subscription-${workSub.id}`));
+    // Close Settings and verify both Codex accounts and Antigravity appear distinctly in ModelSwitcher.
+    fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
-      expect(within(addCard).getByTestId("subscription-feedback")).toHaveTextContent(
-        'Reconnected ChatGPT subscription "Work".',
-      );
-    });
-    expect(store.getState().credentialAccounts?.subscriptions ?? []).toHaveLength(3);
-
-    fireEvent.click(within(workCard).getByTestId(`delete-account-${workSub.id}`));
-    expect(within(workCard).getByText("Removes saved tokens.")).toBeInTheDocument();
-    expect(within(list).getByText("Connected Subscriptions (3)")).toBeInTheDocument();
-    fireEvent.click(within(workCard).getByTestId(`confirm-delete-account-${workSub.id}`));
-    await waitFor(() => {
-      expect(within(list).getByText("Connected Subscriptions (2)")).toBeInTheDocument();
-      expect(
-        within(list).queryByTestId(`subscription-account-${workSub.id}`),
-      ).not.toBeInTheDocument();
-      expect(
-        within(list).getByTestId(`subscription-account-${personalSub.id}`),
-      ).toBeInTheDocument();
-      expect(within(list).getByTestId(`subscription-account-${grokSub.id}`)).toBeInTheDocument();
-      expect(within(addCard).getByTestId("subscription-feedback")).toHaveTextContent(
-        /auth\.json was not modified/i,
-      );
+      expect(screen.queryByTestId("settings-modal")).not.toBeInTheDocument();
     });
 
-    // Raw OAuth client/issuer/version config inputs are removed from the GUI.
-    expect(within(addCard).queryByTestId("subscription-advanced-toggle")).not.toBeInTheDocument();
-    expect(within(addCard).queryByLabelText("Grok client version")).not.toBeInTheDocument();
-    expect(within(addCard).queryByLabelText("ChatGPT client ID")).not.toBeInTheDocument();
-    expect(within(addCard).queryByTestId("subscription-config-save")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("model-switcher-btn"));
+    const switcherMenu = await screen.findByTestId("model-switcher-popover");
+    expect(within(switcherMenu).getByText("ChatGPT · Personal")).toBeInTheDocument();
+    expect(within(switcherMenu).getByText("ChatGPT · Team Pro")).toBeInTheDocument();
+    expect(within(switcherMenu).getByText("Google Antigravity")).toBeInTheDocument();
+    const acpOption = within(switcherMenu).getByTestId(
+      "model-option-subscription-antigravity-acp-gemini-3.1-pro",
+    );
+    expect(acpOption.querySelector('[data-provider-logo="antigravity-acp"]')).not.toBeNull();
+    const codexOption = within(switcherMenu).getByTestId(
+      `model-option-subscription-codex-app-server-${workAcc.id}-gpt-5.4`,
+    );
+    expect(codexOption.querySelector('[data-provider-logo="openai"]')).not.toBeNull();
   });
 
   it("adds Ollama preset and custom endpoint, renders discovery metadata, and saves & resets model overrides", async () => {
@@ -539,52 +562,5 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
         { role: "plan", modelSpec: "openai/gpt-4.1" },
       ],
     });
-  });
-
-  it("manages Google Antigravity (ACP) runtime status, custom path, login, and surfaces models in ModelSwitcher", async () => {
-    const { modal } = await openSettingsSection("subscriptions", {
-      providerKeys: { google: "AIzaSyExampleKey1234567890" },
-    });
-
-    const acpSection = await within(modal).findByTestId("antigravity-acp-section");
-    await waitFor(() => {
-      expect(within(acpSection).getByTestId("acp-status-badge")).toHaveTextContent("CLI not found");
-    });
-    expect(within(acpSection).getByTestId("acp-install-hint")).toHaveTextContent("agy acp --login");
-    expect(within(acpSection).getByTestId("acp-login-btn")).toBeDisabled();
-
-    fireEvent.click(within(acpSection).getByTestId("acp-binary-path-toggle"));
-    fireEvent.change(within(acpSection).getByTestId("acp-binary-path-input"), {
-      target: { value: "/usr/local/bin/agy" },
-    });
-    fireEvent.click(within(acpSection).getByTestId("acp-binary-path-save"));
-
-    await waitFor(() => {
-      expect(within(acpSection).getByTestId("acp-status-badge")).toHaveTextContent(
-        "Sign in required",
-      );
-    });
-    expect(within(acpSection).getByTestId("acp-login-btn")).not.toBeDisabled();
-
-    fireEvent.click(within(acpSection).getByTestId("acp-login-btn"));
-    await waitFor(() => {
-      expect(within(acpSection).getByTestId("acp-status-badge")).toHaveTextContent("Connected");
-      expect(within(acpSection).getByTestId("acp-feedback")).toHaveTextContent("Loaded 1 model(s)");
-    });
-
-    // Close Settings and verify Antigravity ACP model appears distinctly in ModelSwitcher
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => {
-      expect(screen.queryByTestId("settings-modal")).not.toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByTestId("model-switcher-btn"));
-    const switcherMenu = await screen.findByTestId("model-switcher-popover");
-    expect(within(switcherMenu).getByText("Google Antigravity")).toBeInTheDocument();
-    expect(within(switcherMenu).getByText("ACP")).toBeInTheDocument();
-    const acpOption = within(switcherMenu).getByTestId(
-      "model-option-subscription-antigravity-acp-gemini-3.1-pro",
-    );
-    expect(acpOption.querySelector('[data-provider-logo="antigravity-acp"]')).not.toBeNull();
   });
 });

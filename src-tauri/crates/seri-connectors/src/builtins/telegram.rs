@@ -408,6 +408,7 @@ impl ToolAdapter for TelegramConnector {
                 input_schema: schema,
                 read_only: false,
                 fingerprint: fp,
+                ui_meta: None,
             }])
         })
     }
@@ -476,13 +477,13 @@ impl ToolAdapter for TelegramConnector {
                 cancel,
             )
             .await?;
-            Ok(ConnectorToolResult {
-                text: format!(
+            Ok(ConnectorToolResult::plain(
+                format!(
                     "Sent Telegram message {} to chat {chat_id}.",
                     receipt.external_message_id
                 ),
-                is_error: false,
-            })
+                false,
+            ))
         })
     }
 }

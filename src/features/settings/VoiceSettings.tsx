@@ -677,7 +677,7 @@ export function VoiceSettings() {
                   variant="secondary"
                   size="sm"
                   data-testid="voice-open-models-btn"
-                  onClick={() => openSettings("models", "accounts")}
+                  onClick={() => openSettings("models", "api-keys")}
                 >
                   Models &amp; Accounts
                 </Button>

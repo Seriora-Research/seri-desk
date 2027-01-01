@@ -45,20 +45,12 @@ export const commands = {
 	exportSessionMarkdown: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_session_markdown", { sessionId }, options),
 	searchMessages: (projectId: string | null, query: string, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<MessageSearchHit[]>("search_messages", { projectId, query, limit }, options),
 	listProviderStatuses: (options?: InvokeOptions) => __TAURI_INVOKE<ProviderStatusView_Serialize[]>("list_provider_statuses", undefined, options),
-	listSubscriptionsOverview: (options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionsOverview_Serialize>("list_subscriptions_overview", undefined, options),
-	updateGrokOauthConfig: (config: GrokOAuthConfig, options?: InvokeOptions) => __TAURI_INVOKE<GrokOAuthConfig>("update_grok_oauth_config", { config }, options),
-	updateCodexOauthConfig: (config: CodexOAuthConfig, options?: InvokeOptions) => __TAURI_INVOKE<CodexOAuthConfig>("update_codex_oauth_config", { config }, options),
-	startGrokDeviceFlow: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceFlowChallenge>("start_grok_device_flow", undefined, options),
-	cancelSubscriptionConnect: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_subscription_connect", { providerId }, options),
-	listCredentialAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountsOverview_Serialize>("list_credential_accounts", undefined, options),
+	listCredentialAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountsOverview>("list_credential_accounts", undefined, options),
 	addApiKeyAccount: (providerId: string, label: string | null, apiKey: string, skipValidation: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AddApiKeyAccountResult_Serialize>("add_api_key_account", { providerId, label, apiKey, skipValidation }, options),
 	testApiKeyAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<KeyValidationResult_Serialize>("test_api_key_account", { accountId }, options),
 	renameCredentialAccount: (accountId: string, label: string, options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountRecord_Serialize>("rename_credential_account", { accountId, label }, options),
-	setDefaultCredentialAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountsOverview_Serialize>("set_default_credential_account", { accountId }, options),
-	deleteCredentialAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountsOverview_Serialize>("delete_credential_account", { accountId }, options),
-	completeGrokDeviceFlowAccount: (deviceCode: string, intervalSecs: number, expiresInSecs: number, label: string | null, existingAccountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionAccountView_Serialize>("complete_grok_device_flow_account", { deviceCode, intervalSecs, expiresInSecs, label, existingAccountId }, options),
-	connectCodexSubscriptionAccount: (label: string | null, existingAccountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionAccountView_Serialize>("connect_codex_subscription_account", { label, existingAccountId }, options),
-	importExternalCodexAuthAccount: (label: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionAccountView_Serialize>("import_external_codex_auth_account", { label }, options),
+	setDefaultCredentialAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountsOverview>("set_default_credential_account", { accountId }, options),
+	deleteCredentialAccount: (accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<CredentialAccountsOverview>("delete_credential_account", { accountId }, options),
 	listLocalEndpoints: (options?: InvokeOptions) => __TAURI_INVOKE<LocalEndpointRecord[]>("list_local_endpoints", undefined, options),
 	createLocalEndpoint: (input: CreateLocalEndpointInput, options?: InvokeOptions) => __TAURI_INVOKE<LocalEndpointRecord>("create_local_endpoint", { input }, options),
 	updateLocalEndpoint: (id: string, input: UpdateLocalEndpointInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LocalEndpointRecord>("update_local_endpoint", { id, input }, options),
@@ -107,6 +99,11 @@ export const commands = {
 	setPluginEnabled: (pluginId: string, scopeKey: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PluginSummary_Serialize>("set_plugin_enabled", { pluginId, scopeKey, enabled }, options),
 	uninstallPlugin: (pluginId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("uninstall_plugin", { pluginId }, options),
 	listMcpServers: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView_Serialize[]>("list_mcp_servers", { projectId }, options),
+	listSessionMcpAppViews: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<McpAppViewSummary_Serialize[]>("list_session_mcp_app_views", { sessionId }, options),
+	openMcpAppLink: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("open_mcp_app_link", { url }, options),
+	callMcpAppTool: (viewId: string, toolName: string, argumentsJson: string, options?: InvokeOptions) => __TAURI_INVOKE<McpAppToolCallResponse_Serialize>("call_mcp_app_tool", { viewId, toolName, argumentsJson }, options),
+	updateMcpAppModelContext: (viewId: string, contentText: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_mcp_app_model_context", { viewId, contentText }, options),
+	sanitizeMcpAppMessage: (viewId: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("sanitize_mcp_app_message", { viewId, text }, options),
 	approveMcpStdioServer: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("approve_mcp_stdio_server", { projectId, serverName }, options),
 	refreshMcpServerTools: (projectId: string, serverName: string, options?: InvokeOptions) => __TAURI_INVOKE<McpToolDescriptor_Serialize[]>("refresh_mcp_server_tools", { projectId, serverName }, options),
 	saveUserMcpServer: (input: SaveUserMcpServerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<McpServerStatusView_Serialize>("save_user_mcp_server", { input }, options),
@@ -147,10 +144,14 @@ export const commands = {
 	saveWebSearchConfig: (input: SaveWebSearchConfigInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<WebSearchConfigView_Serialize>("save_web_search_config", { input }, options),
 	getSubagentRoleRoutes: (options?: InvokeOptions) => __TAURI_INVOKE<SubagentRoleRoutesView>("get_subagent_role_routes", undefined, options),
 	saveSubagentRoleRoutes: (input: SaveSubagentRoleRoutesInput, options?: InvokeOptions) => __TAURI_INVOKE<SubagentRoleRoutesView>("save_subagent_role_routes", { input }, options),
-	getAcpRuntimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AcpRuntimeStatus_Serialize>("get_acp_runtime_status", undefined, options),
-	refreshAcpModels: (options?: InvokeOptions) => __TAURI_INVOKE<CatalogModel_Serialize[]>("refresh_acp_models", undefined, options),
-	startAcpLogin: (options?: InvokeOptions) => __TAURI_INVOKE<AcpLoginOutcome_Serialize>("start_acp_login", undefined, options),
-	setAcpBinaryPath: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AcpRuntimeStatus_Serialize>("set_acp_binary_path", { path }, options),
+	listExternalRuntimes: (options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize[]>("list_external_runtimes", undefined, options),
+	refreshExternalRuntimeModels: (runtimeId: string, accountId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<CatalogModel_Serialize[]>("refresh_external_runtime_models", { runtimeId, accountId }, options),
+	startExternalRuntimeLogin: (runtimeId: string, accountId: string | null, forceReauth: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeLoginOutcome_Serialize>("start_external_runtime_login", { runtimeId, accountId, forceReauth }, options),
+	addExternalRuntimeAccount: (runtimeId: string, label: string, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize>("add_external_runtime_account", { runtimeId, label }, options),
+	renameExternalRuntimeAccount: (runtimeId: string, accountId: string, label: string, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize>("rename_external_runtime_account", { runtimeId, accountId, label }, options),
+	setDefaultExternalRuntimeAccount: (runtimeId: string, accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize>("set_default_external_runtime_account", { runtimeId, accountId }, options),
+	removeExternalRuntimeAccount: (runtimeId: string, accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize>("remove_external_runtime_account", { runtimeId, accountId }, options),
+	setExternalRuntimeBinaryPath: (runtimeId: string, path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize>("set_external_runtime_binary_path", { runtimeId, path }, options),
 	getLspStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LspStatusOverview_Serialize>("get_lsp_status", undefined, options),
 	updateLspConfig: (config: LspConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LspStatusOverview_Serialize>("update_lsp_config", { config }, options),
 	getBrowserRuntimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("get_browser_runtime_status", undefined, options),
@@ -301,52 +302,6 @@ export type AcpAuthMethodView_Serialize = {
 	id: string,
 	name: string,
 	description: string | null,
-};
-
-export type AcpLoginOutcome = AcpLoginOutcome_Serialize | AcpLoginOutcome_Deserialize;
-
-export type AcpLoginOutcome_Deserialize = {
-	authenticated: boolean,
-	status: AcpRuntimeStatus_Deserialize,
-	message: string,
-};
-
-export type AcpLoginOutcome_Serialize = {
-	authenticated: boolean,
-	status: AcpRuntimeStatus_Serialize,
-	message: string,
-};
-
-export type AcpRuntimeStatus = AcpRuntimeStatus_Serialize | AcpRuntimeStatus_Deserialize;
-
-export type AcpRuntimeStatus_Deserialize = {
-	agentId: string,
-	providerId: string,
-	binaryFound: boolean,
-	binaryPath?: string | null,
-	customBinaryPath?: string | null,
-	version?: string | null,
-	running: boolean,
-	authenticated: boolean,
-	authMethods: AcpAuthMethodView_Deserialize[],
-	cachedModelCount: number,
-	lastError?: string | null,
-	installHint: string,
-};
-
-export type AcpRuntimeStatus_Serialize = {
-	agentId: string,
-	providerId: string,
-	binaryFound: boolean,
-	binaryPath: string | null,
-	customBinaryPath: string | null,
-	version: string | null,
-	running: boolean,
-	authenticated: boolean,
-	authMethods: AcpAuthMethodView_Serialize[],
-	cachedModelCount: number,
-	lastError: string | null,
-	installHint: string,
 };
 
 export type ActiveBrowserSessionView = {
@@ -1038,13 +993,6 @@ export type CheckpointRecord = {
 	createdAtMs: number,
 };
 
-export type CodexOAuthConfig = {
-	issuer: string,
-	clientId: string,
-	backendBaseUrl: string,
-	clientVersion: string,
-};
-
 export type CompactionOutcomeView = {
 	compacted: boolean,
 	windowStart: number,
@@ -1569,20 +1517,8 @@ export type CredentialAccountRecord_Serialize = {
 	updatedAtMs: number,
 };
 
-export type CredentialAccountsOverview = CredentialAccountsOverview_Serialize | CredentialAccountsOverview_Deserialize;
-
-export type CredentialAccountsOverview_Deserialize = {
+export type CredentialAccountsOverview = {
 	apiKeys: ApiKeyAccountView[],
-	subscriptions: SubscriptionAccountView_Deserialize[],
-	grokConfig: GrokOAuthConfig,
-	codexConfig: CodexOAuthConfig,
-};
-
-export type CredentialAccountsOverview_Serialize = {
-	apiKeys: ApiKeyAccountView[],
-	subscriptions: SubscriptionAccountView_Serialize[],
-	grokConfig: GrokOAuthConfig,
-	codexConfig: CodexOAuthConfig,
 };
 
 export type CredentialKind = "apiKey" | "subscription" | "local";
@@ -1621,15 +1557,6 @@ export type DesktopPreferences_Serialize = {
 	quickLauncherShortcut: string | null,
 	autoUpdateOnStartup: boolean,
 	autoResumeInterruptedTasks: boolean,
-};
-
-export type DeviceFlowChallenge = {
-	userCode: string,
-	verificationUri: string,
-	verificationUriComplete: string,
-	deviceCode: string,
-	intervalSecs: number,
-	expiresInSecs: number,
 };
 
 export type DiagnosticCheck = DiagnosticCheck_Serialize | DiagnosticCheck_Deserialize;
@@ -1740,6 +1667,104 @@ export type ExecutionModeSpec_Serialize = {
 	maxLanes: number,
 };
 
+export type ExternalRuntimeAccountView = ExternalRuntimeAccountView_Serialize | ExternalRuntimeAccountView_Deserialize;
+
+export type ExternalRuntimeAccountView_Deserialize = {
+	id: string,
+	runtimeId: string,
+	label: string,
+	email?: string | null,
+	planType?: string | null,
+	authenticated: boolean,
+	isDefault: boolean,
+	usesDefaultHome: boolean,
+	running: boolean,
+	lastError?: string | null,
+	createdAtMs: number,
+};
+
+export type ExternalRuntimeAccountView_Serialize = {
+	id: string,
+	runtimeId: string,
+	label: string,
+	email: string | null,
+	planType: string | null,
+	authenticated: boolean,
+	isDefault: boolean,
+	usesDefaultHome: boolean,
+	running: boolean,
+	lastError: string | null,
+	createdAtMs: number,
+};
+
+export type ExternalRuntimeLoginOutcome = ExternalRuntimeLoginOutcome_Serialize | ExternalRuntimeLoginOutcome_Deserialize;
+
+export type ExternalRuntimeLoginOutcome_Deserialize = {
+	authenticated: boolean,
+	accountId: string,
+	status: ExternalRuntimeStatus_Deserialize,
+	message: string,
+};
+
+export type ExternalRuntimeLoginOutcome_Serialize = {
+	authenticated: boolean,
+	accountId: string,
+	status: ExternalRuntimeStatus_Serialize,
+	message: string,
+};
+
+export type ExternalRuntimeProtocol = "acp-stdio" | "codex-app-server";
+
+export type ExternalRuntimeStatus = ExternalRuntimeStatus_Serialize | ExternalRuntimeStatus_Deserialize;
+
+export type ExternalRuntimeStatus_Deserialize = {
+	runtimeId: string,
+	providerId: string,
+	displayName: string,
+	vendorName: string,
+	protocol: ExternalRuntimeProtocol,
+	protocolBadge: string,
+	supportsMultipleAccounts: boolean,
+	isolationEnvVar?: string | null,
+	binaryFound: boolean,
+	binaryPath?: string | null,
+	customBinaryPath?: string | null,
+	version?: string | null,
+	running: boolean,
+	authenticated: boolean,
+	authMethods: AcpAuthMethodView_Deserialize[],
+	cachedModelCount: number,
+	lastError?: string | null,
+	installHint: string,
+	loginCliCommand: string,
+	docsUrl: string,
+	accounts: ExternalRuntimeAccountView_Deserialize[],
+};
+
+export type ExternalRuntimeStatus_Serialize = {
+	runtimeId: string,
+	providerId: string,
+	displayName: string,
+	vendorName: string,
+	protocol: ExternalRuntimeProtocol,
+	protocolBadge: string,
+	supportsMultipleAccounts: boolean,
+	isolationEnvVar: string | null,
+	binaryFound: boolean,
+	binaryPath: string | null,
+	customBinaryPath: string | null,
+	version: string | null,
+	running: boolean,
+	authenticated: boolean,
+	authMethods: AcpAuthMethodView_Serialize[],
+	cachedModelCount: number,
+	lastError: string | null,
+	installHint: string,
+	loginCliCommand: string,
+	docsUrl: string,
+	accounts: ExternalRuntimeAccountView_Serialize[],
+};
+
 export type FileDiff = FileDiff_Serialize | FileDiff_Deserialize;
 
 export type FileDiff_Deserialize = {
@@ -1788,13 +1813,6 @@ export type GraftArenaInput_Serialize = {
 	runId: string,
 	judge: ArenaContenderSpec_Serialize,
 	instructions: string | null,
-};
-
-export type GrokOAuthConfig = {
-	issuer: string,
-	clientId: string,
-	proxyBaseUrl: string,
-	clientVersion: string,
 };
 
 export type HookFileChangeKind = "unchanged" | "added" | "modified" | "removed";
@@ -2178,6 +2196,64 @@ export type MarkReadOutcome = {
 	integrationThreadsCleared: number,
 };
 
+export type McpAppToolCallResponse = McpAppToolCallResponse_Serialize | McpAppToolCallResponse_Deserialize;
+
+export type McpAppToolCallResponse_Deserialize = {
+	content: unknown,
+	structuredContent?: unknown | null,
+	_meta?: unknown | null,
+	isError: boolean,
+};
+
+export type McpAppToolCallResponse_Serialize = {
+	content: unknown,
+	structuredContent: unknown | null,
+	_meta: unknown | null,
+	isError: boolean,
+};
+
+export type McpAppViewSummary = McpAppViewSummary_Serialize | McpAppViewSummary_Deserialize;
+
+export type McpAppViewSummary_Deserialize = {
+	id: string,
+	sessionId: string,
+	projectId: string,
+	toolCallId: string,
+	sourceKind: string,
+	serverKey: string,
+	connectorId?: string | null,
+	accountId?: string | null,
+	toolName: string,
+	resourceUri: string,
+	title: string,
+	frameUrl: string,
+	inputJson: string,
+	resultJson: string,
+	prefersBorder: boolean,
+	isError: boolean,
+	createdAtMs: number,
+};
+
+export type McpAppViewSummary_Serialize = {
+	id: string,
+	sessionId: string,
+	projectId: string,
+	toolCallId: string,
+	sourceKind: string,
+	serverKey: string,
+	connectorId: string | null,
+	accountId: string | null,
+	toolName: string,
+	resourceUri: string,
+	title: string,
+	frameUrl: string,
+	inputJson: string,
+	resultJson: string,
+	prefersBorder: boolean,
+	isError: boolean,
+	createdAtMs: number,
+};
+
 export type McpKeyValueInput = McpKeyValueInput_Serialize | McpKeyValueInput_Deserialize;
 
 export type McpKeyValueInput_Deserialize = {
@@ -2273,6 +2349,7 @@ export type McpToolDescriptor_Deserialize = {
 	inputSchema: unknown,
 	fingerprint: string,
 	readOnlyHint?: boolean | null,
+	uiMeta?: McpToolUiMeta_Deserialize | null,
 };
 
 export type McpToolDescriptor_Serialize = {
@@ -2282,7 +2359,22 @@ export type McpToolDescriptor_Serialize = {
 	inputSchema: unknown,
 	fingerprint: string,
 	readOnlyHint: boolean | null,
+	uiMeta: McpToolUiMeta_Serialize | null,
 };
+
+export type McpToolUiMeta = McpToolUiMeta_Serialize | McpToolUiMeta_Deserialize;
+
+export type McpToolUiMeta_Deserialize = {
+	resourceUri: string,
+	visibility?: McpToolVisibility[],
+};
+
+export type McpToolUiMeta_Serialize = {
+	resourceUri: string,
+	visibility: McpToolVisibility[],
+};
+
+export type McpToolVisibility = "model" | "app";
 
 export type MemoryAutoWriteRecord = MemoryAutoWriteRecord_Serialize | MemoryAutoWriteRecord_Deserialize;
 
@@ -2345,9 +2437,9 @@ export type MemoryContentsView_Serialize = {
 
 export type MessagePartView = MessagePartView_Serialize | MessagePartView_Deserialize;
 
-export type MessagePartView_Deserialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff?: FileDiff_Deserialize | null };
+export type MessagePartView_Deserialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff?: FileDiff_Deserialize | null; mcpApp?: McpAppViewSummary_Deserialize | null };
 
-export type MessagePartView_Serialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff: FileDiff_Serialize | null };
+export type MessagePartView_Serialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff: FileDiff_Serialize | null; mcpApp: McpAppViewSummary_Serialize | null };
 
 export type MessageSearchHit = {
 	sessionId: string,
@@ -4168,72 +4260,6 @@ export type SubagentRoleRoutesView = {
 };
 
 export type SubagentStatus = "started" | "succeeded" | "failed" | "cancelled" | "not-run";
-
-export type SubscriptionAccountView = SubscriptionAccountView_Serialize | SubscriptionAccountView_Deserialize;
-
-export type SubscriptionAccountView_Deserialize = {
-	id: string,
-	providerId: string,
-	serviceDisplayName: string,
-	label: string,
-	connected: boolean,
-	isDefault: boolean,
-	accountId?: string | null,
-	planType?: string | null,
-	expiresAtMs?: number | null,
-	borrowedClientWarning?: string | null,
-	createdAtMs: number,
-};
-
-export type SubscriptionAccountView_Serialize = {
-	id: string,
-	providerId: string,
-	serviceDisplayName: string,
-	label: string,
-	connected: boolean,
-	isDefault: boolean,
-	accountId: string | null,
-	planType: string | null,
-	expiresAtMs: number | null,
-	borrowedClientWarning: string | null,
-	createdAtMs: number,
-};
-
-export type SubscriptionStatus = SubscriptionStatus_Serialize | SubscriptionStatus_Deserialize;
-
-export type SubscriptionStatus_Deserialize = {
-	providerId: string,
-	connected: boolean,
-	accountId?: string | null,
-	planType?: string | null,
-	expiresAtMs?: number | null,
-	borrowedClientWarning?: string | null,
-};
-
-export type SubscriptionStatus_Serialize = {
-	providerId: string,
-	connected: boolean,
-	accountId: string | null,
-	planType: string | null,
-	expiresAtMs: number | null,
-	borrowedClientWarning: string | null,
-};
-
-export type SubscriptionsOverview = SubscriptionsOverview_Serialize | SubscriptionsOverview_Deserialize;
-
-export type SubscriptionsOverview_Deserialize = {
-	grok: SubscriptionStatus_Deserialize,
-	codex: SubscriptionStatus_Deserialize,
-	grokConfig: GrokOAuthConfig,
-	codexConfig: CodexOAuthConfig,
-};
-
-export type SubscriptionsOverview_Serialize = {
-	grok: SubscriptionStatus_Serialize,
-	codex: SubscriptionStatus_Serialize,
-	grokConfig: GrokOAuthConfig,
-	codexConfig: CodexOAuthConfig,
-};
 
 export type SwarmBoardMessageView = {
 	id: string,

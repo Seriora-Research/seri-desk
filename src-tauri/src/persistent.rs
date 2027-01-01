@@ -40,7 +40,7 @@ use specta_typescript::Number;
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::{format_acp_error, AcpSessionEvent};
+use crate::acp::{format_acp_error, AcpSessionEvent, ExternalRuntimeHub};
 use crate::chat::resolve_turn_target;
 use crate::desktop::notify_if_unfocused;
 use crate::mode_runner::{
@@ -48,7 +48,7 @@ use crate::mode_runner::{
     extract_last_assistant_text, format_acp_activity, format_rel_display, format_tool_activity,
     is_acp_provider_id, is_readonly_acp_request, is_safe_isolated_acp_request,
     mode_permission_policy, mode_tool_definitions, next_lru_seq, post_tool_status_phrase,
-    run_acp_single_prompt, select_acp_permission_outcome, summarize_diffs,
+    run_acp_single_prompt, run_codex_mode_turn, select_acp_permission_outcome, summarize_diffs,
     sync_workspace_into_slot, tool_may_mutate_overlay, truncate_chars, ArenaContenderSpec,
 };
 use crate::permissions::resolve_effective_policy;
@@ -337,6 +337,8 @@ impl PersistentSelfAuditor for ProviderPersistentSelfAuditor {
             if is_acp_provider_id(&spec.provider_id) {
                 let raw = run_acp_single_prompt(
                     state,
+                    &spec.provider_id,
+                    spec.credential_id.as_deref(),
                     &spec.model_id,
                     &format!(
                         "{PERSISTENT_SELF_AUDIT_SYSTEM_PROMPT}\n\nIMPORTANT: Do NOT call any tools and do NOT read or write files. Output ONLY the strict JSON object.\n\n{audit_prompt}"
@@ -1945,7 +1947,40 @@ async fn run_acp_persistent_cycle(
     };
 
     let outcome = async {
-        let client = state.acp.ensure_connected(&state.db).await?;
+        let desc = seri_core::find_external_runtime_by_provider_id(&spec.provider_id)
+            .ok_or_else(|| format!("Unknown external runtime provider '{}'.", spec.provider_id))?;
+        let account_id =
+            ExternalRuntimeHub::resolve_account_id(&state.db, desc, spec.credential_id.as_deref());
+
+        if desc.protocol == seri_core::ExternalRuntimeProtocol::CodexAppServer {
+            let is_readonly = isolation == IsolationLevel::SharedReadOnly;
+            let codex_prompt = format!(
+                "Goal: {}\n\n{cycle_overlay_prompt}\n\nExecute Cycle {cycle_index}/{} inside {}. Summarize your concrete progress and verification findings.",
+                run.goal,
+                run.max_cycles,
+                effective_cwd.display()
+            );
+            let out = run_codex_mode_turn(
+                state,
+                &account_id,
+                &effective_cwd,
+                &spec.model_id,
+                &codex_prompt,
+                is_readonly,
+                PERSISTENT_ACP_CYCLE_TIMEOUT,
+                cancel,
+            )
+            .await?;
+            return Ok(CycleTurnOutput {
+                final_text: out.text.trim().to_string(),
+                input_tokens: out.input_tokens,
+                output_tokens: out.output_tokens,
+                cost_usd: None,
+            });
+        }
+
+        let slot = state.acp.acp_slot(desc.id, &account_id)?;
+        let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
         let created = client
             .session_new(
                 AcpSessionNewParams {
@@ -1955,8 +1990,15 @@ async fn run_acp_persistent_cycle(
                 DEFAULT_ACP_REQUEST_TIMEOUT,
             )
             .await
-            .map_err(|err| format_acp_error("session/new", &err, &client.stderr_tail()))?;
-        state.acp.mark_session_known(&created.session_id);
+            .map_err(|err| {
+                format_acp_error(
+                    desc.display_name,
+                    "session/new",
+                    &err,
+                    &client.stderr_tail(),
+                )
+            })?;
+        slot.mark_session_known(&created.session_id);
 
         if !spec.model_id.trim().is_empty()
             && client
@@ -2021,7 +2063,7 @@ async fn run_acp_persistent_cycle(
         let traj_meta_pump = trajectory_meta.clone();
         let started_acp = Instant::now();
 
-        let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
+        let (_reg, mut rx) = slot.register_turn_listener(&created.session_id);
         let state_ev = state.clone();
         let run_ev = run.clone();
         let is_readonly = isolation == IsolationLevel::SharedReadOnly;
@@ -2141,7 +2183,12 @@ async fn run_acp_persistent_cycle(
         {
             Ok(res) => res,
             Err(err) => {
-                let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
+                let msg = format_acp_error(
+                    desc.display_name,
+                    "session/prompt",
+                    &err,
+                    &client.stderr_tail(),
+                );
                 state.trajectories.record_turn_event(
                     &trajectory_meta,
                     &TurnEvent::Error {

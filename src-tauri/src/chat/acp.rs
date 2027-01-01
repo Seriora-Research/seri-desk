@@ -6,12 +6,16 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use seri_core::{
-    format_mid_turn_steering_envelope, todo_list_from_messages, AcpError, AcpPermissionOption,
+    find_external_runtime_by_provider_id, format_mid_turn_steering_envelope,
+    is_external_runtime_provider, todo_list_from_messages, AcpError, AcpPermissionOption,
     AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock, AcpSessionNewParams,
-    AcpSessionUpdate, ConversationArchive, DeltaCoalescerHandle, DoneReason, InterruptRequest,
-    InterruptResponse, MidTurnContextSnapshot, PermissionDecisionKind, SessionTurnGuard, TodoItem,
-    TodoStatus, TrajectoryTurnMeta, TurnEvent, TurnSteeringRegistration,
-    DEFAULT_ACP_REQUEST_TIMEOUT,
+    AcpSessionUpdate, CodexApprovalDecision, CodexApprovalKind, CodexApprovalPolicy,
+    CodexApprovalRequest, CodexInputBlock, CodexSandboxMode, CodexThreadStartParams,
+    CodexTurnStartParams, ConversationArchive, DeltaCoalescerHandle, DoneReason,
+    ExternalRuntimeDescriptor, ExternalRuntimeProtocol, InterruptRequest, InterruptResponse,
+    MidTurnContextSnapshot, PermissionDecisionKind, SessionTurnGuard, TodoItem, TodoStatus,
+    TrajectoryTurnMeta, TurnEvent, TurnSteeringRegistration, DEFAULT_ACP_REQUEST_TIMEOUT,
+    DEFAULT_CODEX_REQUEST_TIMEOUT,
 };
 use seri_providers::{
     classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, CredentialKind,
@@ -25,7 +29,7 @@ use seri_tools::{is_shell_tool, PermissionMode};
 use uuid::Uuid;
 
 use crate::acp::{
-    format_acp_error, AcpSessionEvent, ANTIGRAVITY_ACP_AGENT_ID, ANTIGRAVITY_ACP_PROVIDER_ID,
+    format_acp_error, format_codex_error, AcpSessionEvent, CodexSessionEvent, ExternalRuntimeHub,
 };
 use crate::permissions::resolve_effective_policy;
 use crate::state::{AppState, SessionInterruptPayload, SESSION_INTERRUPT_REQUESTED_EVENT};
@@ -40,9 +44,7 @@ const ACP_PROMPT_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const ACP_TOOL_PREVIEW_MAX_CHARS: usize = 2_000;
 
 pub(super) fn is_acp_provider(provider_id: &str) -> bool {
-    provider_id
-        .trim()
-        .eq_ignore_ascii_case(ANTIGRAVITY_ACP_PROVIDER_ID)
+    is_external_runtime_provider(provider_id)
 }
 
 fn is_shell_acp_permission(request: &AcpPermissionRequest) -> bool {
@@ -124,6 +126,68 @@ pub(super) async fn execute_acp_turn_impl<F>(
 where
     F: FnMut(TurnEvent) + Send + 'static,
 {
+    let descriptor = find_external_runtime_by_provider_id(&input.provider_id).ok_or_else(|| {
+        format!(
+            "Unsupported external runtime provider '{}'.",
+            input.provider_id
+        )
+    })?;
+    let account_id = ExternalRuntimeHub::resolve_account_id(
+        &state.db,
+        descriptor,
+        input.credential_id.as_deref(),
+    );
+
+    match descriptor.protocol {
+        ExternalRuntimeProtocol::AcpStdio => {
+            execute_acp_stdio_turn_impl(
+                state,
+                descriptor,
+                account_id,
+                turn_guard,
+                steering_reg,
+                session,
+                project,
+                input,
+                origin,
+                on_event,
+            )
+            .await
+        }
+        ExternalRuntimeProtocol::CodexAppServer => {
+            execute_codex_app_server_turn_impl(
+                state,
+                descriptor,
+                account_id,
+                turn_guard,
+                steering_reg,
+                session,
+                project,
+                input,
+                origin,
+                on_event,
+            )
+            .await
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_acp_stdio_turn_impl<F>(
+    state: &AppState,
+    descriptor: &'static ExternalRuntimeDescriptor,
+    account_id: String,
+    turn_guard: SessionTurnGuard,
+    steering_reg: TurnSteeringRegistration,
+    session: SessionSummary,
+    project: Project,
+    input: SendChatInput,
+    origin: TurnOriginMeta,
+    on_event: DeltaCoalescerHandle<F>,
+) -> Result<SessionTranscriptView, String>
+where
+    F: FnMut(TurnEvent) + Send + 'static,
+{
     let session_id = session.id.clone();
     let cancel = turn_guard.cancel_token();
     let mut state_guard = SessionStateGuard::enter(state, &session_id, &session.project_id);
@@ -146,11 +210,12 @@ where
     let requested_model_id = input.model_id.trim().to_string();
     state
         .db
-        .update_session_route(
+        .update_session_route_with_credential(
             &session_id,
-            ANTIGRAVITY_ACP_PROVIDER_ID,
+            descriptor.provider_id,
             &requested_model_id,
             credential_kind_to_str(seri_providers::CredentialKind::Subscription),
+            Some(&account_id),
             input.reasoning_effort.map(|e| e.as_str()),
         )
         .map_err(|err| err.to_string())?;
@@ -166,11 +231,15 @@ where
 
     let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
 
-    // Fail closed with zero silent fallback to API keys if `agy` is missing or fails to launch.
-    let client = state.acp.ensure_connected(&state.db).await?;
+    let slot = state.acp.acp_slot(descriptor.id, &account_id)?;
+    let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
 
+    let same_binding = session.acp_agent_id.as_deref() == Some(descriptor.id)
+        && session.credential_id.as_deref().unwrap_or(&account_id) == account_id;
     let acp_session_id = match session.acp_session_id.as_deref() {
-        Some(existing) if !existing.trim().is_empty() && state.acp.is_session_known(existing) => {
+        Some(existing)
+            if same_binding && !existing.trim().is_empty() && slot.is_session_known(existing) =>
+        {
             existing.to_string()
         }
         _ => {
@@ -184,17 +253,22 @@ where
                 )
                 .await
                 .map_err(|err| {
-                    let msg = format_acp_error("session/new", &err, &client.stderr_tail());
-                    state.acp.set_last_error(Some(msg.clone()));
+                    let msg = format_acp_error(
+                        descriptor.display_name,
+                        "session/new",
+                        &err,
+                        &client.stderr_tail(),
+                    );
+                    slot.set_last_error(Some(msg.clone()));
                     msg
                 })?;
-            state.acp.mark_session_known(&created.session_id);
+            slot.mark_session_known(&created.session_id);
             state
                 .db
                 .update_session_acp_binding(
                     &session_id,
                     SessionRuntimeKind::Acp,
-                    Some(ANTIGRAVITY_ACP_AGENT_ID),
+                    Some(descriptor.id),
                     Some(&created.session_id),
                 )
                 .map_err(|err| err.to_string())?;
@@ -203,12 +277,12 @@ where
     };
 
     if session.runtime_kind != SessionRuntimeKind::Acp
-        || session.acp_agent_id.as_deref() != Some(ANTIGRAVITY_ACP_AGENT_ID)
+        || session.acp_agent_id.as_deref() != Some(descriptor.id)
     {
         let _ = state.db.update_session_acp_binding(
             &session_id,
             SessionRuntimeKind::Acp,
-            Some(ANTIGRAVITY_ACP_AGENT_ID),
+            Some(descriptor.id),
             Some(&acp_session_id),
         );
     }
@@ -259,14 +333,14 @@ where
 
     state.trajectories.ensure_background_writer();
     let acp_model_tier = classify_model_tier(
-        ANTIGRAVITY_ACP_PROVIDER_ID,
+        descriptor.provider_id,
         &requested_model_id,
         CredentialKind::Subscription,
     );
     let trajectory_meta = TrajectoryTurnMeta {
         session_id: session_id.clone(),
         project_id: session.project_id.clone(),
-        provider_id: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+        provider_id: descriptor.provider_id.to_string(),
         model_id: requested_model_id.clone(),
         model_tier: acp_model_tier,
         credential_kind: CredentialKind::Subscription,
@@ -289,13 +363,13 @@ where
     let cost = CostReport {
         amount_usd: None,
         status: CostStatus::Included,
-        source: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+        source: descriptor.provider_id.to_string(),
     };
     let mut total_input_tokens: u64 = 0;
     let mut total_output_tokens: u64 = 0;
 
     let final_outcome = loop {
-        let (_registration, mut rx) = state.acp.register_turn_listener(&acp_session_id);
+        let (_registration, mut rx) = slot.register_turn_listener(&acp_session_id);
         let step_cancel = cancel.child_token();
         let early_steer_triggered = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
@@ -468,8 +542,11 @@ where
                             continue;
                         }
                         let interrupt_id = Uuid::new_v4().to_string();
-                        let interrupt_req =
-                            build_interrupt_from_acp_permission(&interrupt_id, &request);
+                        let interrupt_req = build_interrupt_from_acp_permission(
+                            descriptor,
+                            &interrupt_id,
+                            &request,
+                        );
                         state_for_pump.set_session_agent_state(
                             &session_id_for_pump,
                             &project_id_for_pump,
@@ -510,9 +587,15 @@ where
                     }
                     AcpSessionEvent::TransportClosed { stderr_tail, .. } => {
                         let msg = if stderr_tail.is_empty() {
-                            "Google Antigravity ACP runtime disconnected unexpectedly.".to_string()
+                            format!(
+                                "{} ACP runtime disconnected unexpectedly.",
+                                descriptor.display_name
+                            )
                         } else {
-                            format!("Google Antigravity ACP runtime disconnected: {stderr_tail}")
+                            format!(
+                                "{} ACP runtime disconnected: {stderr_tail}",
+                                descriptor.display_name
+                            )
                         };
                         let ev = TurnEvent::Error { message: msg };
                         trajectory_for_pump.record_turn_event(&trajectory_meta_for_pump, &ev);
@@ -632,7 +715,7 @@ where
             let usage_ev = TurnEvent::Usage {
                 usage,
                 cost: cost.clone(),
-                served_provider: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+                served_provider: descriptor.provider_id.to_string(),
                 latency_ms,
             };
             let done_ev = TurnEvent::Done {
@@ -682,8 +765,13 @@ where
             build_transcript_view_from_archive(state, &session_id, archive)
         }
         Err(err) => {
-            let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
-            state.acp.set_last_error(Some(msg.clone()));
+            let msg = format_acp_error(
+                descriptor.display_name,
+                "session/prompt",
+                &err,
+                &client.stderr_tail(),
+            );
+            slot.set_last_error(Some(msg.clone()));
             let err_ev = TurnEvent::Error {
                 message: msg.clone(),
             };
@@ -757,6 +845,7 @@ fn build_acp_prompt_blocks(
 }
 
 fn build_interrupt_from_acp_permission(
+    descriptor: &ExternalRuntimeDescriptor,
     interrupt_id: &str,
     req: &AcpPermissionRequest,
 ) -> InterruptRequest {
@@ -781,10 +870,724 @@ fn build_interrupt_from_acp_permission(
         category: req
             .kind
             .clone()
-            .unwrap_or_else(|| "antigravity-acp".to_string()),
-        summary: format!("Google Antigravity requested permission: {}", req.title),
+            .unwrap_or_else(|| descriptor.provider_id.to_string()),
+        summary: format!(
+            "{} requested permission: {}",
+            descriptor.display_name, req.title
+        ),
         detail,
         allow_project_grant,
+        suggested_shell_prefix: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_codex_app_server_turn_impl<F>(
+    state: &AppState,
+    descriptor: &'static ExternalRuntimeDescriptor,
+    account_id: String,
+    turn_guard: SessionTurnGuard,
+    steering_reg: TurnSteeringRegistration,
+    session: SessionSummary,
+    project: Project,
+    input: SendChatInput,
+    origin: TurnOriginMeta,
+    on_event: DeltaCoalescerHandle<F>,
+) -> Result<SessionTranscriptView, String>
+where
+    F: FnMut(TurnEvent) + Send + 'static,
+{
+    let session_id = session.id.clone();
+    let cancel = turn_guard.cancel_token();
+    let mut state_guard = SessionStateGuard::enter(state, &session_id, &session.project_id);
+
+    let trimmed_text = input.text.trim().to_string();
+    let user_parts =
+        build_user_message_parts(state, &session_id, &trimmed_text, &input.attachment_shas)?;
+
+    let mut archive =
+        ConversationArchive::load_from_db(&state.db, &session_id).map_err(|err| err.to_string())?;
+    let should_auto_title = session.agent_name.is_none()
+        && session.title == DEFAULT_SESSION_TITLE
+        && archive.messages.is_empty();
+
+    archive.push(ChatMessage {
+        role: MessageRole::User,
+        parts: user_parts,
+    });
+
+    let requested_model_id = input.model_id.trim().to_string();
+    state
+        .db
+        .update_session_route_with_credential(
+            &session_id,
+            descriptor.provider_id,
+            &requested_model_id,
+            credential_kind_to_str(seri_providers::CredentialKind::Subscription),
+            Some(&account_id),
+            input.reasoning_effort.map(|e| e.as_str()),
+        )
+        .map_err(|err| err.to_string())?;
+
+    if should_auto_title {
+        if let Some(auto_title) = derive_session_title(&trimmed_text) {
+            let _ = state.db.update_session_title(&session_id, &auto_title);
+        }
+    }
+
+    let cwd_path = resolve_acp_cwd(state, &session, &project)?;
+    let cwd_str = cwd_path.to_string_lossy().to_string();
+    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
+
+    let is_readonly_mode = effective_policy.mode == PermissionMode::ReadOnly || input.plan_mode;
+    let approval_policy = if is_readonly_mode {
+        CodexApprovalPolicy::OnRequest
+    } else if matches!(
+        effective_policy.mode,
+        PermissionMode::Auto | PermissionMode::Turbo
+    ) {
+        CodexApprovalPolicy::Never
+    } else {
+        CodexApprovalPolicy::OnRequest
+    };
+    let sandbox = if is_readonly_mode {
+        CodexSandboxMode::ReadOnly
+    } else {
+        CodexSandboxMode::WorkspaceWrite
+    };
+
+    let slot = state.acp.codex_slot(&account_id)?;
+    let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
+
+    let same_binding = session.acp_agent_id.as_deref() == Some(descriptor.id)
+        && session.credential_id.as_deref().unwrap_or(&account_id) == account_id;
+    let thread_id = match session.acp_session_id.as_deref() {
+        Some(existing) if same_binding && !existing.trim().is_empty() => {
+            if slot.is_thread_known(existing) {
+                existing.to_string()
+            } else {
+                match client
+                    .thread_resume(existing, &cwd_str, DEFAULT_CODEX_REQUEST_TIMEOUT)
+                    .await
+                {
+                    Ok(resumed) => {
+                        slot.mark_thread_known(&resumed.thread_id);
+                        resumed.thread_id
+                    }
+                    Err(_) => {
+                        let started = client
+                            .thread_start(
+                                CodexThreadStartParams {
+                                    cwd: cwd_str.clone(),
+                                    model: (!requested_model_id.is_empty())
+                                        .then(|| requested_model_id.clone()),
+                                    approval_policy,
+                                    sandbox,
+                                    ephemeral: false,
+                                },
+                                DEFAULT_CODEX_REQUEST_TIMEOUT,
+                            )
+                            .await
+                            .map_err(|err| {
+                                let msg =
+                                    format_codex_error("thread/start", &err, &client.stderr_tail());
+                                slot.set_last_error(Some(msg.clone()));
+                                msg
+                            })?;
+                        slot.mark_thread_known(&started.thread_id);
+                        state
+                            .db
+                            .update_session_acp_binding(
+                                &session_id,
+                                SessionRuntimeKind::Acp,
+                                Some(descriptor.id),
+                                Some(&started.thread_id),
+                            )
+                            .map_err(|err| err.to_string())?;
+                        started.thread_id
+                    }
+                }
+            }
+        }
+        _ => {
+            let started = client
+                .thread_start(
+                    CodexThreadStartParams {
+                        cwd: cwd_str.clone(),
+                        model: (!requested_model_id.is_empty()).then(|| requested_model_id.clone()),
+                        approval_policy,
+                        sandbox,
+                        ephemeral: false,
+                    },
+                    DEFAULT_CODEX_REQUEST_TIMEOUT,
+                )
+                .await
+                .map_err(|err| {
+                    let msg = format_codex_error("thread/start", &err, &client.stderr_tail());
+                    slot.set_last_error(Some(msg.clone()));
+                    msg
+                })?;
+            slot.mark_thread_known(&started.thread_id);
+            state
+                .db
+                .update_session_acp_binding(
+                    &session_id,
+                    SessionRuntimeKind::Acp,
+                    Some(descriptor.id),
+                    Some(&started.thread_id),
+                )
+                .map_err(|err| err.to_string())?;
+            started.thread_id
+        }
+    };
+
+    if session.runtime_kind != SessionRuntimeKind::Acp
+        || session.acp_agent_id.as_deref() != Some(descriptor.id)
+    {
+        let _ = state.db.update_session_acp_binding(
+            &session_id,
+            SessionRuntimeKind::Acp,
+            Some(descriptor.id),
+            Some(&thread_id),
+        );
+    }
+
+    let bg_state = state.clone();
+    let steering_handle = steering_reg
+        .handle()
+        .with_mode_label("Codex App-Server Session")
+        .with_active_bg_provider(Arc::new(move |sid| {
+            bg_state.running_bg_task_descriptions(sid)
+        }));
+
+    let mut current_input_blocks =
+        build_codex_input_blocks(state, &session_id, &trimmed_text, &input.attachment_shas);
+
+    state.trajectories.ensure_background_writer();
+    let model_tier = classify_model_tier(
+        descriptor.provider_id,
+        &requested_model_id,
+        CredentialKind::Subscription,
+    );
+    let trajectory_meta = TrajectoryTurnMeta {
+        session_id: session_id.clone(),
+        project_id: session.project_id.clone(),
+        provider_id: descriptor.provider_id.to_string(),
+        model_id: requested_model_id.clone(),
+        model_tier,
+        credential_kind: CredentialKind::Subscription,
+        mode: Some("codex-app-server".to_string()),
+    };
+    state.trajectories.record_turn_start(
+        &trajectory_meta,
+        input.plan_mode,
+        input.reasoning_effort.map(|e| e.as_str()),
+        "standard",
+    );
+
+    let started_at = Instant::now();
+    let timeout = input
+        .max_duration_secs
+        .map(|secs| Duration::from_secs(u64::from(secs)))
+        .unwrap_or(ACP_PROMPT_DEFAULT_TIMEOUT);
+    let is_bg = origin.is_background_mailbox;
+    let cost = CostReport {
+        amount_usd: None,
+        status: CostStatus::Included,
+        source: descriptor.provider_id.to_string(),
+    };
+    let mut total_input_tokens: u64 = 0;
+    let mut total_output_tokens: u64 = 0;
+    let effort_str = input.reasoning_effort.map(|e| match e {
+        seri_providers::ReasoningEffort::Off => "none".to_string(),
+        seri_providers::ReasoningEffort::Low => "low".to_string(),
+        seri_providers::ReasoningEffort::Medium => "medium".to_string(),
+        seri_providers::ReasoningEffort::High => "high".to_string(),
+        seri_providers::ReasoningEffort::Max => "xhigh".to_string(),
+    });
+
+    let final_outcome: Result<String, String> = loop {
+        let (_registration, mut rx) = slot.register_turn_listener(&thread_id);
+        let step_cancel = cancel.child_token();
+        let early_steer_triggered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let started_turn = match client
+            .turn_start(
+                CodexTurnStartParams {
+                    thread_id: thread_id.clone(),
+                    input: current_input_blocks.clone(),
+                    model: (!requested_model_id.is_empty()).then(|| requested_model_id.clone()),
+                    effort: effort_str.clone(),
+                    cwd: Some(cwd_str.clone()),
+                    approval_policy: Some(approval_policy),
+                    sandbox: Some(sandbox),
+                },
+                DEFAULT_CODEX_REQUEST_TIMEOUT,
+            )
+            .await
+        {
+            Ok(h) => h,
+            Err(err) => {
+                let msg = format_codex_error("turn/start", &err, &client.stderr_tail());
+                slot.set_last_error(Some(msg.clone()));
+                break Err(msg);
+            }
+        };
+
+        let active_turn_id = started_turn.turn_id.clone();
+
+        let watcher_cancel = step_cancel.clone();
+        let watcher_main_cancel = cancel.clone();
+        let watcher_steering = steering_handle.clone();
+        let watcher_triggered = Arc::clone(&early_steer_triggered);
+        let watcher_state = state.clone();
+        let watcher_sid = session_id.clone();
+        let steer_watcher = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = watcher_cancel.cancelled() => break,
+                    () = watcher_steering.notified() => {
+                        if watcher_main_cancel.is_cancelled() {
+                            break;
+                        }
+                        if watcher_state.interrupts.pending_request(&watcher_sid).await.is_some() {
+                            continue;
+                        }
+                        watcher_triggered.store(true, std::sync::atomic::Ordering::SeqCst);
+                        watcher_cancel.cancel();
+                        break;
+                    }
+                }
+            }
+        });
+
+        let mut assistant_text = String::new();
+        let mut tool_calls: Vec<(String, String, String)> = Vec::new();
+        let mut tool_names: HashMap<String, String> = HashMap::new();
+        let mut finished_tools: HashSet<String> = HashSet::new();
+        let mut tool_results: Vec<(String, String, bool)> = Vec::new();
+        let mut turn_status = "completed".to_string();
+        let mut turn_error: Option<String> = None;
+        let deadline = tokio::time::sleep(timeout);
+        tokio::pin!(deadline);
+
+        loop {
+            tokio::select! {
+                biased;
+                () = step_cancel.cancelled() => {
+                    let _ = client
+                        .turn_interrupt(&thread_id, &active_turn_id, Duration::from_secs(5))
+                        .await;
+                    turn_status = "interrupted".to_string();
+                    break;
+                }
+                () = &mut deadline => {
+                    let _ = client
+                        .turn_interrupt(&thread_id, &active_turn_id, Duration::from_secs(5))
+                        .await;
+                    turn_error = Some(format!(
+                        "Codex App-Server turn timed out after {}s.",
+                        timeout.as_secs()
+                    ));
+                    break;
+                }
+                maybe_ev = rx.recv() => {
+                    let Some(ev) = maybe_ev else {
+                        turn_error = Some("Codex App-Server event stream ended unexpectedly.".to_string());
+                        break;
+                    };
+                    match ev {
+                        CodexSessionEvent::AgentMessageDelta { text, .. } => {
+                            if !text.is_empty() {
+                                assistant_text.push_str(&text);
+                                on_event.push(TurnEvent::TextDelta { text });
+                            }
+                        }
+                        CodexSessionEvent::ReasoningDelta { text, .. } => {
+                            if !text.is_empty() {
+                                on_event.push(TurnEvent::ReasoningDelta { text });
+                            }
+                        }
+                        CodexSessionEvent::ItemStarted {
+                            item_id,
+                            title,
+                            arguments_json,
+                            ..
+                        } => {
+                            let call_id = if item_id.is_empty() {
+                                format!("codex-call-{}", Uuid::new_v4())
+                            } else {
+                                item_id
+                            };
+                            let redacted = redact_text(&arguments_json).text;
+                            if !tool_names.contains_key(&call_id) {
+                                tool_names.insert(call_id.clone(), title.clone());
+                                tool_calls.push((call_id.clone(), title.clone(), redacted.clone()));
+                                let ev = TurnEvent::ToolCall {
+                                    call_id,
+                                    name: title,
+                                    arguments_json: redacted,
+                                };
+                                state.trajectories.record_turn_event(&trajectory_meta, &ev);
+                                on_event.push(ev);
+                            }
+                        }
+                        CodexSessionEvent::ItemCompleted {
+                            item_id,
+                            item_type,
+                            output_preview,
+                            is_error,
+                            ..
+                        } => {
+                            if finished_tools.insert(item_id.clone()) {
+                                let name = tool_names
+                                    .get(&item_id)
+                                    .cloned()
+                                    .unwrap_or_else(|| item_type.clone());
+                                let redacted = redact_text(&output_preview).text;
+                                let preview: String =
+                                    redacted.chars().take(ACP_TOOL_PREVIEW_MAX_CHARS).collect();
+                                tool_results.push((item_id.clone(), preview.clone(), is_error));
+                                let ev = TurnEvent::ToolResult {
+                                    call_id: item_id,
+                                    name,
+                                    output_preview: preview,
+                                    is_error,
+                                };
+                                state.trajectories.record_turn_event(&trajectory_meta, &ev);
+                                on_event.push(ev);
+                            }
+                        }
+                        CodexSessionEvent::PlanUpdated { entries } => {
+                            let items: Vec<TodoItem> = entries
+                                .into_iter()
+                                .enumerate()
+                                .map(|(idx, entry)| TodoItem {
+                                    id: format!("codex-plan-{}", idx + 1),
+                                    content: entry.step,
+                                    status: match entry.status.as_str() {
+                                        "completed" | "done" => TodoStatus::Done,
+                                        "inProgress" | "in_progress" | "in-progress" => {
+                                            TodoStatus::InProgress
+                                        }
+                                        _ => TodoStatus::Pending,
+                                    },
+                                })
+                                .collect();
+                            on_event.push(TurnEvent::TodoUpdated { items });
+                        }
+                        CodexSessionEvent::ApprovalRequest { request, responder } => {
+                            if is_readonly_mode {
+                                on_event.push(TurnEvent::Warning {
+                                    message: format!(
+                                        "Auto-declined Codex action '{}' in ReadOnly/Plan mode.",
+                                        request.title
+                                    ),
+                                });
+                                let _ = responder.respond(CodexApprovalDecision::Decline);
+                                continue;
+                            }
+                            let interrupt_id = Uuid::new_v4().to_string();
+                            let interrupt_req =
+                                build_interrupt_from_codex_approval(&interrupt_id, &request);
+                            state.set_session_agent_state(
+                                &session_id,
+                                &session.project_id,
+                                SessionAgentState::WaitingHuman,
+                            );
+                            on_event.push(TurnEvent::InterruptRequested {
+                                request: interrupt_req.clone(),
+                            });
+                            if is_bg {
+                                state.emit_ui_event(
+                                    SESSION_INTERRUPT_REQUESTED_EVENT,
+                                    &SessionInterruptPayload {
+                                        session_id: session_id.clone(),
+                                        project_id: session.project_id.clone(),
+                                        request: interrupt_req.clone(),
+                                    },
+                                );
+                            }
+                            let is_shell = request.kind == CodexApprovalKind::CommandExecution;
+                            let decision = match state
+                                .interrupts
+                                .request(&session_id, interrupt_req, &step_cancel)
+                                .await
+                            {
+                                Ok(InterruptResponse::PermissionDecision { decision, .. }) => {
+                                    match decision {
+                                        PermissionDecisionKind::AllowOnce => {
+                                            CodexApprovalDecision::Accept
+                                        }
+                                        PermissionDecisionKind::AllowProject
+                                        | PermissionDecisionKind::AllowPrefix => {
+                                            // Security invariant: never grant permanent always-allow to generic shell execution.
+                                            if is_shell {
+                                                CodexApprovalDecision::Accept
+                                            } else {
+                                                CodexApprovalDecision::AcceptForSession
+                                            }
+                                        }
+                                        PermissionDecisionKind::Deny => {
+                                            CodexApprovalDecision::Decline
+                                        }
+                                    }
+                                }
+                                _ => CodexApprovalDecision::Cancel,
+                            };
+                            state.set_session_agent_state(
+                                &session_id,
+                                &session.project_id,
+                                SessionAgentState::Working,
+                            );
+                            on_event.push(TurnEvent::InterruptResolved { interrupt_id });
+                            let _ = responder.respond(decision);
+                        }
+                        CodexSessionEvent::TurnCompleted {
+                            turn_id: completed_turn_id,
+                            status,
+                            error_message,
+                            input_tokens,
+                            output_tokens,
+                        } => {
+                            if completed_turn_id.is_empty() || completed_turn_id == active_turn_id {
+                                total_input_tokens =
+                                    total_input_tokens.saturating_add(input_tokens);
+                                total_output_tokens =
+                                    total_output_tokens.saturating_add(output_tokens);
+                                turn_status = status;
+                                if let Some(msg) = error_message {
+                                    turn_error = Some(msg);
+                                }
+                                break;
+                            }
+                        }
+                        CodexSessionEvent::TransportClosed { stderr_tail, .. } => {
+                            let msg = if stderr_tail.is_empty() {
+                                "Codex App-Server disconnected unexpectedly.".to_string()
+                            } else {
+                                format!("Codex App-Server disconnected: {stderr_tail}")
+                            };
+                            turn_error = Some(msg);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        step_cancel.cancel();
+        let _ = steer_watcher.await;
+        drop(_registration);
+
+        persist_acp_turn_messages(
+            &mut archive,
+            &state.db,
+            &session_id,
+            &assistant_text,
+            &tool_calls,
+            &tool_results,
+        )?;
+
+        if let Some(err_msg) = turn_error {
+            break Err(err_msg);
+        }
+
+        let steered = early_steer_triggered.load(std::sync::atomic::Ordering::SeqCst)
+            || steering_handle.has_pending();
+        if !cancel.is_cancelled() && steered {
+            let drained = steering_handle.drain_pending();
+            if !drained.is_empty() {
+                let todos = todo_list_from_messages(&archive.messages);
+                let running_bg = steering_handle.running_background_tasks();
+                let snapshot = MidTurnContextSnapshot {
+                    original_task: Some(&trimmed_text),
+                    todos: &todos,
+                    running_bg_tasks: &running_bg,
+                    deferred_tools: &[],
+                    mode_label: Some(
+                        "Codex App-Server Session (paused cleanly mid-turn to inject early user message)",
+                    ),
+                };
+                let mut combined_envelopes = Vec::with_capacity(drained.len());
+                let mut combined_shas = Vec::new();
+                for msg in drained {
+                    combined_envelopes
+                        .push(format_mid_turn_steering_envelope(&msg.text, &snapshot));
+                    let mut parts = Vec::with_capacity(msg.attachments.len() + 1);
+                    if !msg.text.is_empty() {
+                        parts.push(ContentPart::Text {
+                            text: msg.text.clone(),
+                        });
+                    }
+                    for att in &msg.attachments {
+                        combined_shas.push(att.sha256.clone());
+                        parts.push(ContentPart::Artifact {
+                            sha256: att.sha256.clone(),
+                            mime: att.mime.clone(),
+                            bytes: u64::from(att.bytes),
+                        });
+                    }
+                    archive.push(ChatMessage {
+                        role: MessageRole::User,
+                        parts,
+                    });
+                    on_event.push(TurnEvent::UserMessageInjected {
+                        id: msg.id,
+                        text: msg.text,
+                        attachments: msg.attachments,
+                    });
+                }
+                let _ = archive.persist_to_db(&state.db, &session_id, &HashSet::new());
+                archive.mark_persisted();
+
+                let next_prompt = combined_envelopes.join("\n\n");
+                current_input_blocks =
+                    build_codex_input_blocks(state, &session_id, &next_prompt, &combined_shas);
+                continue;
+            }
+        }
+
+        break Ok(turn_status);
+    };
+
+    drop(steering_reg);
+    let latency_ms = u32::try_from(started_at.elapsed().as_millis()).unwrap_or(u32::MAX);
+
+    match final_outcome {
+        Ok(status) => {
+            let reason = match status.as_str() {
+                "interrupted" | "cancelled" => DoneReason::Aborted,
+                _ => DoneReason::NoToolCall,
+            };
+            let usage = TokenUsage {
+                input_tokens: total_input_tokens,
+                output_tokens: total_output_tokens,
+                ..Default::default()
+            };
+            let usage_ev = TurnEvent::Usage {
+                usage,
+                cost: cost.clone(),
+                served_provider: descriptor.provider_id.to_string(),
+                latency_ms,
+            };
+            let done_ev = TurnEvent::Done {
+                reason,
+                total_usage: usage,
+                total_cost: cost,
+            };
+            state
+                .trajectories
+                .record_turn_event(&trajectory_meta, &usage_ev);
+            state
+                .trajectories
+                .record_turn_event(&trajectory_meta, &done_ev);
+            state.trajectories.flush().await;
+            on_event.push(usage_ev);
+            on_event.push(done_ev);
+            state_guard.set_final(SessionAgentState::Idle);
+            drop(state_guard);
+            drop(turn_guard);
+            if !input.plan_mode && !cancel.is_cancelled() && reason == DoneReason::NoToolCall {
+                let roots: Vec<PathBuf> = project.roots.iter().map(PathBuf::from).collect();
+                super::maybe_spawn_archivist_for_session_completion(
+                    state,
+                    &session_id,
+                    &session.project_id,
+                    &roots,
+                    archive.messages.clone(),
+                    true,
+                );
+            }
+            build_transcript_view_from_archive(state, &session_id, archive)
+        }
+        Err(msg) => {
+            slot.set_last_error(Some(msg.clone()));
+            let err_ev = TurnEvent::Error {
+                message: msg.clone(),
+            };
+            state
+                .trajectories
+                .record_turn_event(&trajectory_meta, &err_ev);
+            state.trajectories.flush().await;
+            on_event.push(err_ev);
+            state_guard.set_final(SessionAgentState::Error);
+            drop(state_guard);
+            drop(turn_guard);
+            Err(msg)
+        }
+    }
+}
+
+fn build_codex_input_blocks(
+    state: &AppState,
+    session_id: &str,
+    text: &str,
+    attachment_shas: &[String],
+) -> Vec<CodexInputBlock> {
+    let mut blocks = Vec::new();
+    if !text.is_empty() {
+        blocks.push(CodexInputBlock::Text {
+            text: text.to_string(),
+        });
+    }
+    for sha in attachment_shas {
+        if let Ok((mime, bytes)) = state.artifacts.read_artifact(&state.db, session_id, sha) {
+            let ext = match mime.as_str() {
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
+                _ => "bin",
+            };
+            let stage_dir = state.data_dir.join("codex-attachments").join(session_id);
+            if std::fs::create_dir_all(&stage_dir).is_ok() {
+                let target = stage_dir.join(format!("{sha}.{ext}"));
+                if std::fs::write(&target, &bytes).is_ok() {
+                    blocks.push(CodexInputBlock::LocalImage {
+                        path: target.to_string_lossy().to_string(),
+                    });
+                }
+            }
+        }
+    }
+    if blocks.is_empty() {
+        blocks.push(CodexInputBlock::Text {
+            text: String::new(),
+        });
+    }
+    blocks
+}
+
+fn build_interrupt_from_codex_approval(
+    interrupt_id: &str,
+    req: &CodexApprovalRequest,
+) -> InterruptRequest {
+    let is_shell = req.kind == CodexApprovalKind::CommandExecution;
+    let raw_detail = req
+        .command
+        .clone()
+        .or_else(|| req.reason.clone())
+        .or_else(|| serde_json::to_string_pretty(&req.raw_params).ok())
+        .unwrap_or_else(|| req.title.clone());
+    let detail = redact_text(&raw_detail).text;
+    InterruptRequest::PermissionApproval {
+        interrupt_id: interrupt_id.to_string(),
+        call_id: if req.item_id.is_empty() {
+            format!("codex-perm-{interrupt_id}")
+        } else {
+            req.item_id.clone()
+        },
+        tool_name: req.title.clone(),
+        category: if is_shell {
+            "shell".to_string()
+        } else {
+            "file_write".to_string()
+        },
+        summary: format!("ChatGPT (Codex) requested permission: {}", req.title),
+        detail,
+        allow_project_grant: !is_shell,
         suggested_shell_prefix: None,
     }
 }
@@ -1346,7 +2149,7 @@ mod tests {
             "expected actionable missing-binary error, got: {err}"
         );
         assert!(!state.acp.is_running());
-        assert!(AcpRuntimeManager::load_cached_models(&state.db).is_empty());
+        assert!(AcpRuntimeManager::load_all_cached_models(&state.db).is_empty());
     }
 
     #[test]
@@ -1393,7 +2196,9 @@ mod tests {
                 options: options_with_both.clone(),
             };
             assert!(is_shell_acp_permission(&req));
-            let interrupt = build_interrupt_from_acp_permission("int-1", &req);
+            let antigravity_desc =
+                seri_core::find_external_runtime_by_id(ANTIGRAVITY_ACP_AGENT_ID).unwrap();
+            let interrupt = build_interrupt_from_acp_permission(antigravity_desc, "int-1", &req);
             match interrupt {
                 InterruptRequest::PermissionApproval {
                     allow_project_grant,
@@ -1417,7 +2222,9 @@ mod tests {
             options: options_with_both.clone(),
         };
         assert!(!is_shell_acp_permission(&edit_req));
-        match build_interrupt_from_acp_permission("int-2", &edit_req) {
+        let antigravity_desc =
+            seri_core::find_external_runtime_by_id(ANTIGRAVITY_ACP_AGENT_ID).unwrap();
+        match build_interrupt_from_acp_permission(antigravity_desc, "int-2", &edit_req) {
             InterruptRequest::PermissionApproval {
                 allow_project_grant,
                 ..
@@ -1622,6 +2429,441 @@ mod tests {
                 "live ToolResult output_preview leaked secret: {tool_result}"
             );
         }
+
+        server_task.await.unwrap();
+        state.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn grok_build_acp_multi_account_turn_routes_to_selected_work_profile() {
+        let (_dir, state) = make_test_state();
+        let work_profile = state
+            .acp
+            .add_account(
+                &state.db,
+                &state.data_dir,
+                seri_core::GROK_BUILD_RUNTIME_ID,
+                "Work",
+            )
+            .expect("create isolated grok-build Work profile");
+
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            while let Ok(Some(raw)) = lines.next_line().await {
+                let msg: Value = serde_json::from_str(&raw).unwrap();
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = msg.get("id").cloned();
+                match method {
+                    "initialize" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "protocolVersion": 1,
+                                    "agentInfo": { "name": "grok-build-mock", "version": "1.2.0" },
+                                    "authMethods": [{ "id": "xai-oauth", "name": "xAI Account" }]
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "session/new" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "sessionId": "grok-work-sess-1",
+                                    "models": {
+                                        "currentModelId": "grok-4.7",
+                                        "availableModels": [
+                                            { "modelId": "grok-4.7", "name": "Grok 4.7" },
+                                            { "modelId": "composer-2.5", "name": "Composer 2.5" }
+                                        ]
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "session/set_config_option" | "session/set_model" | "session/set_mode" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                        )
+                        .await;
+                    }
+                    "session/prompt" => {
+                        let sid = msg["params"]["sessionId"].as_str().unwrap().to_string();
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": { "type": "text", "text": "Hello from Grok Build Work!" }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        )
+                        .await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let cell = Arc::new(StdMutex::new(Some((client_read, client_write))));
+        state.acp.set_acp_test_connector(
+            seri_core::GROK_BUILD_RUNTIME_ID,
+            &work_profile.id,
+            Arc::new(move || {
+                let (r, w) = cell.lock().unwrap().take().unwrap();
+                Ok(AcpClient::from_io(r, w, StderrRingBuffer::default()))
+            }),
+        );
+
+        let models = state
+            .acp
+            .refresh_models_for(
+                &state,
+                seri_core::GROK_BUILD_RUNTIME_ID,
+                Some(&work_profile.id),
+            )
+            .await
+            .expect("refresh grok models");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].provider_id, seri_core::GROK_BUILD_PROVIDER_ID);
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: None,
+            })
+            .unwrap();
+
+        let transcript = execute_session_turn_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Say hi from Grok Build Work".to_string(),
+                provider_id: seri_core::GROK_BUILD_PROVIDER_ID.to_string(),
+                model_id: "grok-4.7".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: Some(work_profile.id.clone()),
+                reasoning_effort: None,
+                context_window: None,
+                speed_mode: None,
+                attachment_shas: Vec::new(),
+                plan_mode: false,
+                max_duration_secs: Some(30),
+            },
+            TurnOriginMeta::default(),
+            |_| {},
+        )
+        .await
+        .expect("Grok Build ACP turn succeeded");
+
+        assert_eq!(
+            transcript.session.model_provider.as_deref(),
+            Some(seri_core::GROK_BUILD_PROVIDER_ID)
+        );
+        assert_eq!(
+            transcript.session.credential_id.as_deref(),
+            Some(work_profile.id.as_str())
+        );
+        assert_eq!(
+            transcript.session.acp_agent_id.as_deref(),
+            Some(seri_core::GROK_BUILD_RUNTIME_ID)
+        );
+        let assistant_text: String = transcript
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                crate::chat::MessagePartView::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(assistant_text.contains("Hello from Grok Build Work!"));
+
+        server_task.await.unwrap();
+        state.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn codex_app_server_multi_account_turn_streams_approves_and_persists() {
+        let (_dir, state) = make_test_state();
+        let work_profile = state
+            .acp
+            .add_account(
+                &state.db,
+                &state.data_dir,
+                seri_core::CODEX_RUNTIME_ID,
+                "Work",
+            )
+            .expect("create isolated codex Work profile");
+
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            while let Ok(Some(raw)) = lines.next_line().await {
+                let msg: Value = serde_json::from_str(&raw).unwrap();
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = msg.get("id").cloned();
+                match method {
+                    "initialize" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({ "id": id, "result": { "userAgent": "codex/0.150.0" } }),
+                        )
+                        .await;
+                    }
+                    "initialized" => {}
+                    "account/read" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "id": id,
+                                "result": {
+                                    "account": {
+                                        "type": "chatgpt",
+                                        "email": "work@seriora.ai",
+                                        "planType": "team"
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "model/list" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "id": id,
+                                "result": {
+                                    "data": [{
+                                        "id": "gpt-5.4",
+                                        "displayName": "GPT-5.4",
+                                        "supportedReasoningEfforts": [
+                                            { "reasoningEffort": "medium" },
+                                            { "reasoningEffort": "high" }
+                                        ]
+                                    }]
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "thread/start" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({ "id": id, "result": { "thread": { "id": "thr_work_1" } } }),
+                        )
+                        .await;
+                    }
+                    "turn/start" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({ "id": id, "result": { "turn": { "id": "turn_work_1" } } }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "method": "item/reasoning/summaryTextDelta",
+                                "params": {
+                                    "threadId": "thr_work_1",
+                                    "turnId": "turn_work_1",
+                                    "itemId": "rs_1",
+                                    "delta": "Planning verification..."
+                                }
+                            }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "id": 55,
+                                "method": "item/commandExecution/requestApproval",
+                                "params": {
+                                    "threadId": "thr_work_1",
+                                    "turnId": "turn_work_1",
+                                    "itemId": "cmd_1",
+                                    "command": "cargo check"
+                                }
+                            }),
+                        )
+                        .await;
+                        let reply: Value =
+                            serde_json::from_str(&lines.next_line().await.unwrap().unwrap())
+                                .unwrap();
+                        assert_eq!(reply["id"], 55);
+                        assert_eq!(reply["result"]["decision"], "accept");
+
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": "thr_work_1",
+                                    "turnId": "turn_work_1",
+                                    "itemId": "msg_1",
+                                    "delta": "Codex Work verified cleanly."
+                                }
+                            }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "method": "turn/completed",
+                                "params": {
+                                    "threadId": "thr_work_1",
+                                    "turn": { "id": "turn_work_1", "status": "completed" },
+                                    "usage": { "inputTokens": 300, "outputTokens": 45 }
+                                }
+                            }),
+                        )
+                        .await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let cell = Arc::new(StdMutex::new(Some((client_read, client_write))));
+        state.acp.set_codex_test_connector(
+            &work_profile.id,
+            Arc::new(move || {
+                let (r, w) = cell.lock().unwrap().take().unwrap();
+                Ok(seri_core::CodexAppServerClient::from_io(
+                    r,
+                    w,
+                    StderrRingBuffer::default(),
+                ))
+            }),
+        );
+
+        let refreshed = state
+            .acp
+            .refresh_models_for(&state, seri_core::CODEX_RUNTIME_ID, Some(&work_profile.id))
+            .await
+            .expect("refresh codex models");
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(refreshed[0].provider_id, seri_core::CODEX_PROVIDER_ID);
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: None,
+            })
+            .unwrap();
+
+        let state_for_approve = state.clone();
+        let sid_for_approve = session.id.clone();
+
+        let transcript = execute_session_turn_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Check workspace".to_string(),
+                provider_id: seri_core::CODEX_PROVIDER_ID.to_string(),
+                model_id: "gpt-5.4".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: Some(work_profile.id.clone()),
+                reasoning_effort: Some(seri_providers::ReasoningEffort::High),
+                context_window: None,
+                speed_mode: None,
+                attachment_shas: Vec::new(),
+                plan_mode: false,
+                max_duration_secs: Some(30),
+            },
+            TurnOriginMeta::default(),
+            move |ev| {
+                if let TurnEvent::InterruptRequested {
+                    request:
+                        InterruptRequest::PermissionApproval {
+                            ref interrupt_id,
+                            allow_project_grant,
+                            ..
+                        },
+                } = ev
+                {
+                    assert!(
+                        !allow_project_grant,
+                        "shell execution must never allow permanent grant"
+                    );
+                    let approve_state = state_for_approve.clone();
+                    let approve_sid = sid_for_approve.clone();
+                    let iid = interrupt_id.clone();
+                    tokio::spawn(async move {
+                        let _ = resolve_interrupt_impl(
+                            &approve_state,
+                            &approve_sid,
+                            &iid,
+                            InterruptResponse::PermissionDecision {
+                                decision: PermissionDecisionKind::AllowOnce,
+                                granted_prefix: None,
+                                note: None,
+                            },
+                        )
+                        .await;
+                    });
+                }
+            },
+        )
+        .await
+        .expect("Codex App-Server turn succeeded");
+
+        assert_eq!(
+            transcript.session.model_provider.as_deref(),
+            Some(seri_core::CODEX_PROVIDER_ID)
+        );
+        assert_eq!(
+            transcript.session.credential_id.as_deref(),
+            Some(work_profile.id.as_str())
+        );
+        assert_eq!(
+            transcript.session.acp_agent_id.as_deref(),
+            Some(seri_core::CODEX_RUNTIME_ID)
+        );
+        let assistant_text: String = transcript
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                crate::chat::MessagePartView::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(assistant_text.contains("Codex Work verified cleanly."));
 
         server_task.await.unwrap();
         state.acp.shutdown().await;

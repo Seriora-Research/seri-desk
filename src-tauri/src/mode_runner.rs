@@ -6,9 +6,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use seri_core::{
-    AcpPermissionOption, AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock,
-    AcpSessionNewParams, AcpSessionUpdate, ConversationArchive, IsolationLevel, ModeProgressEvent,
-    DEFAULT_ACP_REQUEST_TIMEOUT,
+    find_external_runtime_by_provider_id, is_external_runtime_provider, AcpPermissionOption,
+    AcpPermissionOutcome, AcpPermissionRequest, AcpPromptBlock, AcpSessionNewParams,
+    AcpSessionUpdate, CodexApprovalDecision, CodexApprovalPolicy, CodexInputBlock,
+    CodexSandboxMode, CodexThreadStartParams, CodexTurnStartParams, ConversationArchive,
+    ExternalRuntimeProtocol, IsolationLevel, ModeProgressEvent, DEFAULT_ACP_REQUEST_TIMEOUT,
+    DEFAULT_CODEX_REQUEST_TIMEOUT,
 };
 use seri_providers::{
     ChatMessage, ContentPart, CredentialKind, MessageRole, ReasoningEffort, ToolDefinition,
@@ -23,7 +26,9 @@ use seri_tools::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::acp::{format_acp_error, AcpSessionEvent, ANTIGRAVITY_ACP_PROVIDER_ID};
+use crate::acp::{
+    format_acp_error, format_codex_error, AcpSessionEvent, CodexSessionEvent, ExternalRuntimeHub,
+};
 use crate::permissions::clamp_category_action;
 use crate::state::{AppState, MODE_PROGRESS_EVENT};
 
@@ -109,9 +114,7 @@ pub(crate) fn tool_may_mutate_overlay(tool_name: &str) -> bool {
 }
 
 pub(crate) fn is_acp_provider_id(provider_id: &str) -> bool {
-    provider_id
-        .trim()
-        .eq_ignore_ascii_case(ANTIGRAVITY_ACP_PROVIDER_ID)
+    is_external_runtime_provider(provider_id)
 }
 
 pub(crate) fn is_readonly_acp_request(
@@ -183,92 +186,261 @@ pub(crate) fn select_acp_permission_outcome(
     }
 }
 
+pub(crate) struct ExternalModeTurnOutput {
+    pub(crate) text: String,
+    pub(crate) input_tokens: u64,
+    pub(crate) output_tokens: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_codex_mode_turn(
+    state: &AppState,
+    account_id: &str,
+    cwd: &Path,
+    model_id: &str,
+    prompt_text: &str,
+    readonly: bool,
+    timeout: Duration,
+    cancel: CancellationToken,
+) -> Result<ExternalModeTurnOutput, String> {
+    let slot = state.acp.codex_slot(account_id)?;
+    let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
+    let approval_policy = if readonly {
+        CodexApprovalPolicy::OnRequest
+    } else {
+        CodexApprovalPolicy::Never
+    };
+    let sandbox = if readonly {
+        CodexSandboxMode::ReadOnly
+    } else {
+        CodexSandboxMode::WorkspaceWrite
+    };
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let thread = client
+        .thread_start(
+            CodexThreadStartParams {
+                cwd: cwd_str.clone(),
+                model: (!model_id.trim().is_empty()).then(|| model_id.trim().to_string()),
+                approval_policy,
+                sandbox,
+                ephemeral: true,
+            },
+            DEFAULT_CODEX_REQUEST_TIMEOUT,
+        )
+        .await
+        .map_err(|err| format_codex_error("thread/start", &err, &client.stderr_tail()))?;
+    slot.mark_thread_known(&thread.thread_id);
+
+    let (_reg, mut rx) = slot.register_turn_listener(&thread.thread_id);
+    let turn = client
+        .turn_start(
+            CodexTurnStartParams {
+                thread_id: thread.thread_id.clone(),
+                input: vec![CodexInputBlock::Text {
+                    text: prompt_text.to_string(),
+                }],
+                model: (!model_id.trim().is_empty()).then(|| model_id.trim().to_string()),
+                effort: None,
+                cwd: Some(cwd_str),
+                approval_policy: Some(approval_policy),
+                sandbox: Some(sandbox),
+            },
+            DEFAULT_CODEX_REQUEST_TIMEOUT,
+        )
+        .await
+        .map_err(|err| format_codex_error("turn/start", &err, &client.stderr_tail()))?;
+
+    let mut text = String::new();
+    let input_tokens;
+    let output_tokens;
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                let _ = client.turn_interrupt(&thread.thread_id, &turn.turn_id, Duration::from_secs(5)).await;
+                return Err("Codex App-Server turn cancelled.".to_string());
+            }
+            () = &mut deadline => {
+                let _ = client.turn_interrupt(&thread.thread_id, &turn.turn_id, Duration::from_secs(5)).await;
+                return Err(format!("Codex App-Server turn timed out after {}s.", timeout.as_secs()));
+            }
+            maybe_ev = rx.recv() => {
+                let Some(ev) = maybe_ev else {
+                    return Err("Codex App-Server stream closed unexpectedly.".to_string());
+                };
+                match ev {
+                    CodexSessionEvent::AgentMessageDelta { text: chunk, .. } => {
+                        text.push_str(&chunk);
+                    }
+                    CodexSessionEvent::ApprovalRequest { responder, .. } => {
+                        let decision = if readonly {
+                            CodexApprovalDecision::Decline
+                        } else {
+                            CodexApprovalDecision::Accept
+                        };
+                        let _ = responder.respond(decision);
+                    }
+                    CodexSessionEvent::TurnCompleted {
+                        turn_id,
+                        error_message,
+                        input_tokens: in_tok,
+                        output_tokens: out_tok,
+                        ..
+                    } => {
+                        if turn_id.is_empty() || turn_id == turn.turn_id {
+                            input_tokens = in_tok;
+                            output_tokens = out_tok;
+                            if let Some(err) = error_message {
+                                return Err(err);
+                            }
+                            break;
+                        }
+                    }
+                    CodexSessionEvent::TransportClosed { stderr_tail, .. } => {
+                        let msg = if stderr_tail.is_empty() {
+                            "Codex App-Server disconnected unexpectedly.".to_string()
+                        } else {
+                            format!("Codex App-Server disconnected: {stderr_tail}")
+                        };
+                        return Err(msg);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Ok(ExternalModeTurnOutput {
+        text,
+        input_tokens,
+        output_tokens,
+    })
+}
+
 pub(crate) async fn run_acp_single_prompt(
     state: &AppState,
+    provider_id: &str,
+    credential_id: Option<&str>,
     model_id: &str,
     prompt_text: &str,
     cancel: CancellationToken,
 ) -> Result<String, String> {
+    let desc = find_external_runtime_by_provider_id(provider_id)
+        .ok_or_else(|| format!("Unknown external runtime provider '{provider_id}'."))?;
+    let account_id = ExternalRuntimeHub::resolve_account_id(&state.db, desc, credential_id);
+
     let judge_dir = state
         .data_dir
         .join("mode-acp-prompt")
         .join(Uuid::new_v4().to_string());
     let _ = std::fs::create_dir_all(&judge_dir);
 
-    let outcome = async {
-        let client = state.acp.ensure_connected(&state.db).await?;
-        let created = client
-            .session_new(
-                AcpSessionNewParams {
-                    cwd: judge_dir.to_string_lossy().into_owned(),
-                    mcp_servers: Vec::new(),
-                },
-                DEFAULT_ACP_REQUEST_TIMEOUT,
-            )
-            .await
-            .map_err(|err| format_acp_error("session/new", &err, &client.stderr_tail()))?;
-        state.acp.mark_session_known(&created.session_id);
-        if !model_id.trim().is_empty()
-            && client
-                .session_set_config_option(
-                    &created.session_id,
-                    "model",
-                    model_id.trim(),
-                    DEFAULT_ACP_REQUEST_TIMEOUT,
-                )
-                .await
-                .is_err()
-        {
-            let _ = client
-                .session_set_model(
-                    &created.session_id,
-                    model_id.trim(),
-                    DEFAULT_ACP_REQUEST_TIMEOUT,
-                )
-                .await;
-        }
-        let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
-        let pump = tokio::spawn(async move {
-            let mut buf = String::new();
-            while let Some(ev) = rx.recv().await {
-                match ev {
-                    AcpSessionEvent::SessionUpdate(AcpSessionUpdate::AgentMessageChunk {
-                        text,
-                    }) => {
-                        buf.push_str(&text);
-                    }
-                    AcpSessionEvent::PermissionRequest { request, responder } => {
-                        let outcome = select_acp_permission_outcome(false, &request.options);
-                        let _ = responder.respond(outcome);
-                    }
-                    AcpSessionEvent::TransportClosed { .. } => break,
-                    _ => {}
+    let outcome = match desc.protocol {
+        ExternalRuntimeProtocol::CodexAppServer => run_codex_mode_turn(
+            state,
+            &account_id,
+            &judge_dir,
+            model_id,
+            prompt_text,
+            true,
+            MODE_ACP_SINGLE_PROMPT_TIMEOUT,
+            cancel,
+        )
+        .await
+        .map(|out| out.text),
+        ExternalRuntimeProtocol::AcpStdio => {
+            async {
+                let slot = state.acp.acp_slot(desc.id, &account_id)?;
+                let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
+                let created = client
+                    .session_new(
+                        AcpSessionNewParams {
+                            cwd: judge_dir.to_string_lossy().into_owned(),
+                            mcp_servers: Vec::new(),
+                        },
+                        DEFAULT_ACP_REQUEST_TIMEOUT,
+                    )
+                    .await
+                    .map_err(|err| {
+                        format_acp_error(
+                            desc.display_name,
+                            "session/new",
+                            &err,
+                            &client.stderr_tail(),
+                        )
+                    })?;
+                slot.mark_session_known(&created.session_id);
+                if !model_id.trim().is_empty()
+                    && client
+                        .session_set_config_option(
+                            &created.session_id,
+                            "model",
+                            model_id.trim(),
+                            DEFAULT_ACP_REQUEST_TIMEOUT,
+                        )
+                        .await
+                        .is_err()
+                {
+                    let _ = client
+                        .session_set_model(
+                            &created.session_id,
+                            model_id.trim(),
+                            DEFAULT_ACP_REQUEST_TIMEOUT,
+                        )
+                        .await;
                 }
+                let (_reg, mut rx) = slot.register_turn_listener(&created.session_id);
+                let pump = tokio::spawn(async move {
+                    let mut buf = String::new();
+                    while let Some(ev) = rx.recv().await {
+                        match ev {
+                            AcpSessionEvent::SessionUpdate(
+                                AcpSessionUpdate::AgentMessageChunk { text },
+                            ) => {
+                                buf.push_str(&text);
+                            }
+                            AcpSessionEvent::PermissionRequest { request, responder } => {
+                                let outcome =
+                                    select_acp_permission_outcome(false, &request.options);
+                                let _ = responder.respond(outcome);
+                            }
+                            AcpSessionEvent::TransportClosed { .. } => break,
+                            _ => {}
+                        }
+                    }
+                    buf
+                });
+                let prompt_res = client
+                    .session_prompt(
+                        &created.session_id,
+                        vec![AcpPromptBlock::Text {
+                            text: prompt_text.to_string(),
+                        }],
+                        cancel,
+                        MODE_ACP_SINGLE_PROMPT_TIMEOUT,
+                    )
+                    .await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                drop(_reg);
+                let text = pump
+                    .await
+                    .map_err(|err| format!("ACP judge stream task failed: {err}"))?;
+                prompt_res.map_err(|err| {
+                    format_acp_error(
+                        desc.display_name,
+                        "session/prompt",
+                        &err,
+                        &client.stderr_tail(),
+                    )
+                })?;
+                Ok(text)
             }
-            buf
-        });
-        let prompt_res = client
-            .session_prompt(
-                &created.session_id,
-                vec![AcpPromptBlock::Text {
-                    text: prompt_text.to_string(),
-                }],
-                cancel,
-                MODE_ACP_SINGLE_PROMPT_TIMEOUT,
-            )
-            .await;
-        // Let the inbound demuxer finish forwarding trailing AgentMessageChunk notifications
-        // that arrived immediately before the session/prompt JSON-RPC response.
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        drop(_reg);
-        let text = pump
             .await
-            .map_err(|err| format!("ACP judge stream task failed: {err}"))?;
-        prompt_res
-            .map_err(|err| format_acp_error("session/prompt", &err, &client.stderr_tail()))?;
-        Ok(text)
-    }
-    .await;
+        }
+    };
 
     let _ = tokio::task::spawn_blocking(move || {
         let _ = std::fs::remove_dir_all(&judge_dir);

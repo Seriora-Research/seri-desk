@@ -2,10 +2,12 @@
 
 pub mod acp;
 pub mod coalescer;
+pub mod codex_app_server;
 pub mod compaction;
 pub mod coordinator;
 pub mod error;
 pub mod events;
+pub mod external_runtime;
 pub mod harness;
 pub mod history;
 pub mod interrupt;
@@ -33,6 +35,14 @@ pub use acp::{
     SERI_ACP_CLIENT_NAME,
 };
 pub use coalescer::{DeltaCoalescer, DeltaCoalescerHandle, DEFAULT_DELTA_COALESCE_WINDOW};
+pub use codex_app_server::{
+    CodexAccountInfo, CodexAppServerClient, CodexApprovalDecision, CodexApprovalKind,
+    CodexApprovalPolicy, CodexApprovalRequest, CodexApprovalResponder, CodexClientInfo, CodexError,
+    CodexInboundEvent, CodexInitializeResult, CodexInputBlock, CodexLoginStartResult,
+    CodexModelInfo, CodexModelListPage, CodexPlanEntry, CodexSandboxMode, CodexThreadHandle,
+    CodexThreadStartParams, CodexTurnHandle, CodexTurnStartParams, DEFAULT_CODEX_REQUEST_TIMEOUT,
+    SERI_CODEX_CLIENT_NAME, SERI_CODEX_CLIENT_TITLE,
+};
 pub use compaction::{
     compact_conversation, elide_oversized_strings, extract_file_lists, find_safe_eviction_boundary,
     pin_latest_user_task, CompactionHold, CompactionOutcome, CompactionSummary,
@@ -53,6 +63,13 @@ pub use coordinator::{
 };
 pub use error::CoreError;
 pub use events::{DenialKind, DoneReason, TurnEvent};
+pub use external_runtime::{
+    find_external_runtime_by_id, find_external_runtime_by_provider_id,
+    is_external_runtime_provider, ExternalRuntimeDescriptor, ExternalRuntimeProtocol,
+    ProfileIsolationMode, ANTIGRAVITY_PROVIDER_ID, ANTIGRAVITY_RUNTIME_ID,
+    BUILTIN_EXTERNAL_RUNTIMES, CODEX_PROVIDER_ID, CODEX_RUNTIME_ID, GROK_BUILD_PROVIDER_ID,
+    GROK_BUILD_RUNTIME_ID,
+};
 pub use harness::{
     build_loop_break_message, build_recovery_hint, classify_tool_failure,
     detect_browser_captcha_or_bot_wall, extract_shell_exit_code, format_active_todo_reminder,

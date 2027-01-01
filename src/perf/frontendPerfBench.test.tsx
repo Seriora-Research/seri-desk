@@ -1004,11 +1004,11 @@ describe.runIf(RUN_BENCH)("frontend performance benchmark harness", () => {
                 return baseClient.listProviderStatuses();
               })(),
             ),
-          listSubscriptionsOverview: () =>
+          listExternalRuntimes: () =>
             trackBg(
               (async () => {
                 await delay(120);
-                return baseClient.listSubscriptionsOverview();
+                return baseClient.listExternalRuntimes();
               })(),
             ),
           listCredentialAccounts: () =>

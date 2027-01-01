@@ -41,7 +41,7 @@ use tauri::AppHandle;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::{format_acp_error, AcpSessionEvent};
+use crate::acp::{format_acp_error, AcpSessionEvent, ExternalRuntimeHub};
 use crate::chat::{resolve_turn_target, validate_mail_payload};
 use crate::desktop::notify_if_unfocused;
 use crate::mode_runner::{
@@ -50,7 +50,7 @@ use crate::mode_runner::{
     format_rel_display, format_tool_activity, is_acp_provider_id, is_readonly_acp_request,
     is_safe_isolated_acp_request, mode_permission_policy, mode_tool_definitions, next_lru_seq,
     post_tool_status_phrase, resolve_safe_relative_path, run_acp_single_prompt,
-    select_acp_permission_outcome, summarize_diffs, sync_workspace_into_slot,
+    run_codex_mode_turn, select_acp_permission_outcome, summarize_diffs, sync_workspace_into_slot,
     tool_may_mutate_overlay, truncate_chars, ArenaContenderSpec,
 };
 use crate::permissions::resolve_effective_policy;
@@ -2045,6 +2045,8 @@ async fn run_coordinator_prompt(
     if is_acp_provider_id(&spec.provider_id) {
         return run_acp_single_prompt(
             state,
+            &spec.provider_id,
+            spec.credential_id.as_deref(),
             &spec.model_id,
             &format!(
                 "{system_prompt}\n\nIMPORTANT: Do NOT call any tools and do NOT edit files. Output ONLY the strict raw JSON object.\n\n{user_prompt}"
@@ -2411,7 +2413,48 @@ async fn run_acp_swarm_worker(
     };
 
     let outcome = async {
-        let client = state.acp.ensure_connected(&state.db).await?;
+        let desc = seri_core::find_external_runtime_by_provider_id(&spec.provider_id)
+            .ok_or_else(|| format!("Unknown external runtime provider '{}'.", spec.provider_id))?;
+        let account_id =
+            ExternalRuntimeHub::resolve_account_id(&state.db, desc, spec.credential_id.as_deref());
+
+        if desc.protocol == seri_core::ExternalRuntimeProtocol::CodexAppServer {
+            let is_readonly = isolation == IsolationLevel::SharedReadOnly;
+            let prompt_text = format!(
+                "Swarm Worker @{handle} ({role})\nOwned paths: {owned}\n\nBrief:\n{brief}{inbox_context}\n\nWork inside {cwd}. Place your full handoff findings in your final response so the Swarm coordinator relays them automatically to downstream workers.",
+                handle = worker.handle,
+                role = worker.role,
+                owned = if worker.owned_paths.is_empty() {
+                    "(any within workspace)".to_string()
+                } else {
+                    worker.owned_paths.join(", ")
+                },
+                brief = worker.brief,
+                cwd = effective_cwd.display(),
+            );
+            let out = run_codex_mode_turn(
+                state,
+                &account_id,
+                &effective_cwd,
+                &spec.model_id,
+                &prompt_text,
+                is_readonly,
+                SWARM_ACP_TURN_TIMEOUT,
+                cancel,
+            )
+            .await?;
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            return Ok(WorkerTurnOutcome {
+                summary: out.text.trim().to_string(),
+                input_tokens: out.input_tokens,
+                output_tokens: out.output_tokens,
+                cost_usd: None,
+                elapsed_ms,
+            });
+        }
+
+        let slot = state.acp.acp_slot(desc.id, &account_id)?;
+        let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
         let created = client
             .session_new(
                 AcpSessionNewParams {
@@ -2421,8 +2464,15 @@ async fn run_acp_swarm_worker(
                 DEFAULT_ACP_REQUEST_TIMEOUT,
             )
             .await
-            .map_err(|err| format_acp_error("session/new", &err, &client.stderr_tail()))?;
-        state.acp.mark_session_known(&created.session_id);
+            .map_err(|err| {
+                format_acp_error(
+                    desc.display_name,
+                    "session/new",
+                    &err,
+                    &client.stderr_tail(),
+                )
+            })?;
+        slot.mark_session_known(&created.session_id);
 
         if !spec.model_id.trim().is_empty()
             && client
@@ -2486,7 +2536,7 @@ async fn run_acp_swarm_worker(
         let traj_pump = state.trajectories.clone();
         let traj_meta_pump = trajectory_meta.clone();
 
-        let (_reg, mut rx) = state.acp.register_turn_listener(&created.session_id);
+        let (_reg, mut rx) = slot.register_turn_listener(&created.session_id);
         let state_ev = state.clone();
         let live_progress_ev = get_swarm_progress_tracker(state, run_id);
         let worker_id_ev = worker.id.clone();
@@ -2608,7 +2658,12 @@ async fn run_acp_swarm_worker(
         {
             Ok(res) => res,
             Err(err) => {
-                let msg = format_acp_error("session/prompt", &err, &client.stderr_tail());
+                let msg = format_acp_error(
+                    desc.display_name,
+                    "session/prompt",
+                    &err,
+                    &client.stderr_tail(),
+                );
                 state.trajectories.record_turn_event(
                     &trajectory_meta,
                     &TurnEvent::Error {

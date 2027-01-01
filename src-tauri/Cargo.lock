@@ -6369,7 +6369,7 @@ dependencies = [
 
 [[package]]
 name = "seri-connectors"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -6397,7 +6397,7 @@ dependencies = [
 
 [[package]]
 name = "seri-core"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "cron",
@@ -6420,7 +6420,7 @@ dependencies = [
 
 [[package]]
 name = "seri-desk"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -6463,8 +6463,9 @@ dependencies = [
 
 [[package]]
 name = "seri-extensions"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
+ "base64 0.22.1",
  "flate2",
  "futures-util",
  "globset",
@@ -6490,7 +6491,7 @@ dependencies = [
 
 [[package]]
 name = "seri-providers"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "futures-core",
@@ -6513,7 +6514,7 @@ dependencies = [
 
 [[package]]
 name = "seri-remote"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -6537,7 +6538,7 @@ dependencies = [
 
 [[package]]
 name = "seri-storage"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -6560,7 +6561,7 @@ dependencies = [
 
 [[package]]
 name = "seri-sync"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -6591,7 +6592,7 @@ dependencies = [
 
 [[package]]
 name = "seri-terminal"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -6616,7 +6617,7 @@ dependencies = [
 
 [[package]]
 name = "seri-tools"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -6650,7 +6651,7 @@ dependencies = [
 
 [[package]]
 name = "seri-voice"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "candle-core",
