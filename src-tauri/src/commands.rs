@@ -2948,6 +2948,33 @@ pub async fn set_external_runtime_binary_path(
         .await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn test_custom_acp_agent(
+    state: State<'_, AppState>,
+    input: crate::acp::CustomAcpAgentInput,
+) -> Result<crate::acp::CustomAcpHandshakeResult, String> {
+    state.acp.test_custom_acp_agent(&input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn add_custom_acp_agent(
+    state: State<'_, AppState>,
+    input: crate::acp::CustomAcpAgentInput,
+) -> Result<ExternalRuntimeStatus, String> {
+    state.acp.add_custom_acp_agent(&state, &input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_custom_acp_agent(
+    state: State<'_, AppState>,
+    runtime_id: String,
+) -> Result<Vec<ExternalRuntimeStatus>, String> {
+    state.acp.remove_custom_acp_agent(&state, &runtime_id).await
+}
+
 pub(crate) async fn update_lsp_config_impl(
     state: &AppState,
     config: LspConfig,
@@ -4636,10 +4663,11 @@ mod tests {
     async fn external_runtime_cached_models_surface_in_catalog_and_drop_on_account_removal() {
         let (_dir, state) = test_state();
         let grok_desc = seri_core::find_external_runtime_by_id(seri_core::GROK_BUILD_RUNTIME_ID)
-            .expect("grok-build runtime registered");
+            .expect("grok-build runtime registered")
+            .to_owned_descriptor();
 
         let cached_grok = vec![CatalogModel {
-            provider_id: grok_desc.provider_id.to_string(),
+            provider_id: grok_desc.provider_id.clone(),
             model_id: "grok-4.7".to_string(),
             display_name: "Grok 4.7".to_string(),
             credential_kind: seri_providers::CredentialKind::Subscription,
@@ -4653,7 +4681,7 @@ mod tests {
             speed_tiers: Vec::new(),
             model_tier: seri_providers::ModelTier::default(),
         }];
-        ExternalRuntimeHub::save_cached_models_for(&state.db, grok_desc, &cached_grok);
+        ExternalRuntimeHub::save_cached_models_for(&state.db, &grok_desc, &cached_grok);
 
         let models = list_catalog_models_impl(&state, false).await.unwrap();
         assert!(models.iter().any(|m| {

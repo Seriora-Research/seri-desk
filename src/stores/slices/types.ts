@@ -49,6 +49,8 @@ import type {
   CreateScheduleInput_Deserialize,
   CredentialAccountRecord_Serialize,
   CredentialAccountsOverview,
+  CustomAcpAgentInput_Deserialize,
+  CustomAcpHandshakeResult_Serialize,
   DesktopPreferences_Deserialize,
   DesktopPreferences_Serialize,
   DiagnosticsReport_Serialize,
@@ -618,6 +620,13 @@ export interface AppActions {
     runtimeId: string,
     path: string | null,
   ) => Promise<ExternalRuntimeStatus_Serialize>;
+  testCustomAcpAgent: (
+    input: CustomAcpAgentInput_Deserialize,
+  ) => Promise<CustomAcpHandshakeResult_Serialize>;
+  addCustomAcpAgent: (
+    input: CustomAcpAgentInput_Deserialize,
+  ) => Promise<ExternalRuntimeStatus_Serialize>;
+  removeCustomAcpAgent: (runtimeId: string) => Promise<ExternalRuntimeStatus_Serialize[]>;
   refreshLspStatus: () => Promise<LspStatusOverview_Serialize | null>;
   updateLspConfig: (config: LspConfig_Deserialize) => Promise<LspStatusOverview_Serialize>;
   refreshBrowserStatus: () => Promise<BrowserRuntimeStatus_Serialize | null>;
@@ -1939,6 +1948,9 @@ export type ModelsSlice = Pick<
   | "setDefaultExternalRuntimeAccount"
   | "removeExternalRuntimeAccount"
   | "setExternalRuntimeBinaryPath"
+  | "testCustomAcpAgent"
+  | "addCustomAcpAgent"
+  | "removeCustomAcpAgent"
   | "refreshCredentialAccounts"
   | "addApiKeyAccount"
   | "testApiKeyAccount"

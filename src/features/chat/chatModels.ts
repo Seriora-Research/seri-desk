@@ -331,7 +331,10 @@ export function formatModelOptionSummary(
 function vendorFamilyKey(providerId: string): string {
   if (providerId === "codex-app-server" || providerId === "openai") return "openai";
   if (providerId === "grok-acp" || providerId === "xai") return "xai";
-  if (providerId === "antigravity-acp" || providerId === "google") return "google";
+  if (providerId === "antigravity-acp" || providerId === "gemini-acp" || providerId === "google") {
+    return "google";
+  }
+  if (providerId === "claude-cli" || providerId === "anthropic") return "anthropic";
   return providerId;
 }
 
@@ -525,13 +528,54 @@ export function effortToRequestParam(
 export const ANTIGRAVITY_ACP_PROVIDER_ID = "antigravity-acp";
 export const GROK_ACP_PROVIDER_ID = "grok-acp";
 export const CODEX_APP_SERVER_PROVIDER_ID = "codex-app-server";
+export const GEMINI_ACP_PROVIDER_ID = "gemini-acp";
+export const KIRO_ACP_PROVIDER_ID = "kiro-acp";
+export const QWEN_ACP_PROVIDER_ID = "qwen-acp";
+export const OPENCODE_ACP_PROVIDER_ID = "opencode-acp";
+export const CLAUDE_CLI_PROVIDER_ID = "claude-cli";
+export const CUSTOM_ACP_PROVIDER_PREFIX = "custom-acp:";
 
 export function isExternalRuntimeProviderId(providerId: string): boolean {
   return (
     providerId === ANTIGRAVITY_ACP_PROVIDER_ID ||
     providerId === GROK_ACP_PROVIDER_ID ||
-    providerId === CODEX_APP_SERVER_PROVIDER_ID
+    providerId === CODEX_APP_SERVER_PROVIDER_ID ||
+    providerId === GEMINI_ACP_PROVIDER_ID ||
+    providerId === KIRO_ACP_PROVIDER_ID ||
+    providerId === QWEN_ACP_PROVIDER_ID ||
+    providerId === OPENCODE_ACP_PROVIDER_ID ||
+    providerId === CLAUDE_CLI_PROVIDER_ID ||
+    providerId.startsWith(CUSTOM_ACP_PROVIDER_PREFIX)
   );
+}
+
+export function externalRuntimeSessionBadge(providerId: string | null | undefined): {
+  label: string;
+  title: string;
+} {
+  switch (providerId) {
+    case CODEX_APP_SERVER_PROVIDER_ID:
+      return { label: "Codex", title: "Powered by OpenAI Codex App-Server" };
+    case CLAUDE_CLI_PROVIDER_ID:
+      return { label: "Claude CLI", title: "Powered by official Claude Code CLI (commercial)" };
+    case GROK_ACP_PROVIDER_ID:
+      return { label: "ACP", title: "Powered by Grok Build official ACP runtime" };
+    case GEMINI_ACP_PROVIDER_ID:
+      return { label: "ACP", title: "Powered by Google Gemini CLI official ACP runtime" };
+    case KIRO_ACP_PROVIDER_ID:
+      return { label: "ACP", title: "Powered by AWS Kiro CLI official ACP runtime" };
+    case QWEN_ACP_PROVIDER_ID:
+      return { label: "ACP", title: "Powered by Qwen Code official ACP runtime" };
+    case OPENCODE_ACP_PROVIDER_ID:
+      return { label: "ACP", title: "Powered by OpenCode official ACP runtime" };
+    case ANTIGRAVITY_ACP_PROVIDER_ID:
+      return { label: "ACP", title: "Powered by Google Antigravity official ACP runtime" };
+    default:
+      if (providerId?.startsWith(CUSTOM_ACP_PROVIDER_PREFIX)) {
+        return { label: "ACP", title: "Powered by Custom ACP agent" };
+      }
+      return { label: "ACP", title: "Powered by official ACP runtime" };
+  }
 }
 
 export function isExternalRuntimeModel(model: { providerId: string }): boolean {
@@ -633,6 +677,14 @@ export function subscriptionServiceName(providerId: string): string {
   if (providerId === GROK_ACP_PROVIDER_ID || providerId === "xai") return "Grok Build";
   if (providerId === CODEX_APP_SERVER_PROVIDER_ID || providerId === "openai") return "ChatGPT";
   if (providerId === ANTIGRAVITY_ACP_PROVIDER_ID) return "Google Antigravity";
+  if (providerId === GEMINI_ACP_PROVIDER_ID) return "Google Gemini CLI";
+  if (providerId === KIRO_ACP_PROVIDER_ID) return "AWS Kiro CLI";
+  if (providerId === QWEN_ACP_PROVIDER_ID) return "Qwen Code";
+  if (providerId === OPENCODE_ACP_PROVIDER_ID) return "OpenCode";
+  if (providerId === CLAUDE_CLI_PROVIDER_ID) return "Claude Code (CLI)";
+  if (providerId.startsWith(CUSTOM_ACP_PROVIDER_PREFIX)) {
+    return providerId.slice(CUSTOM_ACP_PROVIDER_PREFIX.length);
+  }
   return shortProviderDisplayName(providerId);
 }
 
@@ -815,9 +867,11 @@ export function groupAvailableModels(
       const kindTag =
         model.providerId === CODEX_APP_SERVER_PROVIDER_ID
           ? "Codex"
-          : isExternalRuntimeProviderId(model.providerId)
-            ? "ACP"
-            : "Sub";
+          : model.providerId === CLAUDE_CLI_PROVIDER_ID
+            ? "Claude CLI"
+            : isExternalRuntimeProviderId(model.providerId)
+              ? "ACP"
+              : "Sub";
       const label = model.accountLabel ?? subscriptionServiceName(model.providerId);
       appendToGroup(
         `sub::${model.providerId}::${model.credentialId ?? "default"}`,

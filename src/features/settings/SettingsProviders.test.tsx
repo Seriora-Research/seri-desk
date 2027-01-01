@@ -38,7 +38,7 @@ async function openSettingsSection(
   } else if (section === "subscriptions") {
     await waitFor(() => {
       expect(within(modal).getByTestId("subscriptions-settings")).toBeInTheDocument();
-      expect(within(modal).getByTestId("external-runtime-codex")).toBeInTheDocument();
+      expect(store.getState().externalRuntimes.length).toBeGreaterThan(0);
     });
   } else {
     fireEvent.click(await within(modal).findByTestId("models-subtab-local"));
@@ -244,28 +244,43 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
     });
   });
 
-  it("connects official ChatGPT Codex App-Server and Grok Build ACP runtimes with multi-account profiles and surfaces them in ModelSwitcher", async () => {
+  it("connects official ChatGPT Codex App-Server, Antigravity, Claude CLI, and Custom ACP runtimes via collapsible drawer and surfaces them in ModelSwitcher", async () => {
     const { modal, store } = await openSettingsSection("subscriptions", {
       providerKeys: { google: "AIzaSyExampleKey1234567890" },
     });
 
-    const codexSection = await within(modal).findByTestId("external-runtime-codex");
-    await waitFor(() => {
-      expect(within(codexSection).getByTestId("runtime-status-codex")).toHaveTextContent(
-        "CLI not found",
-      );
-    });
-    expect(within(codexSection).getByTestId("runtime-install-hint-codex")).toHaveTextContent(
+    // When no official CLIs are installed, the primary list shows a clean empty hint and
+    // uninstalled CLIs are neatly collapsed in the secondary drawer.
+    expect(await within(modal).findByTestId("active-external-runtimes-empty")).toBeInTheDocument();
+    const drawerToggle = within(modal).getByTestId("available-official-clis-toggle");
+    expect(drawerToggle).toHaveTextContent("Add another official CLI · 8 available");
+    expect(within(modal).queryByTestId("available-official-clis-list")).not.toBeInTheDocument();
+
+    fireEvent.click(drawerToggle);
+    const availableList = await within(modal).findByTestId("available-official-clis-list");
+    expect(
+      within(availableList).getByTestId("available-runtime-row-gemini-cli"),
+    ).toBeInTheDocument();
+    expect(within(availableList).getByTestId("available-runtime-row-kiro")).toBeInTheDocument();
+    expect(
+      within(availableList).getByTestId("available-runtime-row-qwen-code"),
+    ).toBeInTheDocument();
+    expect(within(availableList).getByTestId("available-runtime-row-opencode")).toBeInTheDocument();
+    expect(
+      within(availableList).getByTestId("available-runtime-row-claude-cli"),
+    ).toBeInTheDocument();
+
+    // Set binary path for Codex -> promotes it into Active & Detected.
+    fireEvent.click(within(availableList).getByTestId("available-set-path-codex"));
+    expect(within(availableList).getByTestId("runtime-install-hint-codex")).toHaveTextContent(
       "@openai/codex",
     );
-    expect(within(codexSection).getByTestId("runtime-login-codex-default")).toBeDisabled();
-
-    fireEvent.click(within(codexSection).getByTestId("runtime-cli-toggle-codex"));
-    fireEvent.change(within(codexSection).getByTestId("runtime-binary-input-codex"), {
+    fireEvent.change(within(availableList).getByTestId("runtime-binary-input-codex"), {
       target: { value: "/usr/local/bin/codex" },
     });
-    fireEvent.click(within(codexSection).getByTestId("runtime-binary-save-codex"));
+    fireEvent.click(within(availableList).getByTestId("runtime-binary-save-codex"));
 
+    const codexSection = await within(modal).findByTestId("external-runtime-codex");
     await waitFor(() => {
       expect(within(codexSection).getByTestId("runtime-status-codex")).toHaveTextContent(
         "Sign in required",
@@ -282,7 +297,7 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
       );
     });
 
-    // Add a second isolated ChatGPT account ("Work"), sign in, set default, rename, and remove.
+    // Add a second isolated ChatGPT account ("Work"), sign in, set default, rename.
     fireEvent.click(within(codexSection).getByTestId("runtime-add-account-toggle-codex"));
     fireEvent.change(within(codexSection).getByTestId("runtime-add-account-input-codex"), {
       target: { value: "Work" },
@@ -328,16 +343,17 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
       ).toHaveTextContent("Team Pro");
     });
 
-    // Also connect Google Antigravity (single-machine login: no Add account button).
+    // Promote Google Antigravity (single-machine login: no Add account button).
+    fireEvent.click(within(modal).getByTestId("available-set-path-antigravity"));
+    fireEvent.change(within(modal).getByTestId("runtime-binary-input-antigravity"), {
+      target: { value: "/usr/local/bin/agy" },
+    });
+    fireEvent.click(within(modal).getByTestId("runtime-binary-save-antigravity"));
+
     const agySection = await within(modal).findByTestId("external-runtime-antigravity");
     expect(
       within(agySection).queryByTestId("runtime-add-account-toggle-antigravity"),
     ).not.toBeInTheDocument();
-    fireEvent.click(within(agySection).getByTestId("runtime-cli-toggle-antigravity"));
-    fireEvent.change(within(agySection).getByTestId("runtime-binary-input-antigravity"), {
-      target: { value: "/usr/local/bin/agy" },
-    });
-    fireEvent.click(within(agySection).getByTestId("runtime-binary-save-antigravity"));
     await waitFor(() => {
       expect(within(agySection).getByTestId("runtime-status-antigravity")).toHaveTextContent(
         "Sign in required",
@@ -349,6 +365,44 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
         "Connected",
       );
     });
+
+    // Promote Claude Code (CLI) and verify the Anthropic ToS legal gate notice & commercial CTA.
+    fireEvent.click(within(modal).getByTestId("available-set-path-claude-cli"));
+    fireEvent.change(within(modal).getByTestId("runtime-binary-input-claude-cli"), {
+      target: { value: "/usr/local/bin/claude" },
+    });
+    fireEvent.click(within(modal).getByTestId("runtime-binary-save-claude-cli"));
+
+    const claudeSection = await within(modal).findByTestId("external-runtime-claude-cli");
+    expect(within(claudeSection).getByTestId("runtime-legal-notice-claude-cli")).toHaveTextContent(
+      "Anthropic Terms of Service",
+    );
+    expect(within(claudeSection).getByTestId("runtime-login-claude-cli-default")).toHaveTextContent(
+      "Verify commercial auth",
+    );
+
+    // Register a Custom ACP Agent via handshake test + save.
+    fireEvent.click(within(modal).getByTestId("add-custom-acp-toggle"));
+    fireEvent.change(within(modal).getByTestId("custom-acp-name-input"), {
+      target: { value: "Goose" },
+    });
+    fireEvent.change(within(modal).getByTestId("custom-acp-command-input"), {
+      target: { value: "/usr/local/bin/goose" },
+    });
+    fireEvent.change(within(modal).getByTestId("custom-acp-env-input"), {
+      target: { value: "GOOSE_HOME" },
+    });
+    fireEvent.click(within(modal).getByTestId("custom-acp-test-btn"));
+    await waitFor(() => {
+      expect(within(modal).getByTestId("custom-acp-handshake-result")).toHaveTextContent(
+        "ACP handshake succeeded",
+      );
+    });
+    fireEvent.click(within(modal).getByTestId("custom-acp-save-btn"));
+    const gooseSection = await within(modal).findByTestId("external-runtime-custom-acp:goose");
+    expect(
+      within(gooseSection).getByTestId("runtime-add-account-toggle-custom-acp:goose"),
+    ).toBeInTheDocument();
 
     // Close Settings and verify both Codex accounts and Antigravity appear distinctly in ModelSwitcher.
     fireEvent.keyDown(window, { key: "Escape" });

@@ -759,6 +759,23 @@ async fn dispatch_remote_rpc(
         "get_lsp_status" => to_json(state.lsp.status().await),
         "get_browser_runtime_status" => to_json(state.browser.status().await),
         "list_external_runtimes" => to_json(state.acp.list_statuses(&state.db).await),
+        "test_custom_acp_agent" => {
+            let input: crate::acp::CustomAcpAgentInput = req_field(&params, "input")?;
+            to_json(state.acp.test_custom_acp_agent(&input).await?)
+        }
+        "add_custom_acp_agent" => {
+            let input: crate::acp::CustomAcpAgentInput = req_field(&params, "input")?;
+            to_json(state.acp.add_custom_acp_agent(&state, &input).await?)
+        }
+        "remove_custom_acp_agent" => {
+            let runtime_id: String = req_field(&params, "runtimeId")?;
+            to_json(
+                state
+                    .acp
+                    .remove_custom_acp_agent(&state, &runtime_id)
+                    .await?,
+            )
+        }
         "get_voice_config" => to_json(crate::voice::get_voice_config_impl(&state).await?),
         "get_voice_session_state" => {
             to_json(crate::voice::get_voice_session_state_impl(&state).await)

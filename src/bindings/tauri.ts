@@ -152,6 +152,9 @@ export const commands = {
 	setDefaultExternalRuntimeAccount: (runtimeId: string, accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize>("set_default_external_runtime_account", { runtimeId, accountId }, options),
 	removeExternalRuntimeAccount: (runtimeId: string, accountId: string, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize>("remove_external_runtime_account", { runtimeId, accountId }, options),
 	setExternalRuntimeBinaryPath: (runtimeId: string, path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize>("set_external_runtime_binary_path", { runtimeId, path }, options),
+	testCustomAcpAgent: (input: CustomAcpAgentInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CustomAcpHandshakeResult_Serialize>("test_custom_acp_agent", { input }, options),
+	addCustomAcpAgent: (input: CustomAcpAgentInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize>("add_custom_acp_agent", { input }, options),
+	removeCustomAcpAgent: (runtimeId: string, options?: InvokeOptions) => __TAURI_INVOKE<ExternalRuntimeStatus_Serialize[]>("remove_custom_acp_agent", { runtimeId }, options),
 	getLspStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LspStatusOverview_Serialize>("get_lsp_status", undefined, options),
 	updateLspConfig: (config: LspConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LspStatusOverview_Serialize>("update_lsp_config", { config }, options),
 	getBrowserRuntimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BrowserRuntimeStatus_Serialize>("get_browser_runtime_status", undefined, options),
@@ -1523,6 +1526,48 @@ export type CredentialAccountsOverview = {
 
 export type CredentialKind = "apiKey" | "subscription" | "local";
 
+export type CustomAcpAgentInput = CustomAcpAgentInput_Serialize | CustomAcpAgentInput_Deserialize;
+
+export type CustomAcpAgentInput_Deserialize = {
+	displayName: string,
+	command: string,
+	args: string[],
+	isolationEnvVar?: string | null,
+	verifyHandshake?: boolean | null,
+};
+
+export type CustomAcpAgentInput_Serialize = {
+	displayName: string,
+	command: string,
+	args: string[],
+	isolationEnvVar: string | null,
+	verifyHandshake: boolean | null,
+};
+
+export type CustomAcpHandshakeResult = CustomAcpHandshakeResult_Serialize | CustomAcpHandshakeResult_Deserialize;
+
+export type CustomAcpHandshakeResult_Deserialize = {
+	ok: boolean,
+	slug: string,
+	runtimeId: string,
+	binaryPath: string,
+	protocolVersion: number,
+	agentName?: string | null,
+	agentVersion?: string | null,
+	message: string,
+};
+
+export type CustomAcpHandshakeResult_Serialize = {
+	ok: boolean,
+	slug: string,
+	runtimeId: string,
+	binaryPath: string,
+	protocolVersion: number,
+	agentName: string | null,
+	agentVersion: string | null,
+	message: string,
+};
+
 export type CustomShellConfig = CustomShellConfig_Serialize | CustomShellConfig_Deserialize;
 
 export type CustomShellConfig_Deserialize = {
@@ -1713,7 +1758,7 @@ export type ExternalRuntimeLoginOutcome_Serialize = {
 	message: string,
 };
 
-export type ExternalRuntimeProtocol = "acp-stdio" | "codex-app-server";
+export type ExternalRuntimeProtocol = "acp-stdio" | "codex-app-server" | "claude-stream-json";
 
 export type ExternalRuntimeStatus = ExternalRuntimeStatus_Serialize | ExternalRuntimeStatus_Deserialize;
 
@@ -1726,6 +1771,10 @@ export type ExternalRuntimeStatus_Deserialize = {
 	protocolBadge: string,
 	supportsMultipleAccounts: boolean,
 	isolationEnvVar?: string | null,
+	isCustom: boolean,
+	customCommand?: string | null,
+	customArgs: string[],
+	legalNotice?: string | null,
 	binaryFound: boolean,
 	binaryPath?: string | null,
 	customBinaryPath?: string | null,
@@ -1750,6 +1799,10 @@ export type ExternalRuntimeStatus_Serialize = {
 	protocolBadge: string,
 	supportsMultipleAccounts: boolean,
 	isolationEnvVar: string | null,
+	isCustom: boolean,
+	customCommand: string | null,
+	customArgs: string[],
+	legalNotice: string | null,
 	binaryFound: boolean,
 	binaryPath: string | null,
 	customBinaryPath: string | null,

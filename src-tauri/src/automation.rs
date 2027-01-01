@@ -360,21 +360,23 @@ fn subscription_available_for_route(
     provider_id: &str,
     credential_id: Option<&str>,
 ) -> bool {
-    let Some(desc) = seri_core::find_external_runtime_by_provider_id(provider_id) else {
+    let Some(desc) =
+        crate::acp::ExternalRuntimeHub::resolve_runtime_by_provider_id(&state.db, provider_id)
+    else {
         return false;
     };
     #[cfg(test)]
-    if state.acp.has_test_connector(desc.id, credential_id) {
+    if state.acp.has_test_connector(&desc.id, credential_id) {
         return true;
     }
-    if crate::acp::ExternalRuntimeHub::resolve_binary_path(&state.db, desc)
+    if crate::acp::ExternalRuntimeHub::resolve_binary_path(&state.db, &desc)
         .ok()
         .flatten()
         .is_none()
     {
         return false;
     }
-    let profiles = crate::acp::ExternalRuntimeHub::list_profiles_for(&state.db, desc);
+    let profiles = crate::acp::ExternalRuntimeHub::list_profiles_for(&state.db, &desc);
     if let Some(cid) = credential_id.map(str::trim).filter(|s| !s.is_empty()) {
         return profiles.iter().any(|p| p.id == cid && p.authenticated);
     }
@@ -674,15 +676,15 @@ pub(crate) fn resolve_scheduled_model_route(
 
     let catalog = CatalogService::load_from_db(&state.db).map_err(|err| err.to_string())?;
 
-    for desc in seri_core::BUILTIN_EXTERNAL_RUNTIMES {
+    for desc in ExternalRuntimeHub::list_all_descriptors(&state.db) {
         if credential_available_for_route(
             state,
-            desc.provider_id,
+            &desc.provider_id,
             CredentialKind::Subscription,
             None,
         ) {
-            let default_account_id = ExternalRuntimeHub::resolve_account_id(&state.db, desc, None);
-            let cached = ExternalRuntimeHub::load_cached_models_for(&state.db, desc);
+            let default_account_id = ExternalRuntimeHub::resolve_account_id(&state.db, &desc, None);
+            let cached = ExternalRuntimeHub::load_cached_models_for(&state.db, &desc);
             if let Some(model) = cached.into_iter().next() {
                 return Ok(ScheduledModelRoute {
                     provider_id: model.provider_id,
@@ -2213,7 +2215,8 @@ async fn run_scheduled_external_runtime_turn(
     dry_run_preview: bool,
 ) -> RunOutcome {
     let cancel = turn_guard.cancel_token();
-    let Some(descriptor) = seri_core::find_external_runtime_by_provider_id(&route.provider_id)
+    let Some(descriptor) =
+        ExternalRuntimeHub::resolve_runtime_by_provider_id(&state.db, &route.provider_id)
     else {
         return RunOutcome::FailedWithKind {
             error: format!(
@@ -2225,13 +2228,13 @@ async fn run_scheduled_external_runtime_turn(
     };
     let account_id = ExternalRuntimeHub::resolve_account_id(
         &state.db,
-        descriptor,
+        &descriptor,
         route.credential_id.as_deref(),
     );
 
     let _ = state.db.update_session_route_with_credential(
         session_id,
-        descriptor.provider_id,
+        &descriptor.provider_id,
         &route.model_id,
         credential_kind_to_str(CredentialKind::Subscription),
         Some(&account_id),
@@ -2240,7 +2243,7 @@ async fn run_scheduled_external_runtime_turn(
     let _ = state.db.update_session_acp_binding(
         session_id,
         SessionRuntimeKind::Acp,
-        Some(descriptor.id),
+        Some(&descriptor.id),
         None,
     );
 
@@ -2578,7 +2581,7 @@ async fn run_scheduled_external_runtime_turn(
             }
         }
         ExternalRuntimeProtocol::AcpStdio => {
-            let slot = match state.acp.acp_slot(descriptor.id, &account_id) {
+            let slot = match state.acp.acp_slot(&state.db, &descriptor.id, &account_id) {
                 Ok(s) => s,
                 Err(error) => {
                     let kind = classify_scheduled_error(&error);
@@ -2636,7 +2639,7 @@ async fn run_scheduled_external_runtime_turn(
                 Ok(s) => s,
                 Err(err) => {
                     let error = format_acp_error(
-                        descriptor.display_name,
+                        &descriptor.display_name,
                         "session/new",
                         &err,
                         &client.stderr_tail(),
@@ -2779,7 +2782,7 @@ async fn run_scheduled_external_runtime_turn(
                 Err(AcpError::Timeout(_)) => ExternalAutoOutcome::TimedOut,
                 Err(err) => {
                     let msg = format_acp_error(
-                        descriptor.display_name,
+                        &descriptor.display_name,
                         "session/prompt",
                         &err,
                         &client.stderr_tail(),
@@ -2787,6 +2790,39 @@ async fn run_scheduled_external_runtime_turn(
                     slot.set_last_error(Some(msg.clone()));
                     ExternalAutoOutcome::Failed(msg)
                 }
+            }
+        }
+        ExternalRuntimeProtocol::ClaudeStreamJson => {
+            let combined_prompt = format!(
+                "<seri_automation_instructions>\n{system_prompt}\n</seri_automation_instructions>\n\n{}",
+                schedule.prompt
+            );
+            let cwd_path = std::path::PathBuf::from(&cwd_str);
+            match crate::mode_runner::run_claude_cli_mode_turn(
+                state,
+                &account_id,
+                &cwd_path,
+                &route.model_id,
+                &combined_prompt,
+                true,
+                timeout,
+                cancel.clone(),
+            )
+            .await
+            {
+                Ok(out) => ExternalAutoOutcome::Completed {
+                    assistant_text: out.text,
+                    tool_calls: Vec::new(),
+                    tool_results: Vec::new(),
+                    input_tokens: out.input_tokens,
+                    output_tokens: out.output_tokens,
+                },
+                Err(msg) if cancel.is_cancelled() => {
+                    let _ = msg;
+                    ExternalAutoOutcome::Cancelled
+                }
+                Err(msg) if msg.contains("timed out") => ExternalAutoOutcome::TimedOut,
+                Err(msg) => ExternalAutoOutcome::Failed(msg),
             }
         }
     };
@@ -3613,19 +3649,21 @@ mod tests {
         );
 
         // 2. CLI binary configured, but account profile is NOT authenticated -> must still fail CLOSED.
-        let desc = find_external_runtime_by_id(GROK_BUILD_RUNTIME_ID).unwrap();
+        let desc = find_external_runtime_by_id(GROK_BUILD_RUNTIME_ID)
+            .unwrap()
+            .to_owned_descriptor();
         let fake_cli = dir.path().join("grok-fake-cli.cmd");
         std::fs::write(&fake_cli, "@echo off\r\n").unwrap();
         state
             .db
             .set_setting(
-                desc.setting_binary_path_key,
+                &desc.setting_binary_path_key,
                 &serde_json::Value::String(fake_cli.to_string_lossy().into_owned()),
             )
             .unwrap();
         crate::acp::ExternalRuntimeHub::upsert_profile(
             &state.db,
-            desc,
+            &desc,
             crate::acp::ExternalRuntimeProfileRecord {
                 id: "default".to_string(),
                 runtime_id: desc.id.to_string(),
@@ -3654,10 +3692,10 @@ mod tests {
         // 3. Authenticated official runtime profile -> succeeds using Subscription (never ApiKey).
         crate::acp::ExternalRuntimeHub::upsert_profile(
             &state.db,
-            desc,
+            &desc,
             crate::acp::ExternalRuntimeProfileRecord {
                 id: "default".to_string(),
-                runtime_id: desc.id.to_string(),
+                runtime_id: desc.id.clone(),
                 label: "Personal".to_string(),
                 use_default_home: true,
                 is_default: true,
