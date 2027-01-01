@@ -481,6 +481,9 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         activeProjectId: projectId,
         activeSessionId: null,
         draftPermissionMode: null,
+        draftExecutionDeviceId: null,
+        draftIsolationMode: "local-checkout",
+        pendingEnvironmentFork: null,
         checkpointsOpen: false,
         error: null,
       });
@@ -509,11 +512,24 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     async createSession(title, targetProjectId) {
       const projectId = targetProjectId ?? get().activeProjectId;
       const draftMode = get().draftPermissionMode;
+      const draftDeviceId = get().draftExecutionDeviceId;
+      const draftIsolation = get().draftIsolationMode;
       set({ error: null });
       try {
-        const created = await client.createSession({ projectId, title: title ?? null });
+        let created = await client.createSession({ projectId, title: title ?? null });
         if (draftMode !== null) {
           await client.setSessionPermissionMode(created.id, draftMode).catch(() => null);
+        }
+        if (draftDeviceId !== null || draftIsolation !== "local-checkout") {
+          const outcome = await client
+            .updateSessionExecutionTarget(created.id, {
+              executionDeviceId: draftDeviceId,
+              isolationMode: draftIsolation,
+            })
+            .catch(() => null);
+          if (outcome && !outcome.requiresFork) {
+            created = outcome.session;
+          }
         }
         set((state) => {
           const existing = state.sessionsByProject[projectId] ?? [];
@@ -526,6 +542,9 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
             },
             activeSessionId: created.id,
             draftPermissionMode: null,
+            draftExecutionDeviceId: null,
+            draftIsolationMode: "local-checkout",
+            pendingEnvironmentFork: null,
             sessionPermissionModeBySession:
               draftMode !== null
                 ? {
@@ -1927,6 +1946,140 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         }
       } catch {
         // Best-effort UI refresh after background sync pull.
+      }
+    },
+
+    async loadExecutionEnvironments(projectId, refreshMesh = false) {
+      const resolvedProjectId = projectId ?? get().activeProjectId;
+      if (!resolvedProjectId) return null;
+      set({ executionEnvironmentsLoading: true });
+      try {
+        const view = refreshMesh
+          ? await client.refreshMeshCapabilities(resolvedProjectId)
+          : await client.getExecutionEnvironments(resolvedProjectId);
+        set((state) => ({
+          executionEnvironmentsByProject: {
+            ...state.executionEnvironmentsByProject,
+            [resolvedProjectId]: view,
+          },
+          executionEnvironmentsLoading: false,
+        }));
+        return view;
+      } catch {
+        set({ executionEnvironmentsLoading: false });
+        return null;
+      }
+    },
+
+    async setConversationExecutionTarget(deviceId, targetName) {
+      const activeSessionId = get().activeSessionId;
+      const activeProjectId = get().activeProjectId;
+      const envView = get().executionEnvironmentsByProject[activeProjectId];
+      const normalized = deviceId && envView && deviceId === envView.selfDeviceId ? null : deviceId;
+
+      if (!activeSessionId) {
+        set({
+          draftExecutionDeviceId: normalized,
+          pendingEnvironmentFork: null,
+        });
+        return null;
+      }
+
+      try {
+        const outcome = await client.updateSessionExecutionTarget(activeSessionId, {
+          executionDeviceId: normalized,
+          isolationMode: null,
+        });
+        if (outcome.requiresFork) {
+          set({
+            pendingEnvironmentFork: {
+              sessionId: activeSessionId,
+              targetDeviceId: normalized,
+              targetName: targetName ?? "target device",
+              isolationMode: null,
+              reason:
+                outcome.reason ??
+                "Fork into a sub-thread on the target device to preserve local history and /undo.",
+            },
+          });
+          return outcome;
+        }
+        upsertSessionInList(outcome.session);
+        set({ pendingEnvironmentFork: null });
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async setConversationIsolationMode(mode) {
+      const activeSessionId = get().activeSessionId;
+      if (!activeSessionId) {
+        set({ draftIsolationMode: mode });
+        return;
+      }
+      try {
+        const outcome = await client.updateSessionExecutionTarget(activeSessionId, {
+          executionDeviceId: undefined,
+          isolationMode: mode,
+        });
+        if (!outcome.requiresFork) {
+          upsertSessionInList(outcome.session);
+        }
+      } catch (err) {
+        set({ error: formatError(err) });
+      }
+    },
+
+    async confirmPendingEnvironmentFork() {
+      const pending = get().pendingEnvironmentFork;
+      if (!pending) return null;
+      try {
+        const forked = await client.forkSessionToEnvironment(
+          pending.sessionId,
+          pending.targetDeviceId,
+          pending.isolationMode,
+          null,
+        );
+        upsertSessionInList(forked);
+        set({ pendingEnvironmentFork: null });
+        await activateSession(forked.projectId, forked.id, "record");
+        return forked;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    dismissPendingEnvironmentFork() {
+      set({ pendingEnvironmentFork: null });
+    },
+
+    async switchLocalGitBranch(branch) {
+      const projectId = get().activeProjectId;
+      if (!projectId) return false;
+      try {
+        const res = await client.switchLocalGitBranch(projectId, branch);
+        set((state) => {
+          const existing = state.executionEnvironmentsByProject[projectId];
+          if (!existing) return {};
+          return {
+            executionEnvironmentsByProject: {
+              ...state.executionEnvironmentsByProject,
+              [projectId]: {
+                ...existing,
+                environments: existing.environments.map((env) =>
+                  env.isLocal ? { ...env, gitState: res.gitState } : env,
+                ),
+              },
+            },
+          };
+        });
+        return true;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return false;
       }
     },
 

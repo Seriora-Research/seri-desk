@@ -4337,6 +4337,105 @@ pub async fn remove_trusted_p2p_peer(
     crate::sync::remove_trusted_p2p_peer_impl(&state, &node_id).await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn get_execution_environments(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<crate::mesh::ExecutionEnvironmentsView, String> {
+    run_blocking(&state, move |state| {
+        crate::mesh::get_execution_environments_impl(&state, &project_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn refresh_mesh_capabilities(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<crate::mesh::ExecutionEnvironmentsView, String> {
+    crate::mesh::refresh_mesh_capabilities_impl(&state, &project_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_session_execution_target(
+    state: State<'_, AppState>,
+    session_id: String,
+    input: seri_storage::models::UpdateSessionExecutionTargetInput,
+) -> Result<crate::mesh::ExecutionTargetUpdateOutcome, String> {
+    run_blocking(&state, move |state| {
+        crate::mesh::update_session_execution_target_impl(&state, &session_id, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn fork_session_to_environment(
+    state: State<'_, AppState>,
+    session_id: String,
+    target_device_id: Option<String>,
+    isolation_mode: Option<seri_storage::models::WorkspaceIsolationMode>,
+    new_title: Option<String>,
+) -> Result<seri_storage::models::SessionSummary, String> {
+    run_blocking(&state, move |state| {
+        crate::mesh::fork_session_to_environment_impl(
+            &state,
+            &session_id,
+            target_device_id,
+            isolation_mode,
+            new_title,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn switch_local_git_branch(
+    state: State<'_, AppState>,
+    project_id: String,
+    branch: String,
+) -> Result<crate::mesh::SwitchLocalGitBranchResult, String> {
+    run_blocking(&state, move |state| {
+        crate::mesh::switch_local_git_branch_impl(&state, &project_id, &branch)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mesh_fetch_project_file(
+    state: State<'_, AppState>,
+    device_id: String,
+    project_id: String,
+    relative_path: String,
+    max_bytes: Option<u32>,
+) -> Result<seri_sync::MeshFetchedFile, String> {
+    crate::mesh::mesh_fetch_project_file_impl(
+        &state,
+        &device_id,
+        &project_id,
+        &relative_path,
+        max_bytes,
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mesh_proxy_local_model(
+    state: State<'_, AppState>,
+    device_id: String,
+    endpoint_id: Option<String>,
+    path: String,
+    body_json: String,
+) -> Result<crate::mesh::MeshProxyLocalModelResponse, String> {
+    crate::mesh::mesh_proxy_local_model_impl(&state, &device_id, endpoint_id, path, body_json).await
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

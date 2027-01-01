@@ -261,6 +261,23 @@ where
         .map_err(|err| format!("Background task failed: {err}"))?
 }
 
+pub(crate) async fn dispatch_remote_stream_rpc_public(
+    state: AppState,
+    method: String,
+    params: Value,
+    on_event: StreamEventSink,
+) -> Result<Value, String> {
+    dispatch_remote_stream_rpc(state, method, params, on_event).await
+}
+
+pub(crate) async fn dispatch_remote_rpc_public(
+    state: AppState,
+    method: String,
+    params: Value,
+) -> Result<Value, String> {
+    dispatch_remote_rpc(state, method, params).await
+}
+
 async fn dispatch_remote_stream_rpc(
     state: AppState,
     method: String,
@@ -723,6 +740,11 @@ async fn dispatch_remote_rpc(
             .await?;
             to_json(run)
         }
+        "start_persistent_run" => {
+            let input: crate::persistent::StartPersistentRunInput = req_field(&params, "input")?;
+            let run = crate::persistent::start_persistent_run_impl(&state, None, input).await?;
+            to_json(run)
+        }
         "get_swarm_run_by_session" => {
             let session_id: String = req_field(&params, "sessionId")?;
             let run = blocking(&state, move |s| {
@@ -730,6 +752,82 @@ async fn dispatch_remote_rpc(
             })
             .await?;
             to_json(run)
+        }
+        "run_swarm" => {
+            let input: crate::swarm::RunSwarmInput = req_field(&params, "input")?;
+            let run = crate::swarm::run_swarm_impl(&state, None, input).await?;
+            to_json(run)
+        }
+        "get_execution_environments" => {
+            let project_id: String = req_field(&params, "projectId")?;
+            let view = blocking(&state, move |s| {
+                crate::mesh::get_execution_environments_impl(&s, &project_id)
+            })
+            .await?;
+            to_json(view)
+        }
+        "refresh_mesh_capabilities" => {
+            let project_id: String = req_field(&params, "projectId")?;
+            let view = crate::mesh::refresh_mesh_capabilities_impl(&state, &project_id).await?;
+            to_json(view)
+        }
+        "update_session_execution_target" => {
+            let session_id: String = req_field(&params, "sessionId")?;
+            let input: seri_storage::models::UpdateSessionExecutionTargetInput =
+                req_field(&params, "input")?;
+            let outcome = blocking(&state, move |s| {
+                crate::mesh::update_session_execution_target_impl(&s, &session_id, input)
+            })
+            .await?;
+            to_json(outcome)
+        }
+        "fork_session_to_environment" => {
+            let session_id: String = req_field(&params, "sessionId")?;
+            let target_device_id: Option<String> = opt_field(&params, "targetDeviceId")?;
+            let isolation_mode: Option<seri_storage::models::WorkspaceIsolationMode> =
+                opt_field(&params, "isolationMode")?;
+            let new_title: Option<String> = opt_field(&params, "newTitle")?;
+            let forked = blocking(&state, move |s| {
+                crate::mesh::fork_session_to_environment_impl(
+                    &s,
+                    &session_id,
+                    target_device_id,
+                    isolation_mode,
+                    new_title,
+                )
+            })
+            .await?;
+            to_json(forked)
+        }
+        "mesh_fetch_project_file" => {
+            let device_id: String = req_field(&params, "deviceId")?;
+            let project_id: String = req_field(&params, "projectId")?;
+            let relative_path: String = req_field(&params, "relativePath")?;
+            let max_bytes: Option<u32> = opt_field(&params, "maxBytes")?;
+            let file = crate::mesh::mesh_fetch_project_file_impl(
+                &state,
+                &device_id,
+                &project_id,
+                &relative_path,
+                max_bytes,
+            )
+            .await?;
+            to_json(file)
+        }
+        "mesh_proxy_local_model" => {
+            let device_id: String = req_field(&params, "deviceId")?;
+            let endpoint_id: Option<String> = opt_field(&params, "endpointId")?;
+            let path: String = req_field(&params, "path")?;
+            let body_json: String = opt_field(&params, "bodyJson")?.unwrap_or_default();
+            let res = crate::mesh::mesh_proxy_local_model_impl(
+                &state,
+                &device_id,
+                endpoint_id,
+                path,
+                body_json,
+            )
+            .await?;
+            to_json(res)
         }
         "get_arena_run" => {
             let run_id: String = req_field(&params, "runId")?;

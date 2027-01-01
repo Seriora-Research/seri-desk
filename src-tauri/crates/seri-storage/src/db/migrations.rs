@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 33;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 34;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -1078,6 +1078,18 @@ CREATE INDEX IF NOT EXISTS idx_mcp_app_views_session_recent
     ON mcp_app_views(session_id, created_at_ms DESC);
 "#;
 
+pub(super) const MIGRATION_V34_SQL: &str = r#"
+ALTER TABLE sessions ADD COLUMN execution_device_id TEXT;
+ALTER TABLE sessions ADD COLUMN isolation_mode TEXT NOT NULL DEFAULT 'local-checkout'
+    CHECK (isolation_mode IN ('local-checkout', 'git-worktree', 'overlay-sandbox'));
+
+CREATE TABLE IF NOT EXISTS device_capabilities_cache (
+    device_id TEXT PRIMARY KEY NOT NULL,
+    capabilities_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1361,6 +1373,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V33_SQL)?;
         tx.pragma_update(None, "user_version", 33i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 34 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V34_SQL)?;
+        tx.pragma_update(None, "user_version", 34i64)?;
         tx.commit()?;
         migrated = true;
     }

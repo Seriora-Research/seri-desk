@@ -55,6 +55,8 @@ import {
   type DesktopPreferences_Serialize,
   type DiagnosticsReport_Serialize,
   type EnqueueChatMessageInput_Deserialize,
+  type ExecutionEnvironmentsView_Serialize,
+  type ExecutionTargetUpdateOutcome_Serialize,
   type ExternalRuntimeLoginOutcome_Serialize,
   type ExternalRuntimeStatus_Serialize,
   type GenerateSessionTitleInput_Deserialize,
@@ -82,6 +84,8 @@ import {
   type MemoryAutoWriteRecord_Serialize,
   type MemoryConsolidateOutcome,
   type MemoryContentsView_Serialize,
+  type MeshFetchedFile,
+  type MeshProxyLocalModelResponse,
   type MessageSearchHit,
   type ModelTier,
   type PairedDeviceRecord_Serialize,
@@ -142,6 +146,7 @@ import {
   type SwarmDefaultsConfig_Deserialize,
   type SwarmDefaultsConfig_Serialize,
   type SwarmRunView_Serialize,
+  type SwitchLocalGitBranchResult_Serialize,
   type SyncFolderProbe_Serialize,
   type SyncRunReport,
   type SyncStatusView_Serialize,
@@ -165,6 +170,7 @@ import {
   type UpdateRemoteConfigInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
   type UpdateSessionAgentConfigRequest_Deserialize,
+  type UpdateSessionExecutionTargetInput_Deserialize,
   type UpdateSessionMetadataInput_Deserialize,
   type UpdateSessionRouteInput_Deserialize,
   type UpdateSessionRouteResult_Serialize,
@@ -177,6 +183,7 @@ import {
   type VoiceTranscriptionResult_Serialize,
   type WebSearchConfigView_Serialize,
   type WorkspaceFilePreview,
+  type WorkspaceIsolationMode,
   type WorktreeApplyOutcome,
   type WorktreeStatusView,
 } from "../bindings/tauri";
@@ -702,6 +709,34 @@ export interface DesktopClient {
   updateTerminalConfig(
     config: TerminalToolConfig_Deserialize,
   ): Promise<TerminalToolConfig_Serialize>;
+  getExecutionEnvironments(projectId: string): Promise<ExecutionEnvironmentsView_Serialize>;
+  refreshMeshCapabilities(projectId: string): Promise<ExecutionEnvironmentsView_Serialize>;
+  updateSessionExecutionTarget(
+    sessionId: string,
+    input: UpdateSessionExecutionTargetInput_Deserialize,
+  ): Promise<ExecutionTargetUpdateOutcome_Serialize>;
+  forkSessionToEnvironment(
+    sessionId: string,
+    targetDeviceId: string | null,
+    isolationMode: WorkspaceIsolationMode | null,
+    newTitle?: string | null,
+  ): Promise<SessionSummary_Serialize>;
+  switchLocalGitBranch(
+    projectId: string,
+    branch: string,
+  ): Promise<SwitchLocalGitBranchResult_Serialize>;
+  meshFetchProjectFile(
+    deviceId: string,
+    projectId: string,
+    relativePath: string,
+    maxBytes?: number | null,
+  ): Promise<MeshFetchedFile>;
+  meshProxyLocalModel(
+    deviceId: string,
+    endpointId: string | null,
+    path: string,
+    bodyJson: string,
+  ): Promise<MeshProxyLocalModelResponse>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -1165,6 +1200,17 @@ export function createTauriClient(): DesktopClient {
     },
     getTerminalConfig: () => commands.getTerminalConfig(),
     updateTerminalConfig: (config) => commands.updateTerminalConfig(config),
+    getExecutionEnvironments: (projectId) => commands.getExecutionEnvironments(projectId),
+    refreshMeshCapabilities: (projectId) => commands.refreshMeshCapabilities(projectId),
+    updateSessionExecutionTarget: (sessionId, input) =>
+      commands.updateSessionExecutionTarget(sessionId, input),
+    forkSessionToEnvironment: (sessionId, targetDeviceId, isolationMode, newTitle = null) =>
+      commands.forkSessionToEnvironment(sessionId, targetDeviceId, isolationMode, newTitle),
+    switchLocalGitBranch: (projectId, branch) => commands.switchLocalGitBranch(projectId, branch),
+    meshFetchProjectFile: (deviceId, projectId, relativePath, maxBytes = null) =>
+      commands.meshFetchProjectFile(deviceId, projectId, relativePath, maxBytes),
+    meshProxyLocalModel: (deviceId, endpointId, path, bodyJson) =>
+      commands.meshProxyLocalModel(deviceId, endpointId, path, bodyJson),
   };
 }
 

@@ -15,9 +15,15 @@ use qrcode::QrCode;
 use serde::{Deserialize, Serialize};
 use seri_storage::secrets::{SecretKey, SecretStore};
 use specta_typescript::Number;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::SyncError;
+use crate::mesh::{
+    MeshFetchedFile, MeshRequest, MeshRequestHandler, MeshResponse, MeshStreamFrame,
+    MeshStreamSink, NodeCapabilities, MAX_MESH_FETCH_BYTES, MAX_MESH_FRAME_BYTES, SERI_MESH_ALPN,
+};
 use crate::transport::{BoxFuture, SyncTransport};
 use crate::transports::{validate_relative_key, FolderTransport};
 
@@ -185,6 +191,7 @@ pub struct IrohSyncNode {
     trusted_peers: Arc<RwLock<HashMap<EndpointId, TrustedPeerRecord>>>,
     pending_pairing: Arc<Mutex<Option<PendingComputerPairing>>>,
     on_peer_added: Arc<RwLock<Option<PeerAddedCallback>>>,
+    mesh_handler: Arc<RwLock<Option<Arc<dyn MeshRequestHandler>>>>,
     cancel: CancellationToken,
 }
 
@@ -207,7 +214,7 @@ impl IrohSyncNode {
 
         let endpoint = builder
             .secret_key(secret_key)
-            .alpns(vec![SERI_SYNC_ALPN.to_vec()])
+            .alpns(vec![SERI_SYNC_ALPN.to_vec(), SERI_MESH_ALPN.to_vec()])
             .bind()
             .await
             .map_err(|err| SyncError::Transport(format!("Failed starting P2P endpoint: {err}")))?;
@@ -226,6 +233,7 @@ impl IrohSyncNode {
             trusted_peers: Arc::new(RwLock::new(peer_map)),
             pending_pairing: Arc::new(Mutex::new(None)),
             on_peer_added: Arc::new(RwLock::new(None)),
+            mesh_handler: Arc::new(RwLock::new(None)),
             cancel: CancellationToken::new(),
         });
 
@@ -274,6 +282,259 @@ impl IrohSyncNode {
         if let Ok(mut guard) = self.on_peer_added.write() {
             *guard = Some(cb);
         }
+    }
+
+    pub fn set_mesh_handler(&self, handler: Arc<dyn MeshRequestHandler>) {
+        if let Ok(mut guard) = self.mesh_handler.write() {
+            *guard = Some(handler);
+        }
+    }
+
+    fn mesh_handler(&self) -> Option<Arc<dyn MeshRequestHandler>> {
+        self.mesh_handler.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn get_trusted_peer(&self, node_id: &str) -> Option<TrustedPeerRecord> {
+        let id = EndpointId::from_str(node_id.trim()).ok()?;
+        self.trusted_peers
+            .read()
+            .ok()
+            .and_then(|g| g.get(&id).cloned())
+    }
+
+    pub async fn mesh_get_capabilities(
+        &self,
+        peer: &TrustedPeerRecord,
+        project_id: Option<String>,
+    ) -> Result<NodeCapabilities, SyncError> {
+        let addr = peer.to_endpoint_addr()?;
+        match self
+            .send_mesh_rpc(addr, &MeshRequest::GetCapabilities { project_id })
+            .await?
+        {
+            MeshResponse::Capabilities { capabilities } => Ok(capabilities),
+            MeshResponse::Unauthorized => Err(SyncError::SecurityRejected(
+                "Peer rejected capabilities request (not trusted).".to_string(),
+            )),
+            MeshResponse::Error { message } => Err(SyncError::Transport(message)),
+            _ => Err(SyncError::Transport(
+                "Unexpected mesh capabilities response.".to_string(),
+            )),
+        }
+    }
+
+    pub async fn mesh_sync_flush(&self, peer: &TrustedPeerRecord) -> Result<i64, SyncError> {
+        let addr = peer.to_endpoint_addr()?;
+        match self.send_mesh_rpc(addr, &MeshRequest::SyncFlush).await? {
+            MeshResponse::SyncFlushed { synced_at_ms } => Ok(synced_at_ms),
+            MeshResponse::Unauthorized => Err(SyncError::SecurityRejected(
+                "Peer rejected sync barrier request.".to_string(),
+            )),
+            MeshResponse::Error { message } => Err(SyncError::Transport(message)),
+            _ => Err(SyncError::Transport(
+                "Unexpected mesh sync flush response.".to_string(),
+            )),
+        }
+    }
+
+    pub async fn mesh_call_rpc(
+        &self,
+        peer: &TrustedPeerRecord,
+        method: String,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, SyncError> {
+        let addr = peer.to_endpoint_addr()?;
+        match self
+            .send_mesh_rpc(addr, &MeshRequest::Rpc { method, params })
+            .await?
+        {
+            MeshResponse::RpcResult {
+                ok: true, result, ..
+            } => Ok(result.unwrap_or(serde_json::Value::Null)),
+            MeshResponse::RpcResult {
+                ok: false, error, ..
+            } => Err(SyncError::Transport(
+                error.unwrap_or_else(|| "Remote mesh RPC failed.".to_string()),
+            )),
+            MeshResponse::Unauthorized => Err(SyncError::SecurityRejected(
+                "Peer rejected RPC request (not trusted).".to_string(),
+            )),
+            MeshResponse::Error { message } => Err(SyncError::Transport(message)),
+            _ => Err(SyncError::Transport(
+                "Unexpected mesh RPC response.".to_string(),
+            )),
+        }
+    }
+
+    pub async fn mesh_stream_rpc(
+        &self,
+        peer: &TrustedPeerRecord,
+        method: String,
+        params: serde_json::Value,
+        on_event: MeshStreamSink,
+    ) -> Result<serde_json::Value, SyncError> {
+        let addr = peer.to_endpoint_addr()?;
+        let conn = tokio::time::timeout(DIAL_TIMEOUT, self.endpoint.connect(addr, SERI_MESH_ALPN))
+            .await
+            .map_err(|_| SyncError::Transport("Timed out reaching peer computer.".to_string()))?
+            .map_err(|err| SyncError::Transport(format!("Peer mesh connection failed: {err}")))?;
+
+        let (mut send, recv) = conn
+            .open_bi()
+            .await
+            .map_err(|err| SyncError::Transport(format!("Peer mesh stream open failed: {err}")))?;
+
+        let req = MeshRequest::StreamRpc { method, params };
+        let req_bytes =
+            serde_json::to_vec(&req).map_err(|err| SyncError::Transport(err.to_string()))?;
+        send.write_all(&req_bytes)
+            .await
+            .map_err(|err| SyncError::Transport(format!("Peer mesh write failed: {err}")))?;
+        send.finish()
+            .map_err(|err| SyncError::Transport(format!("Peer mesh finish failed: {err}")))?;
+
+        let mut reader = BufReader::new(recv);
+        let mut line = String::new();
+        let mut final_result: Option<Result<serde_json::Value, SyncError>> = None;
+
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line).await.map_err(|err| {
+                SyncError::Transport(format!("Peer mesh stream read failed: {err}"))
+            })?;
+            if read == 0 {
+                break;
+            }
+            if line.len() > MAX_MESH_FRAME_BYTES {
+                conn.close(1u32.into(), b"frame-too-large");
+                return Err(SyncError::Transport(
+                    "Mesh stream frame exceeded maximum size.".to_string(),
+                ));
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let frame: MeshStreamFrame = serde_json::from_str(trimmed)
+                .map_err(|err| SyncError::Transport(format!("Invalid mesh stream frame: {err}")))?;
+            match frame {
+                MeshStreamFrame::Event { payload } => {
+                    on_event(payload);
+                }
+                MeshStreamFrame::Done { ok, result, error } => {
+                    final_result = Some(if ok {
+                        Ok(result.unwrap_or(serde_json::Value::Null))
+                    } else {
+                        Err(SyncError::Transport(error.unwrap_or_else(|| {
+                            "Remote mesh stream failed.".to_string()
+                        })))
+                    });
+                    break;
+                }
+            }
+        }
+
+        conn.close(0u32.into(), b"done");
+        final_result.unwrap_or_else(|| {
+            Err(SyncError::Transport(
+                "Peer closed mesh stream before completion.".to_string(),
+            ))
+        })
+    }
+
+    pub async fn mesh_proxy_local_model(
+        &self,
+        peer: &TrustedPeerRecord,
+        endpoint_id: Option<String>,
+        path: String,
+        body_json: serde_json::Value,
+    ) -> Result<(u16, serde_json::Value), SyncError> {
+        let addr = peer.to_endpoint_addr()?;
+        match self
+            .send_mesh_rpc(
+                addr,
+                &MeshRequest::ProxyLocalModel {
+                    endpoint_id,
+                    path,
+                    body_json,
+                },
+            )
+            .await?
+        {
+            MeshResponse::ProxyLocalModelResult { status, body_json } => Ok((status, body_json)),
+            MeshResponse::Unauthorized => Err(SyncError::SecurityRejected(
+                "Peer rejected local model proxy request.".to_string(),
+            )),
+            MeshResponse::Error { message } => Err(SyncError::Transport(message)),
+            _ => Err(SyncError::Transport(
+                "Unexpected mesh proxy response.".to_string(),
+            )),
+        }
+    }
+
+    pub async fn mesh_fetch_project_file(
+        &self,
+        peer: &TrustedPeerRecord,
+        project_id: String,
+        relative_path: String,
+        max_bytes: Option<u32>,
+    ) -> Result<MeshFetchedFile, SyncError> {
+        let addr = peer.to_endpoint_addr()?;
+        match self
+            .send_mesh_rpc(
+                addr,
+                &MeshRequest::FetchProjectFile {
+                    project_id,
+                    relative_path,
+                    max_bytes,
+                },
+            )
+            .await?
+        {
+            MeshResponse::ProjectFile { file } => Ok(file),
+            MeshResponse::Unauthorized => Err(SyncError::SecurityRejected(
+                "Peer rejected file fetch request.".to_string(),
+            )),
+            MeshResponse::Error { message } => Err(SyncError::Transport(message)),
+            _ => Err(SyncError::Transport(
+                "Unexpected mesh file fetch response.".to_string(),
+            )),
+        }
+    }
+
+    async fn send_mesh_rpc(
+        &self,
+        addr: EndpointAddr,
+        request: &MeshRequest,
+    ) -> Result<MeshResponse, SyncError> {
+        let conn = tokio::time::timeout(DIAL_TIMEOUT, self.endpoint.connect(addr, SERI_MESH_ALPN))
+            .await
+            .map_err(|_| SyncError::Transport("Timed out reaching peer computer.".to_string()))?
+            .map_err(|err| SyncError::Transport(format!("Peer mesh connection failed: {err}")))?;
+
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|err| SyncError::Transport(format!("Peer mesh stream open failed: {err}")))?;
+
+        let req_bytes =
+            serde_json::to_vec(request).map_err(|err| SyncError::Transport(err.to_string()))?;
+        send.write_all(&req_bytes)
+            .await
+            .map_err(|err| SyncError::Transport(format!("Peer mesh write failed: {err}")))?;
+        send.finish()
+            .map_err(|err| SyncError::Transport(format!("Peer mesh finish failed: {err}")))?;
+
+        let resp_bytes = recv
+            .read_to_end(MAX_MESH_FRAME_BYTES)
+            .await
+            .map_err(|err| SyncError::Transport(format!("Peer mesh read failed: {err}")))?;
+
+        let response: MeshResponse = serde_json::from_slice(&resp_bytes)
+            .map_err(|err| SyncError::Transport(format!("Invalid mesh response: {err}")))?;
+
+        conn.close(0u32.into(), b"done");
+        Ok(response)
     }
 
     pub fn list_trusted_peers(&self) -> Vec<TrustedPeerRecord> {
@@ -460,6 +721,10 @@ impl IrohSyncNode {
                     return;
                 };
                 let remote_id = conn.remote_id();
+                if conn.alpn() == SERI_MESH_ALPN {
+                    this.handle_mesh_connection(conn, remote_id).await;
+                    return;
+                }
                 while let Ok((mut send, mut recv)) = conn.accept_bi().await {
                     let Ok(req_bytes) = recv.read_to_end(MAX_FRAME_BYTES).await else {
                         break;
@@ -476,6 +741,215 @@ impl IrohSyncNode {
                     }
                 }
             });
+        }
+    }
+
+    async fn handle_mesh_connection(
+        &self,
+        conn: iroh::endpoint::Connection,
+        remote_id: EndpointId,
+    ) {
+        let trusted = self
+            .trusted_peers
+            .read()
+            .map(|g| g.contains_key(&remote_id))
+            .unwrap_or(false);
+
+        while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+            let Ok(req_bytes) = recv.read_to_end(MAX_MESH_FRAME_BYTES).await else {
+                break;
+            };
+            let request = match serde_json::from_slice::<MeshRequest>(&req_bytes) {
+                Ok(req) => req,
+                Err(err) => {
+                    let resp = MeshResponse::Error {
+                        message: format!("Invalid mesh request: {err}"),
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&resp) {
+                        let _ = send.write_all(&bytes).await;
+                        let _ = send.finish();
+                    }
+                    continue;
+                }
+            };
+
+            if !trusted {
+                match request {
+                    MeshRequest::StreamRpc { .. } => {
+                        let frame = MeshStreamFrame::Done {
+                            ok: false,
+                            result: None,
+                            error: Some("Unauthorized peer.".to_string()),
+                        };
+                        if let Ok(mut line) = serde_json::to_vec(&frame) {
+                            line.push(b'\n');
+                            let _ = send.write_all(&line).await;
+                            let _ = send.finish();
+                        }
+                    }
+                    _ => {
+                        if let Ok(bytes) = serde_json::to_vec(&MeshResponse::Unauthorized) {
+                            let _ = send.write_all(&bytes).await;
+                            let _ = send.finish();
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if let Ok(mut g) = self.trusted_peers.write() {
+                if let Some(peer) = g.get_mut(&remote_id) {
+                    peer.last_seen_ms = Some(now_ms());
+                }
+            }
+
+            let Some(handler) = self.mesh_handler() else {
+                match request {
+                    MeshRequest::StreamRpc { .. } => {
+                        let frame = MeshStreamFrame::Done {
+                            ok: false,
+                            result: None,
+                            error: Some("Mesh handler not initialized on peer.".to_string()),
+                        };
+                        if let Ok(mut line) = serde_json::to_vec(&frame) {
+                            line.push(b'\n');
+                            let _ = send.write_all(&line).await;
+                            let _ = send.finish();
+                        }
+                    }
+                    _ => {
+                        let resp = MeshResponse::Error {
+                            message: "Mesh handler not initialized on peer.".to_string(),
+                        };
+                        if let Ok(bytes) = serde_json::to_vec(&resp) {
+                            let _ = send.write_all(&bytes).await;
+                            let _ = send.finish();
+                        }
+                    }
+                }
+                continue;
+            };
+
+            match request {
+                MeshRequest::StreamRpc { method, params } => {
+                    let (tx, mut rx) = mpsc::unbounded_channel::<serde_json::Value>();
+                    let sink: MeshStreamSink = Arc::new(move |payload| {
+                        let _ = tx.send(payload);
+                    });
+
+                    let writer_handle = tokio::spawn(async move {
+                        while let Some(payload) = rx.recv().await {
+                            let frame = MeshStreamFrame::Event { payload };
+                            if let Ok(mut line) = serde_json::to_vec(&frame) {
+                                line.push(b'\n');
+                                if send.write_all(&line).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        send
+                    });
+
+                    let outcome = handler.start_stream_rpc(method, params, sink).await;
+                    // Drop sink inside handler so writer exits cleanly, then write final Done frame.
+                    if let Ok(mut send) = writer_handle.await {
+                        let done = match outcome {
+                            Ok(result) => MeshStreamFrame::Done {
+                                ok: true,
+                                result: Some(result),
+                                error: None,
+                            },
+                            Err(error) => MeshStreamFrame::Done {
+                                ok: false,
+                                result: None,
+                                error: Some(error),
+                            },
+                        };
+                        if let Ok(mut line) = serde_json::to_vec(&done) {
+                            line.push(b'\n');
+                            let _ = send.write_all(&line).await;
+                        }
+                        let _ = send.finish();
+                    }
+                }
+                MeshRequest::GetCapabilities { project_id } => {
+                    let resp = match handler.get_capabilities(project_id).await {
+                        Ok(capabilities) => MeshResponse::Capabilities { capabilities },
+                        Err(message) => MeshResponse::Error { message },
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&resp) {
+                        let _ = send.write_all(&bytes).await;
+                        let _ = send.finish();
+                    }
+                }
+                MeshRequest::SyncFlush => {
+                    let resp = match handler.sync_flush().await {
+                        Ok(synced_at_ms) => MeshResponse::SyncFlushed { synced_at_ms },
+                        Err(message) => MeshResponse::Error { message },
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&resp) {
+                        let _ = send.write_all(&bytes).await;
+                        let _ = send.finish();
+                    }
+                }
+                MeshRequest::Rpc { method, params } => {
+                    let resp = match handler.call_rpc(method, params).await {
+                        Ok(result) => MeshResponse::RpcResult {
+                            ok: true,
+                            result: Some(result),
+                            error: None,
+                        },
+                        Err(error) => MeshResponse::RpcResult {
+                            ok: false,
+                            result: None,
+                            error: Some(error),
+                        },
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&resp) {
+                        let _ = send.write_all(&bytes).await;
+                        let _ = send.finish();
+                    }
+                }
+                MeshRequest::ProxyLocalModel {
+                    endpoint_id,
+                    path,
+                    body_json,
+                } => {
+                    let resp = match handler
+                        .proxy_local_model(endpoint_id, path, body_json)
+                        .await
+                    {
+                        Ok((status, body_json)) => {
+                            MeshResponse::ProxyLocalModelResult { status, body_json }
+                        }
+                        Err(message) => MeshResponse::Error { message },
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&resp) {
+                        let _ = send.write_all(&bytes).await;
+                        let _ = send.finish();
+                    }
+                }
+                MeshRequest::FetchProjectFile {
+                    project_id,
+                    relative_path,
+                    max_bytes,
+                } => {
+                    let clamped = max_bytes
+                        .unwrap_or(MAX_MESH_FETCH_BYTES)
+                        .clamp(1, MAX_MESH_FETCH_BYTES);
+                    let resp = match handler
+                        .fetch_project_file(project_id, relative_path, clamped)
+                        .await
+                    {
+                        Ok(file) => MeshResponse::ProjectFile { file },
+                        Err(message) => MeshResponse::Error { message },
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&resp) {
+                        let _ = send.write_all(&bytes).await;
+                        let _ = send.finish();
+                    }
+                }
+            }
         }
     }
 
@@ -916,5 +1390,194 @@ mod tests {
         node_a.shutdown().await;
         node_b.shutdown().await;
         node_untrusted.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn iroh_mesh_capabilities_stream_and_untrusted_rejection() {
+        use crate::mesh::{MeshBoxFuture, MeshNodeRole, MeshOsKind, NodeCapabilities};
+        use seri_storage::secrets::MemorySecretStore;
+        use std::sync::Mutex as StdMutex;
+        use tempfile::TempDir;
+
+        struct FakeMeshHandler;
+
+        impl MeshRequestHandler for FakeMeshHandler {
+            fn get_capabilities(
+                &self,
+                _project_id: Option<String>,
+            ) -> MeshBoxFuture<Result<NodeCapabilities, String>> {
+                Box::pin(async {
+                    Ok(NodeCapabilities {
+                        device_id: "dev-mac-mini".to_string(),
+                        node_id: None,
+                        device_name: "Mac Mini 24/7".to_string(),
+                        os: MeshOsKind::MacOs,
+                        role: MeshNodeRole::AlwaysOnHost,
+                        online: true,
+                        on_ac_power: Some(true),
+                        battery_pct: None,
+                        gpu_summary: Some("Apple M4".to_string()),
+                        local_models: vec!["qwen3:32b".to_string()],
+                        project_git_states: Vec::new(),
+                        updated_at_ms: 1234,
+                    })
+                })
+            }
+
+            fn sync_flush(&self) -> MeshBoxFuture<Result<i64, String>> {
+                Box::pin(async { Ok(99_000) })
+            }
+
+            fn call_rpc(
+                &self,
+                method: String,
+                _params: serde_json::Value,
+            ) -> MeshBoxFuture<Result<serde_json::Value, String>> {
+                Box::pin(async move { Ok(serde_json::json!({ "echoed": method })) })
+            }
+
+            fn start_stream_rpc(
+                &self,
+                method: String,
+                _params: serde_json::Value,
+                on_event: MeshStreamSink,
+            ) -> MeshBoxFuture<Result<serde_json::Value, String>> {
+                Box::pin(async move {
+                    on_event(serde_json::json!({ "type": "delta", "text": "hello " }));
+                    on_event(serde_json::json!({ "type": "delta", "text": "mesh" }));
+                    Ok(serde_json::json!({ "doneMethod": method }))
+                })
+            }
+
+            fn proxy_local_model(
+                &self,
+                _endpoint_id: Option<String>,
+                path: String,
+                _body_json: serde_json::Value,
+            ) -> MeshBoxFuture<Result<(u16, serde_json::Value), String>> {
+                Box::pin(async move { Ok((200, serde_json::json!({ "proxiedPath": path }))) })
+            }
+
+            fn fetch_project_file(
+                &self,
+                _project_id: String,
+                relative_path: String,
+                _max_bytes: u32,
+            ) -> MeshBoxFuture<Result<MeshFetchedFile, String>> {
+                Box::pin(async move {
+                    Ok(MeshFetchedFile {
+                        filename: relative_path,
+                        mime: "text/plain".to_string(),
+                        bytes_b64: URL_SAFE_NO_PAD.encode(b"hello"),
+                        sha256: "abc".to_string(),
+                        bytes: 5,
+                    })
+                })
+            }
+        }
+
+        let dir_host = TempDir::new().unwrap();
+        let dir_client = TempDir::new().unwrap();
+        let dir_stranger = TempDir::new().unwrap();
+        let secrets_host: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+        let secrets_client: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+        let secrets_stranger: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+
+        let host = IrohSyncNode::start(
+            dir_host.path().join("mirror"),
+            &secrets_host,
+            "Mac Mini 24/7".to_string(),
+            Vec::new(),
+            false,
+        )
+        .await
+        .unwrap();
+        host.set_mesh_handler(Arc::new(FakeMeshHandler));
+
+        let client = IrohSyncNode::start(
+            dir_client.path().join("mirror"),
+            &secrets_client,
+            "Laptop".to_string(),
+            Vec::new(),
+            false,
+        )
+        .await
+        .unwrap();
+
+        let stranger = IrohSyncNode::start(
+            dir_stranger.path().join("mirror"),
+            &secrets_stranger,
+            "Stranger".to_string(),
+            Vec::new(),
+            false,
+        )
+        .await
+        .unwrap();
+
+        let invite = host
+            .create_pairing_invite("vault-mesh", "recovery-code", None)
+            .unwrap();
+        let (_payload, peer_rec) = client.pair_with_invite(&invite.code, None).await.unwrap();
+
+        let caps = client.mesh_get_capabilities(&peer_rec, None).await.unwrap();
+        assert_eq!(caps.device_id, "dev-mac-mini");
+        assert_eq!(caps.local_models, vec!["qwen3:32b".to_string()]);
+
+        let flushed = client.mesh_sync_flush(&peer_rec).await.unwrap();
+        assert_eq!(flushed, 99_000);
+
+        let received = Arc::new(StdMutex::new(Vec::<serde_json::Value>::new()));
+        let recv_clone = Arc::clone(&received);
+        let done = client
+            .mesh_stream_rpc(
+                &peer_rec,
+                "send_chat_message".to_string(),
+                serde_json::json!({}),
+                Arc::new(move |ev| {
+                    recv_clone.lock().unwrap().push(ev);
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(done["doneMethod"], "send_chat_message");
+        assert_eq!(received.lock().unwrap().len(), 2);
+
+        let (status, body) = client
+            .mesh_proxy_local_model(
+                &peer_rec,
+                None,
+                "/v1/models".to_string(),
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body["proxiedPath"], "/v1/models");
+
+        let fetched = client
+            .mesh_fetch_project_file(&peer_rec, "p1".to_string(), "README.md".to_string(), None)
+            .await
+            .unwrap();
+        assert_eq!(fetched.filename, "README.md");
+
+        // Untrusted node must be rejected over SERI_MESH_ALPN!
+        let unauth_peer = TrustedPeerRecord {
+            node_id: host.node_id(),
+            name: "Mac Mini".to_string(),
+            direct_addrs: host.local_addr_parts().0,
+            relay_url: host.local_addr_parts().1,
+            host_url: None,
+            added_at_ms: 0,
+            last_seen_ms: None,
+        };
+        let err = stranger
+            .mesh_get_capabilities(&unauth_peer, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SyncError::SecurityRejected(_)));
+
+        host.shutdown().await;
+        client.shutdown().await;
+        stranger.shutdown().await;
     }
 }

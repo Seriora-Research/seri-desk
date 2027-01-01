@@ -323,6 +323,8 @@ function makeSession(
     workspaceMode: "inherit",
     worktreePath: null,
     worktreeBranch: null,
+    executionDeviceId: null,
+    isolationMode: "local-checkout",
     agentState: "idle",
     unreadMailCount: 0,
     runtimeKind: "native",

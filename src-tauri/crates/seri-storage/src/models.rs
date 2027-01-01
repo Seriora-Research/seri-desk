@@ -120,6 +120,36 @@ impl SessionWorkspaceMode {
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
 )]
 #[serde(rename_all = "kebab-case")]
+pub enum WorkspaceIsolationMode {
+    #[default]
+    LocalCheckout,
+    GitWorktree,
+    OverlaySandbox,
+}
+
+impl WorkspaceIsolationMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalCheckout => "local-checkout",
+            Self::GitWorktree => "git-worktree",
+            Self::OverlaySandbox => "overlay-sandbox",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "local-checkout" => Some(Self::LocalCheckout),
+            "git-worktree" => Some(Self::GitWorktree),
+            "overlay-sandbox" => Some(Self::OverlaySandbox),
+            _ => None,
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum SessionAgentState {
     #[default]
     Idle,
@@ -367,6 +397,10 @@ pub struct SessionSummary {
     #[serde(default)]
     pub worktree_branch: Option<String>,
     #[serde(default)]
+    pub execution_device_id: Option<String>,
+    #[serde(default)]
+    pub isolation_mode: WorkspaceIsolationMode,
+    #[serde(default)]
     pub agent_state: SessionAgentState,
     #[serde(default)]
     pub unread_mail_count: u32,
@@ -405,6 +439,25 @@ pub struct UpdateSessionMetadataInput {
     pub archived: Option<bool>,
     #[serde(default)]
     pub marked_unread: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSessionExecutionTargetInput {
+    /// Canonical device ID (`Some(None)` clears to follow current device; `None` leaves unchanged).
+    #[serde(default)]
+    pub execution_device_id: Option<Option<String>>,
+    #[serde(default)]
+    pub isolation_mode: Option<WorkspaceIsolationMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceCapabilityCacheRecord {
+    pub device_id: String,
+    pub capabilities_json: String,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -2721,6 +2774,10 @@ pub struct SyncedSessionPayload {
     pub archived: bool,
     pub marked_unread: bool,
     pub sort_order: Option<i64>,
+    #[serde(default)]
+    pub execution_device_id: Option<String>,
+    #[serde(default)]
+    pub isolation_mode: WorkspaceIsolationMode,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }

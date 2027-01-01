@@ -2,7 +2,9 @@ use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
 
 use crate::error::StorageError;
-use crate::models::{NewPairedDeviceInput, PairedDeviceRecord, PairedDeviceRole};
+use crate::models::{
+    DeviceCapabilityCacheRecord, NewPairedDeviceInput, PairedDeviceRecord, PairedDeviceRole,
+};
 use crate::redact::redact_text;
 
 use super::{now_ms, Database};
@@ -100,6 +102,91 @@ impl Database {
             last_seen_ms: Some(now),
             revoked_at_ms: None,
         })
+    }
+
+    pub fn upsert_device_capabilities_cache(
+        &self,
+        device_id: &str,
+        capabilities_json: &str,
+    ) -> Result<DeviceCapabilityCacheRecord, StorageError> {
+        let trimmed = device_id.trim();
+        if trimmed.is_empty() {
+            return Err(StorageError::InvalidInput(
+                "device_id must not be empty".to_string(),
+            ));
+        }
+        let redacted = redact_text(capabilities_json).text;
+        let now = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO device_capabilities_cache (device_id, capabilities_json, updated_at_ms)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(device_id) DO UPDATE SET
+                 capabilities_json = excluded.capabilities_json,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![trimmed, redacted, now],
+        )?;
+        Ok(DeviceCapabilityCacheRecord {
+            device_id: trimmed.to_string(),
+            capabilities_json: redacted,
+            updated_at_ms: now,
+        })
+    }
+
+    pub fn get_device_capabilities_cache(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<DeviceCapabilityCacheRecord>, StorageError> {
+        let trimmed = device_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT device_id, capabilities_json, updated_at_ms
+             FROM device_capabilities_cache
+             WHERE device_id = ?1",
+            params![trimmed],
+            |r| {
+                Ok(DeviceCapabilityCacheRecord {
+                    device_id: r.get(0)?,
+                    capabilities_json: r.get(1)?,
+                    updated_at_ms: r.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_device_capabilities_cache(
+        &self,
+    ) -> Result<Vec<DeviceCapabilityCacheRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT device_id, capabilities_json, updated_at_ms
+             FROM device_capabilities_cache
+             ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(DeviceCapabilityCacheRecord {
+                    device_id: r.get(0)?,
+                    capabilities_json: r.get(1)?,
+                    updated_at_ms: r.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_device_capabilities_cache(&self, device_id: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let removed = conn.execute(
+            "DELETE FROM device_capabilities_cache WHERE device_id = ?1",
+            params![device_id.trim()],
+        )?;
+        Ok(removed > 0)
     }
 
     pub fn list_paired_devices(

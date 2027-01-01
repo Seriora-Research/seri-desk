@@ -49,6 +49,7 @@ import {
 } from "../../stores/appStore";
 import { draftScopeKey } from "../../stores/slices/workspaceSlice";
 import { ConnectorIcon, formatIntegrationDisplayName } from "../connectors/ConnectorIcon";
+import { ComposerEnvironmentBar } from "./ComposerEnvironmentBar";
 import { ComposerVoiceBar, ComposerVoiceErrorBar } from "./ComposerVoiceBar";
 import { MAX_IMAGE_BYTES, type SelectedModel } from "./chatModels";
 import { ModelSwitcher } from "./ModelSwitcher";
@@ -1979,92 +1980,95 @@ export const ChatComposer = memo(function ChatComposer() {
   const hasAttachments = attachments.length + pendingDraftImages.length > 0;
 
   return (
-    <form
-      onSubmit={handleFormSubmit}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      className={`relative rounded-[12px] transition-shadow ${
-        dragging
-          ? "bg-[var(--ds-bg-recessed)] shadow-[var(--ds-shadow-border-medium)]"
-          : "bg-[var(--ds-bg-elevated)] focus-within:shadow-[var(--ds-shadow-border-hover)]"
-      }`}
-    >
-      {activeSession && (
-        <ComposerIntegrationRail
-          activeSession={activeSession}
-          integrationParent={integrationParent}
-          connectorDisplayName={activeConnectorDisplayName}
-          onSelectSession={selectSession}
-          onToggleScopedTools={handleToggleScopedTools}
-          onChangeWatchInterval={handleChangeWatchInterval}
-          onInheritParentRoute={handleInheritParentRoute}
+    <div className="w-full">
+      <ComposerEnvironmentBar disabled={turnActive} />
+      <form
+        onSubmit={handleFormSubmit}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={`relative rounded-[12px] transition-shadow ${
+          dragging
+            ? "bg-[var(--ds-bg-recessed)] shadow-[var(--ds-shadow-border-medium)]"
+            : "bg-[var(--ds-bg-elevated)] focus-within:shadow-[var(--ds-shadow-border-hover)]"
+        }`}
+      >
+        {activeSession && (
+          <ComposerIntegrationRail
+            activeSession={activeSession}
+            integrationParent={integrationParent}
+            connectorDisplayName={activeConnectorDisplayName}
+            onSelectSession={selectSession}
+            onToggleScopedTools={handleToggleScopedTools}
+            onChangeWatchInterval={handleChangeWatchInterval}
+            onInheritParentRoute={handleInheritParentRoute}
+          />
+        )}
+
+        {mailSentNotice && (
+          <div
+            data-testid="composer-mail-sent-notice"
+            className="px-3.5 pt-2 font-mono text-[11px] text-[var(--ds-success-text)]"
+          >
+            {mailSentNotice}
+          </div>
+        )}
+
+        <ComposerAttachmentsStrip
+          attachments={attachments}
+          pendingDraftImages={pendingDraftImages}
+          attachmentError={attachmentError}
+          onRemoveAttachment={handleRemoveAttachment}
+          onRemovePendingImage={handleRemovePendingImage}
         />
-      )}
 
-      {mailSentNotice && (
-        <div
-          data-testid="composer-mail-sent-notice"
-          className="px-3.5 pt-2 font-mono text-[11px] text-[var(--ds-success-text)]"
-        >
-          {mailSentNotice}
-        </div>
-      )}
-
-      <ComposerAttachmentsStrip
-        attachments={attachments}
-        pendingDraftImages={pendingDraftImages}
-        attachmentError={attachmentError}
-        onRemoveAttachment={handleRemoveAttachment}
-        onRemovePendingImage={handleRemovePendingImage}
-      />
-
-      <ComposerDraftSection
-        activeProjectId={activeProjectId}
-        activeSessionId={activeSessionId}
-        turnActive={turnActive}
-        activeSessionAgentWorking={activeSessionAgentWorking}
-        selectedModel={selectedModel}
-        selectedEffort={selectedEffort}
-        planMode={planMode}
-        activeSkills={activeSkills}
-        peerAgents={peerAgents}
-        activeArenaRunning={activeArenaRunning}
-        activeSwarmRunning={activeSwarmRunning}
-        activePersistentRunning={activePersistentRunning}
-        hasAttachments={hasAttachments}
-        composerDraftRequest={composerDraftRequest}
-        clearComposerDraftRequest={clearComposerDraftRequest}
-        getAttachments={getAttachments}
-        clearAttachments={clearAttachments}
-        onPasteImages={handleImageFiles}
-        onShowNotice={showMailSentNotice}
-        onCancelTurn={handleCancelActiveTurn}
-        leftToolbar={leftToolbar}
-        permissionSwitcher={permissionSwitcher}
-        submitRef={submitDraftRef}
-        setConversationPermissionMode={setConversationPermissionMode}
-        setPlanMode={setPlanMode}
-        togglePlanMode={togglePlanMode}
-        startNewConversation={startNewConversation}
-        setNewAgentModalOpen={setNewAgentModalOpen}
-        compactActiveSession={compactActiveSession}
-        undoLastCheckpoint={undoLastCheckpoint}
-        openEvolveModal={openEvolveModal}
-        openReflexes={openReflexes}
-        openAutomationsHub={openAutomationsHub}
-        openArena={openArena}
-        launchQuickArena={launchQuickArena}
-        openPersistent={openPersistent}
-        launchQuickPersistent={launchQuickPersistent}
-        openSwarm={openSwarm}
-        launchQuickSwarm={launchQuickSwarm}
-        sendMessage={sendMessage}
-        enqueueMessage={enqueueMessage}
-        sendSessionMail={sendSessionMail}
-        getComposerDraft={getComposerDraft}
-        setComposerDraft={setComposerDraft}
-      />
-    </form>
+        <ComposerDraftSection
+          activeProjectId={activeProjectId}
+          activeSessionId={activeSessionId}
+          turnActive={turnActive}
+          activeSessionAgentWorking={activeSessionAgentWorking}
+          selectedModel={selectedModel}
+          selectedEffort={selectedEffort}
+          planMode={planMode}
+          activeSkills={activeSkills}
+          peerAgents={peerAgents}
+          activeArenaRunning={activeArenaRunning}
+          activeSwarmRunning={activeSwarmRunning}
+          activePersistentRunning={activePersistentRunning}
+          hasAttachments={hasAttachments}
+          composerDraftRequest={composerDraftRequest}
+          clearComposerDraftRequest={clearComposerDraftRequest}
+          getAttachments={getAttachments}
+          clearAttachments={clearAttachments}
+          onPasteImages={handleImageFiles}
+          onShowNotice={showMailSentNotice}
+          onCancelTurn={handleCancelActiveTurn}
+          leftToolbar={leftToolbar}
+          permissionSwitcher={permissionSwitcher}
+          submitRef={submitDraftRef}
+          setConversationPermissionMode={setConversationPermissionMode}
+          setPlanMode={setPlanMode}
+          togglePlanMode={togglePlanMode}
+          startNewConversation={startNewConversation}
+          setNewAgentModalOpen={setNewAgentModalOpen}
+          compactActiveSession={compactActiveSession}
+          undoLastCheckpoint={undoLastCheckpoint}
+          openEvolveModal={openEvolveModal}
+          openReflexes={openReflexes}
+          openAutomationsHub={openAutomationsHub}
+          openArena={openArena}
+          launchQuickArena={launchQuickArena}
+          openPersistent={openPersistent}
+          launchQuickPersistent={launchQuickPersistent}
+          openSwarm={openSwarm}
+          launchQuickSwarm={launchQuickSwarm}
+          sendMessage={sendMessage}
+          enqueueMessage={enqueueMessage}
+          sendSessionMail={sendSessionMail}
+          getComposerDraft={getComposerDraft}
+          setComposerDraft={setComposerDraft}
+        />
+      </form>
+    </div>
   );
 });
