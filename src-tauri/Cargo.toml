@@ -95,6 +95,7 @@ path = "src/bin/seri-daemon.rs"
 tauri-build.workspace = true
 
 [dependencies]
+axum.workspace = true
 base64.workspace = true
 blake3.workspace = true
 chrono.workspace = true

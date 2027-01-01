@@ -37,7 +37,8 @@ pub use acp::{
 pub use coalescer::{DeltaCoalescer, DeltaCoalescerHandle, DEFAULT_DELTA_COALESCE_WINDOW};
 pub use codex_app_server::{
     CodexAccountInfo, CodexAppServerClient, CodexApprovalDecision, CodexApprovalKind,
-    CodexApprovalPolicy, CodexApprovalRequest, CodexApprovalResponder, CodexClientInfo, CodexError,
+    CodexApprovalPolicy, CodexApprovalRequest, CodexApprovalResponder, CodexClientInfo,
+    CodexDynamicToolCallRequest, CodexDynamicToolCallResponder, CodexDynamicToolSpec, CodexError,
     CodexInboundEvent, CodexInitializeResult, CodexInputBlock, CodexLoginStartResult,
     CodexModelInfo, CodexModelListPage, CodexPlanEntry, CodexSandboxMode, CodexThreadHandle,
     CodexThreadStartParams, CodexTurnHandle, CodexTurnStartParams, DEFAULT_CODEX_REQUEST_TIMEOUT,

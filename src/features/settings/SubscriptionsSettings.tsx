@@ -32,7 +32,7 @@ function runtimeSubtitle(runtime: ExternalRuntimeStatus_Serialize): string {
   if (runtime.version) {
     const clean = runtime.version
       .trim()
-      .replace(/^(codex|grok|agy|cursor-agent|agent)\s+/i, "")
+      .replace(/^(codex-cli|codex|grok-cli|grok|agy|cursor-agent|agent)\s+/i, "")
       .replace(/^v/i, "");
     parts.push(`CLI v${clean}`);
   }

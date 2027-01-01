@@ -311,13 +311,34 @@ impl CodexSandboxMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexDynamicToolSpec {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+impl CodexDynamicToolSpec {
+    pub fn to_rpc_value(&self) -> Value {
+        json!({
+            "type": "function",
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct CodexThreadStartParams {
     pub cwd: String,
     pub model: Option<String>,
     pub approval_policy: CodexApprovalPolicy,
     pub sandbox: CodexSandboxMode,
     pub ephemeral: bool,
+    pub developer_instructions: Option<String>,
+    pub dynamic_tools: Vec<CodexDynamicToolSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -518,4 +539,62 @@ impl CodexApprovalDecision {
 pub struct CodexPlanEntry {
     pub step: String,
     pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodexDynamicToolCallRequest {
+    pub rpc_id: Value,
+    pub call_id: String,
+    pub thread_id: String,
+    pub turn_id: String,
+    pub tool: String,
+    pub arguments: Value,
+}
+
+impl CodexDynamicToolCallRequest {
+    pub fn from_rpc_params(rpc_id: Value, params: &Value) -> Result<Self, CodexError> {
+        let obj = params.as_object().ok_or_else(|| {
+            CodexError::Protocol("item/tool/call params must be an object".to_string())
+        })?;
+        let call_id = obj
+            .get("callId")
+            .or_else(|| obj.get("call_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                CodexError::Protocol("item/tool/call params missing callId".to_string())
+            })?
+            .to_string();
+        let thread_id = obj
+            .get("threadId")
+            .or_else(|| obj.get("thread_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let turn_id = obj
+            .get("turnId")
+            .or_else(|| obj.get("turn_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let tool = obj
+            .get("tool")
+            .or_else(|| obj.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| CodexError::Protocol("item/tool/call params missing tool".to_string()))?
+            .to_string();
+        let arguments = obj.get("arguments").cloned().unwrap_or_else(|| json!({}));
+
+        Ok(Self {
+            rpc_id,
+            call_id,
+            thread_id,
+            turn_id,
+            tool,
+            arguments,
+        })
+    }
 }
