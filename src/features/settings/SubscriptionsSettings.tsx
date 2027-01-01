@@ -51,7 +51,7 @@ function runtimeSubtitle(runtime: ExternalRuntimeStatus_Serialize): string {
     const clean = runtime.version
       .trim()
       .replace(
-        /^(codex-cli|codex|grok|agy|cursor-agent|agent|gemini-cli|gemini|kiro-cli|qwen-code|qwen|opencode|claude-code|claude)\s+/i,
+        /^(codex-cli|codex|grok-cli|grok|agy|cursor-agent|agent|gemini-cli|gemini|kiro-cli|qwen-code|qwen|opencode|claude-code|claude)\s+/i,
         "",
       )
       .replace(/^v/i, "");

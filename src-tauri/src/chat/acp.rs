@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -14,8 +14,9 @@ use seri_core::{
     CodexThreadStartParams, CodexTurnStartParams, ConversationArchive, DeltaCoalescerHandle,
     DoneReason, ExternalRuntimeProtocol, InterruptRequest, InterruptResponse,
     MidTurnContextSnapshot, OwnedExternalRuntimeDescriptor, PermissionDecisionKind,
-    SessionTurnGuard, TodoItem, TodoStatus, TrajectoryTurnMeta, TurnEvent,
-    TurnSteeringRegistration, DEFAULT_ACP_REQUEST_TIMEOUT, DEFAULT_CODEX_REQUEST_TIMEOUT,
+    SessionTurnGuard, TodoItem, TodoStatus, ToolCallContext, ToolExecutor, TrajectoryTurnMeta,
+    TurnEvent, TurnSteeringRegistration, DEFAULT_ACP_REQUEST_TIMEOUT,
+    DEFAULT_CODEX_REQUEST_TIMEOUT,
 };
 use seri_providers::{
     classify_model_tier, ChatMessage, ContentPart, CostReport, CostStatus, CredentialKind,
@@ -31,9 +32,15 @@ use uuid::Uuid;
 use crate::acp::{
     format_acp_error, format_codex_error, AcpSessionEvent, CodexSessionEvent, ExternalRuntimeHub,
 };
-use crate::permissions::resolve_effective_policy;
+use crate::acp_mcp_bridge::{
+    compute_tools_fingerprint, tool_definitions_to_codex_dynamic_tools,
+    tool_outcome_to_bridge_reply, AcpMcpBridge, ActiveBridgeTurn, RecordedToolEvents,
+};
+use crate::permissions::resolve_effective_policy_for_session;
 use crate::state::{AppState, SessionInterruptPayload, SESSION_INTERRUPT_REQUESTED_EVENT};
 
+use super::coordinator::SessionRouteSnapshot;
+use super::router::ExternalPlatformToolRouter;
 use super::routing::credential_kind_to_str;
 use super::{
     build_transcript_view_from_archive, build_user_message_parts, derive_session_title,
@@ -42,6 +49,48 @@ use super::{
 
 const ACP_PROMPT_DEFAULT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const ACP_TOOL_PREVIEW_MAX_CHARS: usize = 2_000;
+const THREAD_REFRESH_RECAP_MAX_MESSAGES: usize = 8;
+const THREAD_REFRESH_RECAP_MAX_CHARS_PER_MSG: usize = 600;
+
+fn build_prior_conversation_recap(messages: &[ChatMessage]) -> Option<String> {
+    if messages.len() <= 1 {
+        return None;
+    }
+    let prior = &messages[..messages.len() - 1];
+    let mut entries = Vec::new();
+    for msg in prior.iter().rev() {
+        let role = match msg.role {
+            MessageRole::User => "User",
+            MessageRole::Assistant => "Assistant",
+            _ => continue,
+        };
+        let combined: String = msg
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } if !text.trim().is_empty() => Some(text.trim()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if combined.is_empty() {
+            continue;
+        }
+        let truncated: String = combined
+            .chars()
+            .take(THREAD_REFRESH_RECAP_MAX_CHARS_PER_MSG)
+            .collect();
+        entries.push(format!("{role}: {truncated}"));
+        if entries.len() >= THREAD_REFRESH_RECAP_MAX_MESSAGES {
+            break;
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    entries.reverse();
+    Some(entries.join("\n"))
+}
 
 pub(super) fn is_acp_provider(provider_id: &str) -> bool {
     is_external_runtime_provider(provider_id)
@@ -245,53 +294,121 @@ where
 
     let cwd_path = resolve_acp_cwd(state, &session, &project)?;
     let cwd_str = cwd_path.to_string_lossy().to_string();
+    let workspace_roots: Vec<PathBuf> = if project.roots.is_empty() {
+        vec![cwd_path.clone()]
+    } else {
+        project.roots.iter().map(PathBuf::from).collect()
+    };
 
-    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
+    let effective_policy =
+        resolve_effective_policy_for_session(&state.db, &session.project_id, &session.id)?;
+
+    let emit_for_platform = on_event.clone();
+    let router_emit: Arc<dyn Fn(TurnEvent) + Send + Sync> = Arc::new(move |ev| {
+        emit_for_platform.push(ev);
+    });
+    let parent_route = SessionRouteSnapshot {
+        provider_id: descriptor.provider_id.to_string(),
+        model_id: requested_model_id.clone(),
+        credential_kind: CredentialKind::Subscription,
+        credential_id: Some(account_id.clone()),
+        reasoning_effort: input.reasoning_effort,
+    };
+    let platform_router = Arc::new(
+        ExternalPlatformToolRouter::build_for_session(
+            state,
+            &session,
+            &project,
+            &workspace_roots,
+            effective_policy.clone(),
+            input.plan_mode,
+            parent_route,
+            &origin,
+            router_emit,
+            &cancel,
+        )
+        .await?,
+    );
+    let platform_defs = platform_router.definitions();
+    let tools_fingerprint = compute_tools_fingerprint(
+        &platform_defs,
+        &format!("acp:{}:{}", effective_policy.mode.as_str(), input.plan_mode),
+    );
 
     let slot = state.acp.acp_slot(&state.db, &descriptor.id, &account_id)?;
     let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
+    let can_bridge_mcp = slot.supports_http_mcp() && !platform_defs.is_empty();
 
     let same_binding = session.acp_agent_id.as_deref() == Some(descriptor.id.as_str())
         && session.credential_id.as_deref().unwrap_or(&account_id) == account_id;
-    let acp_session_id = match session.acp_session_id.as_deref() {
-        Some(existing)
-            if same_binding && !existing.trim().is_empty() && slot.is_session_known(existing) =>
-        {
-            existing.to_string()
-        }
-        _ => {
-            let created = client
-                .session_new(
-                    AcpSessionNewParams {
-                        cwd: cwd_str,
-                        mcp_servers: Vec::new(),
-                    },
-                    DEFAULT_ACP_REQUEST_TIMEOUT,
+    let (acp_session_id, active_bridge, freshly_created_session) =
+        match session.acp_session_id.as_deref() {
+            Some(existing)
+                if same_binding
+                    && !existing.trim().is_empty()
+                    && slot.session_matches_fingerprint(existing, &tools_fingerprint) =>
+            {
+                (
+                    existing.to_string(),
+                    slot.get_session_bridge(existing),
+                    false,
                 )
-                .await
-                .map_err(|err| {
-                    let msg = format_acp_error(
-                        &descriptor.display_name,
-                        "session/new",
-                        &err,
-                        &client.stderr_tail(),
-                    );
-                    slot.set_last_error(Some(msg.clone()));
-                    msg
-                })?;
-            slot.mark_session_known(&created.session_id);
-            state
-                .db
-                .update_session_acp_binding(
-                    &session_id,
-                    SessionRuntimeKind::Acp,
-                    Some(&descriptor.id),
-                    Some(&created.session_id),
-                )
-                .map_err(|err| err.to_string())?;
-            created.session_id
-        }
-    };
+            }
+            maybe_old => {
+                if let Some(old_id) = maybe_old.filter(|s| !s.trim().is_empty()) {
+                    slot.remove_session_binding(old_id);
+                }
+                let bridge = if can_bridge_mcp {
+                    match AcpMcpBridge::start(platform_defs.clone()).await {
+                        Ok(b) => Some(b),
+                        Err(err) => {
+                            eprintln!("[seri-acp] failed to start loopback MCP bridge: {err}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let mcp_servers = bridge
+                    .as_ref()
+                    .map(|b| vec![b.acp_mcp_server_entry()])
+                    .unwrap_or_default();
+                let created = client
+                    .session_new(
+                        AcpSessionNewParams {
+                            cwd: cwd_str,
+                            mcp_servers,
+                        },
+                        DEFAULT_ACP_REQUEST_TIMEOUT,
+                    )
+                    .await
+                    .map_err(|err| {
+                        if let Some(b) = bridge.as_ref() {
+                            b.shutdown();
+                        }
+                        let msg = format_acp_error(
+                            &descriptor.display_name,
+                            "session/new",
+                            &err,
+                            &client.stderr_tail(),
+                        );
+                        slot.set_last_error(Some(msg.clone()));
+                        msg
+                    })?;
+                slot.mark_session_with_fingerprint(&created.session_id, tools_fingerprint);
+                slot.set_session_bridge(&created.session_id, bridge.clone());
+                state
+                    .db
+                    .update_session_acp_binding(
+                        &session_id,
+                        SessionRuntimeKind::Acp,
+                        Some(&descriptor.id),
+                        Some(&created.session_id),
+                    )
+                    .map_err(|err| err.to_string())?;
+                (created.session_id, bridge, true)
+            }
+        };
 
     if session.runtime_kind != SessionRuntimeKind::Acp
         || session.acp_agent_id.as_deref() != Some(descriptor.id.as_str())
@@ -345,8 +462,19 @@ where
             bg_state_acp.running_bg_task_descriptions(sid)
         }));
 
-    let mut current_prompt_blocks =
-        build_acp_prompt_blocks(state, &session_id, &trimmed_text, &input.attachment_shas)?;
+    let initial_acp_prompt_text = if freshly_created_session && active_bridge.is_some() {
+        let prior_recap = build_prior_conversation_recap(&archive.messages);
+        let instructions = platform_router.developer_instructions(prior_recap.as_deref());
+        format!("<seri_context>\n{instructions}\n</seri_context>\n\n{trimmed_text}")
+    } else {
+        trimmed_text.clone()
+    };
+    let mut current_prompt_blocks = build_acp_prompt_blocks(
+        state,
+        &session_id,
+        &initial_acp_prompt_text,
+        &input.attachment_shas,
+    )?;
 
     state.trajectories.ensure_background_writer();
     let acp_model_tier = classify_model_tier(
@@ -388,6 +516,21 @@ where
     let final_outcome = loop {
         let (_registration, mut rx) = slot.register_turn_listener(&acp_session_id);
         let step_cancel = cancel.child_token();
+        let _bridge_turn_guard = if let Some(ref bridge) = active_bridge {
+            Some(
+                bridge
+                    .attach_turn(ActiveBridgeTurn {
+                        executor: Arc::clone(&platform_router) as Arc<dyn ToolExecutor>,
+                        project_id: session.project_id.clone(),
+                        session_id: session_id.clone(),
+                        workspace_roots: workspace_roots.clone(),
+                        cancel: step_cancel.clone(),
+                    })
+                    .await,
+            )
+        } else {
+            None
+        };
         let early_steer_triggered = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         let watcher_cancel = step_cancel.clone();
@@ -637,6 +780,7 @@ where
 
         step_cancel.cancel();
         let _ = steer_watcher.await;
+        drop(_bridge_turn_guard);
         drop(_registration);
         let (assistant_text, tool_calls, tool_results) = pump_handle
             .await
@@ -955,7 +1099,13 @@ where
 
     let cwd_path = resolve_acp_cwd(state, &session, &project)?;
     let cwd_str = cwd_path.to_string_lossy().to_string();
-    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
+    let workspace_roots: Vec<PathBuf> = if project.roots.is_empty() {
+        vec![cwd_path.clone()]
+    } else {
+        project.roots.iter().map(PathBuf::from).collect()
+    };
+    let effective_policy =
+        resolve_effective_policy_for_session(&state.db, &session.project_id, &session.id)?;
 
     let is_readonly_mode = effective_policy.mode == PermissionMode::ReadOnly || input.plan_mode;
     let approval_policy = if is_readonly_mode {
@@ -974,60 +1124,60 @@ where
         CodexSandboxMode::WorkspaceWrite
     };
 
+    let emit_for_platform = on_event.clone();
+    let router_emit: Arc<dyn Fn(TurnEvent) + Send + Sync> = Arc::new(move |ev| {
+        emit_for_platform.push(ev);
+    });
+    let parent_route = SessionRouteSnapshot {
+        provider_id: descriptor.provider_id.to_string(),
+        model_id: requested_model_id.clone(),
+        credential_kind: CredentialKind::Subscription,
+        credential_id: Some(account_id.clone()),
+        reasoning_effort: input.reasoning_effort,
+    };
+    let platform_router = Arc::new(
+        ExternalPlatformToolRouter::build_for_session(
+            state,
+            &session,
+            &project,
+            &workspace_roots,
+            effective_policy.clone(),
+            input.plan_mode,
+            parent_route,
+            &origin,
+            router_emit,
+            &cancel,
+        )
+        .await?,
+    );
+    let platform_defs = platform_router.definitions();
+    let dynamic_tools = tool_definitions_to_codex_dynamic_tools(&platform_defs);
+    let tools_fingerprint = compute_tools_fingerprint(
+        &platform_defs,
+        &format!(
+            "codex:{}:{}",
+            effective_policy.mode.as_str(),
+            input.plan_mode
+        ),
+    );
+
     let slot = state.acp.codex_slot(&account_id)?;
     let client = slot.ensure_connected(&state.db, &state.data_dir).await?;
 
     let same_binding = session.acp_agent_id.as_deref() == Some(descriptor.id.as_str())
         && session.credential_id.as_deref().unwrap_or(&account_id) == account_id;
     let thread_id = match session.acp_session_id.as_deref() {
-        Some(existing) if same_binding && !existing.trim().is_empty() => {
-            if slot.is_thread_known(existing) {
-                existing.to_string()
-            } else {
-                match client
-                    .thread_resume(existing, &cwd_str, DEFAULT_CODEX_REQUEST_TIMEOUT)
-                    .await
-                {
-                    Ok(resumed) => {
-                        slot.mark_thread_known(&resumed.thread_id);
-                        resumed.thread_id
-                    }
-                    Err(_) => {
-                        let started = client
-                            .thread_start(
-                                CodexThreadStartParams {
-                                    cwd: cwd_str.clone(),
-                                    model: (!requested_model_id.is_empty())
-                                        .then(|| requested_model_id.clone()),
-                                    approval_policy,
-                                    sandbox,
-                                    ephemeral: false,
-                                },
-                                DEFAULT_CODEX_REQUEST_TIMEOUT,
-                            )
-                            .await
-                            .map_err(|err| {
-                                let msg =
-                                    format_codex_error("thread/start", &err, &client.stderr_tail());
-                                slot.set_last_error(Some(msg.clone()));
-                                msg
-                            })?;
-                        slot.mark_thread_known(&started.thread_id);
-                        state
-                            .db
-                            .update_session_acp_binding(
-                                &session_id,
-                                SessionRuntimeKind::Acp,
-                                Some(&descriptor.id),
-                                Some(&started.thread_id),
-                            )
-                            .map_err(|err| err.to_string())?;
-                        started.thread_id
-                    }
-                }
-            }
+        Some(existing)
+            if same_binding
+                && !existing.trim().is_empty()
+                && slot.thread_matches_fingerprint(existing, &tools_fingerprint) =>
+        {
+            existing.to_string()
         }
         _ => {
+            let prior_recap = build_prior_conversation_recap(&archive.messages);
+            let developer_instructions = (!dynamic_tools.is_empty())
+                .then(|| platform_router.developer_instructions(prior_recap.as_deref()));
             let started = client
                 .thread_start(
                     CodexThreadStartParams {
@@ -1036,6 +1186,8 @@ where
                         approval_policy,
                         sandbox,
                         ephemeral: false,
+                        developer_instructions,
+                        dynamic_tools: dynamic_tools.clone(),
                     },
                     DEFAULT_CODEX_REQUEST_TIMEOUT,
                 )
@@ -1045,7 +1197,7 @@ where
                     slot.set_last_error(Some(msg.clone()));
                     msg
                 })?;
-            slot.mark_thread_known(&started.thread_id);
+            slot.mark_thread_with_fingerprint(&started.thread_id, tools_fingerprint);
             state
                 .db
                 .update_session_acp_binding(
@@ -1185,6 +1337,8 @@ where
         let mut tool_names: HashMap<String, String> = HashMap::new();
         let mut finished_tools: HashSet<String> = HashSet::new();
         let mut tool_results: Vec<(String, String, bool)> = Vec::new();
+        let dynamic_records = Arc::new(StdMutex::new(RecordedToolEvents::default()));
+        let mut dynamic_tool_tasks = tokio::task::JoinSet::new();
         let mut turn_status = "completed".to_string();
         let mut turn_error: Option<String> = None;
         let deadline = tokio::time::sleep(timeout);
@@ -1362,6 +1516,64 @@ where
                             on_event.push(TurnEvent::InterruptResolved { interrupt_id });
                             let _ = responder.respond(decision);
                         }
+                        CodexSessionEvent::DynamicToolCall { request, responder } => {
+                            let call_id = request.call_id.clone();
+                            let tool_name = request.tool.clone();
+                            let raw_args = serde_json::to_string(&request.arguments)
+                                .unwrap_or_else(|_| "{}".to_string());
+                            let redacted_args = redact_text(&raw_args).text;
+                            let start_ev = TurnEvent::ToolCall {
+                                call_id: call_id.clone(),
+                                name: tool_name.clone(),
+                                arguments_json: redacted_args.clone(),
+                            };
+                            state.trajectories.record_turn_event(&trajectory_meta, &start_ev);
+                            on_event.push(start_ev);
+                            if let Ok(mut guard) = dynamic_records.lock() {
+                                guard
+                                    .calls
+                                    .push((call_id.clone(), tool_name.clone(), redacted_args));
+                            }
+
+                            let router = Arc::clone(&platform_router);
+                            let task_project_id = session.project_id.clone();
+                            let task_session_id = session_id.clone();
+                            let task_roots = workspace_roots.clone();
+                            let task_cancel = step_cancel.clone();
+                            let task_emit = on_event.clone();
+                            let task_traj = state.trajectories.clone();
+                            let task_traj_meta = trajectory_meta.clone();
+                            let task_records = Arc::clone(&dynamic_records);
+                            dynamic_tool_tasks.spawn(async move {
+                                let ctx = ToolCallContext {
+                                    project_id: task_project_id,
+                                    session_id: task_session_id,
+                                    tool_call_id: call_id.clone(),
+                                    workspace_roots: task_roots,
+                                };
+                                let outcome = router
+                                    .execute(&tool_name, &request.arguments, ctx, task_cancel)
+                                    .await;
+                                let reply = tool_outcome_to_bridge_reply(outcome);
+                                let redacted_preview = redact_text(&reply.preview).text;
+                                let preview: String = redacted_preview
+                                    .chars()
+                                    .take(ACP_TOOL_PREVIEW_MAX_CHARS)
+                                    .collect();
+                                let res_ev = TurnEvent::ToolResult {
+                                    call_id: call_id.clone(),
+                                    name: tool_name,
+                                    output_preview: preview.clone(),
+                                    is_error: reply.is_error,
+                                };
+                                task_traj.record_turn_event(&task_traj_meta, &res_ev);
+                                task_emit.push(res_ev);
+                                if let Ok(mut guard) = task_records.lock() {
+                                    guard.results.push((call_id, preview, reply.is_error));
+                                }
+                                let _ = responder.respond(reply.success, reply.text);
+                            });
+                        }
                         CodexSessionEvent::TurnCompleted {
                             turn_id: completed_turn_id,
                             status,
@@ -1396,8 +1608,15 @@ where
         }
 
         step_cancel.cancel();
+        dynamic_tool_tasks.abort_all();
+        while dynamic_tool_tasks.join_next().await.is_some() {}
         let _ = steer_watcher.await;
         drop(_registration);
+
+        if let Ok(mut guard) = dynamic_records.lock() {
+            tool_calls.append(&mut guard.calls);
+            tool_results.append(&mut guard.results);
+        }
 
         persist_acp_turn_messages(
             &mut archive,
@@ -1716,7 +1935,8 @@ where
     }
 
     let cwd_path = resolve_acp_cwd(state, &session, &project)?;
-    let effective_policy = resolve_effective_policy(&state.db, &session.project_id)?;
+    let effective_policy =
+        resolve_effective_policy_for_session(&state.db, &session.project_id, &session_id)?;
     let is_readonly_mode = effective_policy.mode == PermissionMode::ReadOnly;
 
     let same_binding = session.acp_agent_id.as_deref() == Some(descriptor.id.as_str())
@@ -3331,6 +3551,368 @@ mod tests {
             })
             .collect();
         assert!(assistant_text.contains("Codex Work verified cleanly."));
+
+        server_task.await.unwrap();
+        state.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn codex_app_server_chat_exposes_seri_platform_dynamic_tools_and_executes_item_tool_call()
+    {
+        let (_dir, state) = make_test_state();
+
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = msg.get("id").cloned();
+                match method {
+                    "initialize" => {
+                        assert_eq!(msg["params"]["capabilities"]["experimentalApi"], true);
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({ "id": id, "result": { "userAgent": "codex/0.180.0" } }),
+                        )
+                        .await;
+                    }
+                    "thread/start" => {
+                        let dyn_tools = msg["params"]["dynamicTools"]
+                            .as_array()
+                            .expect("dynamicTools must be populated");
+                        let names: Vec<&str> = dyn_tools
+                            .iter()
+                            .filter_map(|t| t.get("name").and_then(Value::as_str))
+                            .collect();
+                        assert!(names.contains(&"list_connected_integrations"));
+                        assert!(names.contains(&"attach_integration_thread"));
+                        assert!(names.contains(&"spawn_agent_session"));
+                        assert!(msg["params"]["developerInstructions"]
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("attach_integration_thread"));
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({ "id": id, "result": { "thread": { "id": "thr_tools_1" } } }),
+                        )
+                        .await;
+                    }
+                    "turn/start" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({ "id": id, "result": { "turn": { "id": "turn_tools_1" } } }),
+                        )
+                        .await;
+                        // Call Seri's coordinator tool via Codex dynamic tool RPC
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "id": 77,
+                                "method": "item/tool/call",
+                                "params": {
+                                    "callId": "call_integrations_1",
+                                    "threadId": "thr_tools_1",
+                                    "turnId": "turn_tools_1",
+                                    "tool": "list_connected_integrations",
+                                    "arguments": {}
+                                }
+                            }),
+                        )
+                        .await;
+                        let reply: Value =
+                            serde_json::from_str(&lines.next_line().await.unwrap().unwrap())
+                                .unwrap();
+                        assert_eq!(reply["id"], 77);
+                        assert_eq!(reply["result"]["success"], true);
+                        assert_eq!(reply["result"]["contentItems"][0]["type"], "inputText");
+
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "method": "item/agentMessage/delta",
+                                "params": {
+                                    "threadId": "thr_tools_1",
+                                    "turnId": "turn_tools_1",
+                                    "itemId": "msg_1",
+                                    "delta": "Checked connected Seri integrations."
+                                }
+                            }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "method": "turn/completed",
+                                "params": {
+                                    "threadId": "thr_tools_1",
+                                    "turn": { "id": "turn_tools_1", "status": "completed" },
+                                    "usage": { "inputTokens": 120, "outputTokens": 24 }
+                                }
+                            }),
+                        )
+                        .await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let cell = Arc::new(StdMutex::new(Some((client_read, client_write))));
+        state.acp.set_codex_test_connector(
+            crate::acp::DEFAULT_RUNTIME_ACCOUNT_ID,
+            Arc::new(move || {
+                let (r, w) = cell.lock().unwrap().take().unwrap();
+                Ok(seri_core::CodexAppServerClient::from_io(
+                    r,
+                    w,
+                    StderrRingBuffer::default(),
+                ))
+            }),
+        );
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: None,
+            })
+            .unwrap();
+
+        let observed_tools = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let observed_clone = Arc::clone(&observed_tools);
+
+        let transcript = execute_session_turn_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "List my integrations".to_string(),
+                provider_id: seri_core::CODEX_PROVIDER_ID.to_string(),
+                model_id: "gpt-5.4".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: None,
+                reasoning_effort: None,
+                context_window: None,
+                speed_mode: None,
+                attachment_shas: Vec::new(),
+                plan_mode: false,
+                max_duration_secs: Some(30),
+            },
+            TurnOriginMeta::default(),
+            move |ev| {
+                if let TurnEvent::ToolCall { name, .. } = ev {
+                    observed_clone.lock().unwrap().push(name);
+                }
+            },
+        )
+        .await
+        .expect("Codex turn with dynamic tools succeeded");
+
+        assert!(observed_tools
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n == "list_connected_integrations"));
+        let assistant_text: String = transcript
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                crate::chat::MessagePartView::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(assistant_text.contains("Checked connected Seri integrations."));
+
+        server_task.await.unwrap();
+        state.acp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn acp_chat_bridges_seri_tools_over_loopback_http_mcp_when_agent_supports_http() {
+        let (_dir, state) = make_test_state();
+
+        let (client_read, mut server_write) = tokio::io::duplex(64 * 1024);
+        let (server_read, client_write) = tokio::io::duplex(64 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(server_read).lines();
+            let mut bridge_url = String::new();
+            let mut bridge_auth = String::new();
+
+            while let Ok(Some(line)) = lines.next_line().await {
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                let id = msg.get("id").cloned();
+                match method {
+                    "initialize" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "protocolVersion": 1,
+                                    "agentInfo": { "name": "antigravity-mock", "version": "1.5.30" },
+                                    "agentCapabilities": {
+                                        "mcpCapabilities": { "http": true }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                    }
+                    "session/new" => {
+                        let mcp_servers = msg["params"]["mcpServers"]
+                            .as_array()
+                            .expect("mcpServers passed to ACP session/new");
+                        assert_eq!(mcp_servers.len(), 1);
+                        assert_eq!(mcp_servers[0]["type"], "http");
+                        bridge_url = mcp_servers[0]["url"].as_str().unwrap().to_string();
+                        bridge_auth = mcp_servers[0]["headers"][0]["value"]
+                            .as_str()
+                            .unwrap()
+                            .to_string();
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "sessionId": "acp-bridge-sess-1" }
+                            }),
+                        )
+                        .await;
+                    }
+                    "session/set_config_option" | "session/set_model" | "session/set_mode" => {
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                        )
+                        .await;
+                    }
+                    "session/prompt" => {
+                        // Simulate ACP agent calling Seri's loopback MCP bridge over HTTP!
+                        let http = reqwest::Client::new();
+                        let list_res: Value = http
+                            .post(&bridge_url)
+                            .header("Authorization", &bridge_auth)
+                            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+                            .send()
+                            .await
+                            .unwrap()
+                            .json()
+                            .await
+                            .unwrap();
+                        let names: Vec<&str> = list_res["result"]["tools"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(|t| t.get("name").and_then(Value::as_str))
+                            .collect();
+                        assert!(names.contains(&"list_connected_integrations"));
+
+                        let call_res: Value = http
+                            .post(&bridge_url)
+                            .header("Authorization", &bridge_auth)
+                            .json(&json!({
+                                "jsonrpc": "2.0",
+                                "id": 2,
+                                "method": "tools/call",
+                                "params": {
+                                    "name": "list_connected_integrations",
+                                    "arguments": {}
+                                }
+                            }))
+                            .send()
+                            .await
+                            .unwrap()
+                            .json()
+                            .await
+                            .unwrap();
+                        assert_eq!(call_res["result"]["isError"], false);
+
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": "acp-bridge-sess-1",
+                                    "update": {
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": { "type": "text", "text": "ACP MCP bridge worked." }
+                                    }
+                                }
+                            }),
+                        )
+                        .await;
+                        send_mock_line(
+                            &mut server_write,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        )
+                        .await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let cell = Arc::new(StdMutex::new(Some((client_read, client_write))));
+        state.acp.set_test_connector(Arc::new(move || {
+            let (r, w) = cell.lock().unwrap().take().unwrap();
+            Ok(AcpClient::from_io(r, w, StderrRingBuffer::default()))
+        }));
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: None,
+            })
+            .unwrap();
+
+        let transcript = execute_session_turn_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Check integrations".to_string(),
+                provider_id: ANTIGRAVITY_ACP_PROVIDER_ID.to_string(),
+                model_id: "gemini-3-pro".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: None,
+                reasoning_effort: None,
+                context_window: None,
+                speed_mode: None,
+                attachment_shas: Vec::new(),
+                plan_mode: false,
+                max_duration_secs: Some(30),
+            },
+            TurnOriginMeta::default(),
+            |_| {},
+        )
+        .await
+        .expect("ACP turn with HTTP MCP bridge succeeded");
+
+        let assistant_text: String = transcript
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                crate::chat::MessagePartView::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(assistant_text.contains("ACP MCP bridge worked."));
 
         server_task.await.unwrap();
         state.acp.shutdown().await;

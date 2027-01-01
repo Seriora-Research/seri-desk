@@ -10,6 +10,7 @@ use tokio::sync::Semaphore;
 const MAX_CONCURRENT_ARTIFACT_READS: usize = 16;
 
 pub mod acp;
+pub mod acp_mcp_bridge;
 pub mod arena;
 pub mod automation;
 pub mod automation_catalog;
