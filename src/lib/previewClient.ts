@@ -76,6 +76,7 @@ import type {
   PolicyEvolveProgress,
   PolicyEvolveReport_Serialize,
   PolicyOverviewView_Serialize,
+  PreviewTunnelView_Serialize,
   Project,
   ProviderKind,
   QueuedMessage,
@@ -85,6 +86,7 @@ import type {
   ReflexRecord_Serialize,
   ReflexRunRecord_Serialize,
   ReflexSuggestion,
+  RemoteAudioTranscriptionView,
   RemoteHostConfig_Serialize,
   RemoteHostStatus_Serialize,
   RemotePairingChallenge,
@@ -115,6 +117,7 @@ import type {
   SyncStatusView_Serialize,
   TerminalCreateInput_Deserialize,
   TerminalMeta_Serialize,
+  TerminalPeekSnapshot,
   TerminalStreamEvent_Deserialize,
   TerminalToolConfig_Deserialize,
   TerminalToolConfig_Serialize,
@@ -137,6 +140,7 @@ import type {
   VoiceSessionEvent_Serialize,
   VoiceSessionState,
   VoiceTranscriptionResult_Serialize,
+  WebAuthnStatusView_Serialize,
   WebSearchConfigView_Serialize,
   WorkspaceFilePreview,
   WorkspaceIsolationMode,
@@ -751,6 +755,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
 
   const compactWindowStarts = new Map<string, number>();
   const attachedImages = new Map<string, AttachedImageView>();
+  const previewTunnels = new Map<string, PreviewTunnelView_Serialize>();
   const activeTurnControllers = new Map<string, AbortController>();
   const activeTurnEventForwarders = new Map<string, (event: TurnEvent_Deserialize) => void>();
   const queuedMessagesBySession = new Map<string, QueuedMessage[]>();
@@ -10079,6 +10084,61 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async disconnectSshHost(): Promise<boolean> {
       return true;
+    },
+    async createPreviewTunnel(input): Promise<PreviewTunnelView_Serialize> {
+      if (input.targetPort < 1024) {
+        throw new Error("Preview tunnels only allow non-privileged loopback ports (1024-65535).");
+      }
+      const host = (input.targetHost ?? "127.0.0.1").trim();
+      if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost") {
+        throw new Error(`Refusing non-loopback preview tunnel target '${host}'.`);
+      }
+      const now = nextTimestamp();
+      const id = nextId("preview");
+      const listenPort = 54000 + (previewTunnels.size % 1000) + 1;
+      const view: PreviewTunnelView_Serialize = {
+        id,
+        sessionId: input.sessionId ?? null,
+        targetPort: input.targetPort,
+        listenPort,
+        label: input.label?.trim() || null,
+        previewUrls: [`http://127.0.0.1:${listenPort}/_seri_auth?ticket=preview-${id}`],
+        createdAtMs: now,
+        expiresAtMs: now + (input.ttlSeconds ?? 3600) * 1000,
+      };
+      previewTunnels.set(id, view);
+      return { ...view };
+    },
+    async listPreviewTunnels(): Promise<PreviewTunnelView_Serialize[]> {
+      return Array.from(previewTunnels.values()).map((t) => ({ ...t }));
+    },
+    async revokePreviewTunnel(tunnelId): Promise<boolean> {
+      return previewTunnels.delete(tunnelId);
+    },
+    async peekTerminalSnapshot(terminalId): Promise<TerminalPeekSnapshot> {
+      return {
+        terminalId,
+        label: "dev-server",
+        currentCwd: "/workspace",
+        activityKind: "running",
+        isSecretBlind: false,
+        text: "VITE ready in 210 ms\nLocal: http://127.0.0.1:5173/",
+        truncated: false,
+      };
+    },
+    async getWebauthnStatus(): Promise<WebAuthnStatusView_Serialize> {
+      return {
+        eligible: false,
+        rpId: null,
+        reason:
+          "WebAuthn biometric approval requires an HTTPS domain (for example Tailscale Serve *.ts.net).",
+      };
+    },
+    async transcribeRemoteAudio(): Promise<RemoteAudioTranscriptionView> {
+      return {
+        text: "Transcribed voice note from phone",
+        routeLabel: "Local · Whisper Tiny",
+      };
     },
   };
 }

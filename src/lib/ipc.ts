@@ -46,6 +46,7 @@ import {
   type ConnectorToolView,
   type CreateAgentSessionRequest_Deserialize,
   type CreateLocalEndpointInput,
+  type CreatePreviewTunnelInput_Deserialize,
   type CreateProjectInput,
   type CreateScheduleInput_Deserialize,
   type CreateSessionInput_Deserialize,
@@ -105,6 +106,7 @@ import {
   type PolicyEvolveProgress,
   type PolicyEvolveReport_Serialize,
   type PolicyOverviewView_Serialize,
+  type PreviewTunnelView_Serialize,
   type Project,
   type ProviderStatusView_Serialize,
   type QueuedMessage,
@@ -112,6 +114,7 @@ import {
   type ReflexRecord_Serialize,
   type ReflexRunRecord_Serialize,
   type ReflexSuggestion,
+  type RemoteAudioTranscriptionView,
   type RemoteHostStatus_Serialize,
   type RemotePairingChallenge,
   type RestoreOutcome,
@@ -155,6 +158,7 @@ import {
   type SyncStatusView_Serialize,
   type TerminalCreateInput_Deserialize,
   type TerminalMeta_Serialize,
+  type TerminalPeekSnapshot,
   type TerminalStreamEvent_Deserialize,
   type TerminalToolConfig_Deserialize,
   type TerminalToolConfig_Serialize,
@@ -184,6 +188,7 @@ import {
   type VoiceSessionEvent_Deserialize,
   type VoiceSessionState,
   type VoiceTranscriptionResult_Serialize,
+  type WebAuthnStatusView_Serialize,
   type WebSearchConfigView_Serialize,
   type WorkspaceFilePreview,
   type WorkspaceIsolationMode,
@@ -744,6 +749,21 @@ export interface DesktopClient {
   configureSshHost(input: ConfigureSshHostInput_Deserialize): Promise<SshHostOption_Serialize>;
   connectSshHost(hostAlias: string): Promise<SshTunnelConnectionStatus_Serialize>;
   disconnectSshHost(hostAlias: string): Promise<boolean>;
+  createPreviewTunnel(
+    input: CreatePreviewTunnelInput_Deserialize,
+  ): Promise<PreviewTunnelView_Serialize>;
+  listPreviewTunnels(): Promise<PreviewTunnelView_Serialize[]>;
+  revokePreviewTunnel(tunnelId: string): Promise<boolean>;
+  peekTerminalSnapshot(
+    terminalId: string,
+    tailLines?: number | null,
+  ): Promise<TerminalPeekSnapshot>;
+  getWebauthnStatus(): Promise<WebAuthnStatusView_Serialize>;
+  transcribeRemoteAudio(
+    audioB64: string,
+    mimeType?: string | null,
+    filename?: string | null,
+  ): Promise<RemoteAudioTranscriptionView>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -1222,6 +1242,14 @@ export function createTauriClient(): DesktopClient {
     configureSshHost: (input) => commands.configureSshHost(input),
     connectSshHost: (hostAlias) => commands.connectSshHost(hostAlias),
     disconnectSshHost: (hostAlias) => commands.disconnectSshHost(hostAlias),
+    createPreviewTunnel: (input) => commands.createPreviewTunnel(input),
+    listPreviewTunnels: () => commands.listPreviewTunnels(),
+    revokePreviewTunnel: (tunnelId) => commands.revokePreviewTunnel(tunnelId),
+    peekTerminalSnapshot: (terminalId, tailLines = null) =>
+      commands.peekTerminalSnapshot(terminalId, tailLines),
+    getWebauthnStatus: () => commands.getWebauthnStatus(),
+    transcribeRemoteAudio: (audioB64, mimeType = null, filename = null) =>
+      commands.transcribeRemoteAudio(audioB64, mimeType, filename),
   };
 }
 

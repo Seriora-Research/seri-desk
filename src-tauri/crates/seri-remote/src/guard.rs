@@ -34,6 +34,12 @@ pub const ALLOWED_REMOTE_RPC_METHODS: &[&str] = &[
     "refresh_mesh_capabilities",
     "mesh_fetch_project_file",
     "mesh_proxy_local_model",
+    "create_preview_tunnel",
+    "list_preview_tunnels",
+    "revoke_preview_tunnel",
+    "peek_terminal_snapshot",
+    "get_webauthn_status",
+    "transcribe_remote_audio",
     "mark_session_read",
     "mark_project_read",
     "mark_all_sessions_read",
@@ -212,5 +218,11 @@ mod tests {
         assert!(is_method_allowed_remotely("run_swarm"));
         assert!(is_method_allowed_remotely("mesh_fetch_project_file"));
         assert!(is_method_allowed_remotely("mesh_proxy_local_model"));
+        assert!(is_method_allowed_remotely("create_preview_tunnel"));
+        assert!(is_method_allowed_remotely("list_preview_tunnels"));
+        assert!(is_method_allowed_remotely("revoke_preview_tunnel"));
+        assert!(is_method_allowed_remotely("peek_terminal_snapshot"));
+        assert!(is_method_allowed_remotely("get_webauthn_status"));
+        assert!(is_method_allowed_remotely("transcribe_remote_audio"));
     }
 }

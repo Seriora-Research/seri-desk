@@ -4,7 +4,7 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::{
     DeviceCapabilityCacheRecord, NewPairedDeviceInput, PairedDeviceRecord, PairedDeviceRole,
-    SshHostProfileRecord,
+    PreviewTunnelRecord, SshHostProfileRecord, WebAuthnCredentialRecord,
 };
 use crate::redact::redact_text;
 
@@ -286,6 +286,104 @@ impl Database {
         let removed = conn.execute(
             "DELETE FROM ssh_host_profiles WHERE host_alias = ?1",
             params![host_alias.trim()],
+        )?;
+        Ok(removed > 0)
+    }
+
+    pub fn insert_preview_tunnel(&self, record: &PreviewTunnelRecord) -> Result<(), StorageError> {
+        let clean_label = record.label.as_deref().map(|l| redact_text(l).text);
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO preview_tunnels
+                (id, session_id, target_port, listen_port, label, created_at_ms, expires_at_ms, revoked_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                record.id,
+                record.session_id,
+                i64::from(record.target_port),
+                i64::from(record.listen_port),
+                clean_label,
+                record.created_at_ms,
+                record.expires_at_ms,
+                record.revoked_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn revoke_preview_tunnel_record(&self, tunnel_id: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let changed = conn.execute(
+            "UPDATE preview_tunnels SET revoked_at_ms = COALESCE(revoked_at_ms, ?2) WHERE id = ?1",
+            params![tunnel_id.trim(), now_ms()],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn upsert_webauthn_credential(
+        &self,
+        device_id: &str,
+        credential_id_b64: &str,
+        public_key_cose: &[u8],
+        sign_count: u32,
+    ) -> Result<WebAuthnCredentialRecord, StorageError> {
+        let now = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO webauthn_credentials
+                (device_id, credential_id_b64, public_key_cose, sign_count, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(device_id) DO UPDATE SET
+                credential_id_b64 = excluded.credential_id_b64,
+                public_key_cose = excluded.public_key_cose,
+                sign_count = excluded.sign_count",
+            params![
+                device_id.trim(),
+                credential_id_b64.trim(),
+                public_key_cose,
+                i64::from(sign_count),
+                now,
+            ],
+        )?;
+        Ok(WebAuthnCredentialRecord {
+            device_id: device_id.trim().to_string(),
+            credential_id_b64: credential_id_b64.trim().to_string(),
+            public_key_cose: public_key_cose.to_vec(),
+            sign_count,
+            created_at_ms: now,
+        })
+    }
+
+    pub fn get_webauthn_credential(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<WebAuthnCredentialRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT device_id, credential_id_b64, public_key_cose, sign_count, created_at_ms
+             FROM webauthn_credentials
+             WHERE device_id = ?1",
+            params![device_id.trim()],
+            |r| {
+                let sc: i64 = r.get(3)?;
+                Ok(WebAuthnCredentialRecord {
+                    device_id: r.get(0)?,
+                    credential_id_b64: r.get(1)?,
+                    public_key_cose: r.get(2)?,
+                    sign_count: u32::try_from(sc.max(0)).unwrap_or(u32::MAX),
+                    created_at_ms: r.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn delete_webauthn_credential(&self, device_id: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let removed = conn.execute(
+            "DELETE FROM webauthn_credentials WHERE device_id = ?1",
+            params![device_id.trim()],
         )?;
         Ok(removed > 0)
     }

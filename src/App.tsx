@@ -308,6 +308,23 @@ export function App({ store = useAppStore }: AppProps) {
     void store
       .getState()
       .bootstrap({ onShellReady: notifyStartupReady })
+      .then(() => {
+        if (typeof window === "undefined") return;
+        const params = new URLSearchParams(window.location.search);
+        const shareTitle = params.get("share_title")?.trim() ?? "";
+        const shareText = params.get("share_text")?.trim() ?? "";
+        const shareUrl = params.get("share_url")?.trim() ?? "";
+        if (shareTitle || shareText || shareUrl) {
+          const combined = [shareTitle, shareText, shareUrl].filter(Boolean).join("\n");
+          store.getState().queueComposerDraftText(combined);
+          params.delete("share_title");
+          params.delete("share_text");
+          params.delete("share_url");
+          const cleanSearch = params.toString();
+          const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ""}${window.location.hash}`;
+          window.history.replaceState({}, "", nextUrl);
+        }
+      })
       .finally(notifyStartupReady);
     return () => {
       cancelled = true;

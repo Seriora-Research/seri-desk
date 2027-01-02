@@ -46,6 +46,7 @@ import type {
   ConnectorToolView,
   CreateAgentSessionRequest_Deserialize,
   CreateLocalEndpointInput,
+  CreatePreviewTunnelInput_Deserialize,
   CreateProjectInput,
   CreateScheduleInput_Deserialize,
   CredentialAccountRecord_Serialize,
@@ -99,6 +100,7 @@ import type {
   PolicyEvolveProgress,
   PolicyEvolveReport_Serialize,
   PolicyOverviewView_Serialize,
+  PreviewTunnelView_Serialize,
   Project,
   ProviderStatusView_Serialize,
   QueuedMessage,
@@ -110,6 +112,7 @@ import type {
   ReflexRunEvent_Deserialize,
   ReflexRunRecord_Serialize,
   ReflexSuggestion,
+  RemoteAudioTranscriptionView,
   RemoteHostStatus_Serialize,
   RemotePairingChallenge,
   RestoreOutcome,
@@ -149,6 +152,7 @@ import type {
   SyncRunReport,
   SyncStatusView_Serialize,
   TerminalMeta_Serialize,
+  TerminalPeekSnapshot,
   TerminalScope,
   TerminalStreamEvent_Deserialize,
   TerminalToolConfig_Deserialize,
@@ -180,6 +184,7 @@ import type {
   VoiceSessionState,
   VoiceTranscriptionResult_Serialize,
   WakeLockChangedPayload,
+  WebAuthnStatusView_Serialize,
   WebSearchConfigView_Serialize,
   WorkspaceFilePreview,
   WorkspaceIsolationMode,
@@ -451,6 +456,9 @@ export interface AppState {
   executionEnvironmentsLoading: boolean;
   sshHosts: SshHostOption_Serialize[];
   sshHostsLoading: boolean;
+  previewTunnels: PreviewTunnelView_Serialize[];
+  previewTunnelsLoading: boolean;
+  webauthnStatus: WebAuthnStatusView_Serialize | null;
   draftExecutionDeviceId: string | null;
   draftExecutionSshHost: string | null;
   draftIsolationMode: WorkspaceIsolationMode;
@@ -787,6 +795,22 @@ export interface AppActions {
   ) => Promise<SshHostOption_Serialize | null>;
   connectSshHost: (hostAlias: string) => Promise<SshTunnelConnectionStatus_Serialize | null>;
   disconnectSshHost: (hostAlias: string) => Promise<boolean>;
+  loadPreviewTunnels: () => Promise<PreviewTunnelView_Serialize[]>;
+  createPreviewTunnel: (
+    input: CreatePreviewTunnelInput_Deserialize,
+  ) => Promise<PreviewTunnelView_Serialize | null>;
+  revokePreviewTunnel: (tunnelId: string) => Promise<boolean>;
+  peekTerminalSnapshot: (
+    terminalId: string,
+    tailLines?: number | null,
+  ) => Promise<TerminalPeekSnapshot | null>;
+  loadWebauthnStatus: () => Promise<WebAuthnStatusView_Serialize | null>;
+  transcribeRemoteAudio: (
+    audioB64: string,
+    mimeType?: string | null,
+    filename?: string | null,
+  ) => Promise<RemoteAudioTranscriptionView>;
+  queueComposerDraftText: (text: string) => void;
   setConversationIsolationMode: (mode: WorkspaceIsolationMode) => Promise<void>;
   confirmPendingEnvironmentFork: () => Promise<SessionSummary | null>;
   dismissPendingEnvironmentFork: () => void;
@@ -1660,6 +1684,9 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     executionEnvironmentsLoading: false,
     sshHosts: [],
     sshHostsLoading: false,
+    previewTunnels: [],
+    previewTunnelsLoading: false,
+    webauthnStatus: null,
     draftExecutionDeviceId: null,
     draftExecutionSshHost: null,
     draftIsolationMode: "local-checkout",
@@ -1944,6 +1971,13 @@ export type WorkspaceSlice = Pick<
   | "configureSshHost"
   | "connectSshHost"
   | "disconnectSshHost"
+  | "loadPreviewTunnels"
+  | "createPreviewTunnel"
+  | "revokePreviewTunnel"
+  | "peekTerminalSnapshot"
+  | "loadWebauthnStatus"
+  | "transcribeRemoteAudio"
+  | "queueComposerDraftText"
   | "setConversationIsolationMode"
   | "confirmPendingEnvironmentFork"
   | "dismissPendingEnvironmentFork"

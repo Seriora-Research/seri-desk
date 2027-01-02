@@ -877,6 +877,44 @@ async fn dispatch_remote_rpc(
             let stats = blocking(&state, |s| get_trajectory_stats_impl(&s)).await?;
             to_json(stats)
         }
+        "create_preview_tunnel" => {
+            let input: seri_remote::CreatePreviewTunnelInput = req_field(&params, "input")?;
+            let view = crate::preview_tunnel::create_preview_tunnel_impl(&state, input).await?;
+            to_json(view)
+        }
+        "list_preview_tunnels" => {
+            let list = crate::preview_tunnel::list_preview_tunnels_impl(&state).await;
+            to_json(list)
+        }
+        "revoke_preview_tunnel" => {
+            let tunnel_id: String = req_field(&params, "tunnelId")?;
+            let revoked =
+                crate::preview_tunnel::revoke_preview_tunnel_impl(&state, &tunnel_id).await?;
+            to_json(revoked)
+        }
+        "peek_terminal_snapshot" => {
+            let terminal_id: String = req_field(&params, "terminalId")?;
+            let tail_lines: Option<u32> = opt_field(&params, "tailLines")?;
+            let snap = blocking(&state, move |s| {
+                crate::preview_tunnel::peek_terminal_snapshot_impl(&s, &terminal_id, tail_lines)
+            })
+            .await?;
+            to_json(snap)
+        }
+        "get_webauthn_status" => to_json(crate::preview_tunnel::get_webauthn_status_impl(&state)),
+        "transcribe_remote_audio" => {
+            let audio_b64: String = req_field(&params, "audioB64")?;
+            let mime_type: Option<String> = opt_field(&params, "mimeType")?;
+            let filename: Option<String> = opt_field(&params, "filename")?;
+            let res = crate::preview_tunnel::transcribe_remote_audio_impl(
+                &state,
+                &audio_b64,
+                mime_type.as_deref(),
+                filename.as_deref(),
+            )
+            .await?;
+            to_json(res)
+        }
         other => Err(format!("Unsupported remote RPC method '{other}'.")),
     }
 }

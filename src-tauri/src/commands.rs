@@ -4471,6 +4471,70 @@ pub async fn disconnect_ssh_host(
     Ok(crate::ssh_tunnel::disconnect_ssh_host_impl(&state, &host_alias).await)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn create_preview_tunnel(
+    state: State<'_, AppState>,
+    input: seri_remote::CreatePreviewTunnelInput,
+) -> Result<seri_remote::PreviewTunnelView, String> {
+    crate::preview_tunnel::create_preview_tunnel_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_preview_tunnels(
+    state: State<'_, AppState>,
+) -> Result<Vec<seri_remote::PreviewTunnelView>, String> {
+    Ok(crate::preview_tunnel::list_preview_tunnels_impl(&state).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn revoke_preview_tunnel(
+    state: State<'_, AppState>,
+    tunnel_id: String,
+) -> Result<bool, String> {
+    crate::preview_tunnel::revoke_preview_tunnel_impl(&state, &tunnel_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn peek_terminal_snapshot(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    tail_lines: Option<u32>,
+) -> Result<crate::preview_tunnel::TerminalPeekSnapshot, String> {
+    run_blocking(&state, move |state| {
+        crate::preview_tunnel::peek_terminal_snapshot_impl(&state, &terminal_id, tail_lines)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_webauthn_status(
+    state: State<'_, AppState>,
+) -> Result<seri_remote::WebAuthnStatusView, String> {
+    Ok(crate::preview_tunnel::get_webauthn_status_impl(&state))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn transcribe_remote_audio(
+    state: State<'_, AppState>,
+    audio_b64: String,
+    mime_type: Option<String>,
+    filename: Option<String>,
+) -> Result<crate::preview_tunnel::RemoteAudioTranscriptionView, String> {
+    crate::preview_tunnel::transcribe_remote_audio_impl(
+        &state,
+        &audio_b64,
+        mime_type.as_deref(),
+        filename.as_deref(),
+    )
+    .await
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

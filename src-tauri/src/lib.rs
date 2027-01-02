@@ -27,6 +27,7 @@ pub mod mesh;
 pub mod mode_runner;
 pub mod permissions;
 pub mod persistent;
+pub mod preview_tunnel;
 pub mod recovery;
 pub mod reflex;
 pub mod remote;
@@ -337,6 +338,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::configure_ssh_host,
             commands::connect_ssh_host,
             commands::disconnect_ssh_host,
+            commands::create_preview_tunnel,
+            commands::list_preview_tunnels,
+            commands::revoke_preview_tunnel,
+            commands::peek_terminal_snapshot,
+            commands::get_webauthn_status,
+            commands::transcribe_remote_audio,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -388,6 +395,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<ssh_tunnel::SshHostOption>()
         .typ::<ssh_tunnel::ConfigureSshHostInput>()
         .typ::<ssh_tunnel::SshTunnelConnectionStatus>()
+        .typ::<seri_remote::CreatePreviewTunnelInput>()
+        .typ::<seri_remote::PreviewTunnelView>()
+        .typ::<seri_remote::WebAuthnStatusView>()
+        .typ::<preview_tunnel::TerminalPeekSnapshot>()
+        .typ::<preview_tunnel::RemoteAudioTranscriptionView>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -441,6 +453,7 @@ pub fn run() {
                         let terminals = state.terminals.clone();
                         let voice = state.voice.clone();
                         let remote = state.remote.clone();
+                        let preview_tunnels = state.preview_tunnels.clone();
                         let ssh_tunnels = state.ssh_tunnels.clone();
                         let state_for_sync_shutdown = state.inner().clone();
                         let connectors_sup = state.connectors_supervisor();
@@ -457,6 +470,7 @@ pub fn run() {
                                 sup.shutdown_all().await;
                             }
                             remote.stop_server().await;
+                            preview_tunnels.shutdown_all().await;
                             ssh_tunnels.shutdown_all().await;
                             crate::sync::shutdown_p2p_node(&state_for_sync_shutdown).await;
                             voice.shutdown().await;

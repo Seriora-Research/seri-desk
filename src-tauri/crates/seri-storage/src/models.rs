@@ -467,6 +467,32 @@ pub struct SshHostProfileRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct PreviewTunnelRecord {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub target_port: u16,
+    pub listen_port: u16,
+    pub label: Option<String>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub expires_at_ms: i64,
+    #[specta(type = Option<Number>)]
+    pub revoked_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebAuthnCredentialRecord {
+    pub device_id: String,
+    pub credential_id_b64: String,
+    pub public_key_cose: Vec<u8>,
+    pub sign_count: u32,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceCapabilityCacheRecord {
     pub device_id: String,
     pub capabilities_json: String,

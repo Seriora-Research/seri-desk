@@ -2108,6 +2108,83 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       }
     },
 
+    async loadPreviewTunnels() {
+      set({ previewTunnelsLoading: true });
+      try {
+        const list = await client.listPreviewTunnels();
+        set({ previewTunnels: list, previewTunnelsLoading: false });
+        return list;
+      } catch {
+        set({ previewTunnelsLoading: false });
+        return [];
+      }
+    },
+
+    async createPreviewTunnel(input) {
+      try {
+        const created = await client.createPreviewTunnel(input);
+        set((state) => ({
+          previewTunnels: [created, ...state.previewTunnels.filter((t) => t.id !== created.id)],
+        }));
+        return created;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async revokePreviewTunnel(tunnelId) {
+      try {
+        const ok = await client.revokePreviewTunnel(tunnelId);
+        if (ok) {
+          set((state) => ({
+            previewTunnels: state.previewTunnels.filter((t) => t.id !== tunnelId),
+          }));
+        }
+        return ok;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return false;
+      }
+    },
+
+    async peekTerminalSnapshot(terminalId, tailLines = 120) {
+      try {
+        return await client.peekTerminalSnapshot(terminalId, tailLines);
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async loadWebauthnStatus() {
+      try {
+        const status = await client.getWebauthnStatus();
+        set({ webauthnStatus: status });
+        return status;
+      } catch {
+        return null;
+      }
+    },
+
+    async transcribeRemoteAudio(audioB64, mimeType = null, filename = null) {
+      return client.transcribeRemoteAudio(audioB64, mimeType, filename);
+    },
+
+    queueComposerDraftText(text) {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const scopeKey = draftScopeKey(get().activeProjectId, get().activeSessionId);
+      draftsByScope.set(scopeKey, trimmed);
+      set({
+        composerDraftRequest: {
+          sessionId: get().activeSessionId ?? "",
+          text: trimmed,
+          nonce: Date.now(),
+        },
+      });
+    },
+
     async setConversationIsolationMode(mode) {
       const activeSessionId = get().activeSessionId;
       if (!activeSessionId) {
