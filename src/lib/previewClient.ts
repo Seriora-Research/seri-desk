@@ -103,6 +103,8 @@ import type {
   SessionTranscriptView_Serialize,
   ShellProfile_Serialize,
   SkillSummaryView_Serialize,
+  SshHostOption_Serialize,
+  SshTunnelConnectionStatus_Serialize,
   StorageGcReport,
   SubagentRoleRoutesView,
   SwarmDefaultsConfig_Serialize,
@@ -650,6 +652,7 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
     worktreePath: session.worktreePath ?? null,
     worktreeBranch: session.worktreeBranch ?? null,
     executionDeviceId: session.executionDeviceId ?? null,
+    executionSshHost: session.executionSshHost ?? null,
     isolationMode: session.isolationMode ?? "local-checkout",
     agentState: session.agentState ?? "idle",
     unreadMailCount: session.unreadMailCount ?? 0,
@@ -3824,6 +3827,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         worktreePath: null,
         worktreeBranch: null,
         executionDeviceId: null,
+        executionSshHost: null,
         isolationMode: "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
@@ -3885,6 +3889,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         worktreePath: isWorktree ? `/tmp/seri-worktrees/${input.projectId}/${id}` : null,
         worktreeBranch: isWorktree ? `seri/session-${id.slice(-8)}` : null,
         executionDeviceId: null,
+        executionSshHost: null,
         isolationMode: isWorktree ? "git-worktree" : "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
@@ -6337,6 +6342,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         worktreePath: null,
         worktreeBranch: null,
         executionDeviceId: null,
+        executionSshHost: null,
         isolationMode: "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
@@ -8038,6 +8044,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           worktreePath: null,
           worktreeBranch: null,
           executionDeviceId: null,
+          executionSshHost: null,
           isolationMode: "local-checkout",
           agentState: "idle",
           unreadMailCount: 0,
@@ -8954,6 +8961,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           worktreePath: null,
           worktreeBranch: null,
           executionDeviceId: null,
+          executionSshHost: null,
           isolationMode: "local-checkout",
           agentState: "idle",
           unreadMailCount: 0,
@@ -9039,6 +9047,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         worktreePath: null,
         worktreeBranch: null,
         executionDeviceId: null,
+        executionSshHost: null,
         isolationMode: "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
@@ -9228,6 +9237,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         worktreeBranch:
           effectiveWorkspaceMode === "worktree" ? `seri/${agentName ?? "agent"}` : null,
         executionDeviceId: null,
+        executionSshHost: null,
         isolationMode: effectiveWorkspaceMode === "worktree" ? "git-worktree" : "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
@@ -9270,6 +9280,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           worktreePath: null,
           worktreeBranch: null,
           executionDeviceId: null,
+          executionSshHost: null,
           isolationMode: "local-checkout",
           agentState: "idle",
           unreadMailCount: 0,
@@ -9967,6 +9978,15 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       if (!session) throw new Error(`Session '${sessionId}' not found.`);
       if (input.executionDeviceId !== undefined) {
         session.executionDeviceId = input.executionDeviceId ?? null;
+        if (input.executionSshHost === undefined) {
+          session.executionSshHost = null;
+        }
+      }
+      if (input.executionSshHost !== undefined) {
+        session.executionSshHost = input.executionSshHost ?? null;
+        if (session.executionSshHost !== null) {
+          session.executionDeviceId = null;
+        }
       }
       if (input.isolationMode !== undefined && input.isolationMode !== null) {
         session.isolationMode = input.isolationMode;
@@ -10028,6 +10048,37 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     },
     async meshProxyLocalModel(): Promise<MeshProxyLocalModelResponse> {
       throw new Error("Cross-device local model proxy is only available in desktop runtime.");
+    },
+    async listSshHosts(): Promise<SshHostOption_Serialize[]> {
+      return [];
+    },
+    async configureSshHost(input): Promise<SshHostOption_Serialize> {
+      return {
+        hostAlias: input.hostAlias,
+        hostname: null,
+        user: null,
+        sshPort: null,
+        daemonPort: input.daemonPort ?? 47892,
+        connected: false,
+        localTunnelPort: null,
+        hasDaemonToken: Boolean(input.daemonToken?.trim()),
+        remoteHostName: null,
+        lastUsedAtMs: nextTimestamp(),
+        fromSshConfig: false,
+      };
+    },
+    async connectSshHost(hostAlias): Promise<SshTunnelConnectionStatus_Serialize> {
+      return {
+        hostAlias,
+        connected: true,
+        localPort: 54789,
+        daemonPort: 47892,
+        remoteHostName: hostAlias,
+        remoteVersion: "0.11.0",
+      };
+    },
+    async disconnectSshHost(): Promise<boolean> {
+      return true;
     },
   };
 }

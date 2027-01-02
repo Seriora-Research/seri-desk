@@ -1,6 +1,7 @@
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   GitBranch,
   GitFork,
   Laptop,
@@ -8,6 +9,8 @@ import {
   Monitor,
   RefreshCw,
   Server,
+  SlidersHorizontal,
+  Terminal,
   X,
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
@@ -73,12 +76,19 @@ export const ComposerEnvironmentBar = memo(function ComposerEnvironmentBar({
     (s) => s.executionEnvironmentsByProject[s.activeProjectId] ?? null,
   );
   const envLoading = useAppSelector((s) => s.executionEnvironmentsLoading);
+  const sshHosts = useAppSelector((s) => s.sshHosts);
+  const sshHostsLoading = useAppSelector((s) => s.sshHostsLoading);
   const draftExecutionDeviceId = useAppSelector((s) => s.draftExecutionDeviceId);
+  const draftExecutionSshHost = useAppSelector((s) => s.draftExecutionSshHost);
   const draftIsolationMode = useAppSelector((s) => s.draftIsolationMode);
   const pendingEnvironmentFork = useAppSelector((s) => s.pendingEnvironmentFork);
 
   const loadExecutionEnvironments = useAppSelector((s) => s.loadExecutionEnvironments);
+  const loadSshHosts = useAppSelector((s) => s.loadSshHosts);
   const setConversationExecutionTarget = useAppSelector((s) => s.setConversationExecutionTarget);
+  const setConversationSshHost = useAppSelector((s) => s.setConversationSshHost);
+  const configureSshHost = useAppSelector((s) => s.configureSshHost);
+  const disconnectSshHost = useAppSelector((s) => s.disconnectSshHost);
   const setConversationIsolationMode = useAppSelector((s) => s.setConversationIsolationMode);
   const confirmPendingEnvironmentFork = useAppSelector((s) => s.confirmPendingEnvironmentFork);
   const dismissPendingEnvironmentFork = useAppSelector((s) => s.dismissPendingEnvironmentFork);
@@ -86,6 +96,11 @@ export const ComposerEnvironmentBar = memo(function ComposerEnvironmentBar({
   const openSettings = useAppSelector((s) => s.openSettings);
 
   const [envOpen, setEnvOpen] = useState(false);
+  const [envOpenBelow, setEnvOpenBelow] = useState(false);
+  const [sshExpanded, setSshExpanded] = useState(false);
+  const [editingSshAlias, setEditingSshAlias] = useState<string | null>(null);
+  const [sshPortDraft, setSshPortDraft] = useState("47892");
+  const [sshTokenDraft, setSshTokenDraft] = useState("");
   const [gitOpen, setGitOpen] = useState(false);
   const [gitOpenBelow, setGitOpenBelow] = useState(false);
   const [switchingBranch, setSwitchingBranch] = useState(false);
@@ -123,6 +138,10 @@ export const ComposerEnvironmentBar = memo(function ComposerEnvironmentBar({
     };
   }, [envOpen, gitOpen]);
 
+  const effectiveSshHost = activeSession
+    ? (activeSession.executionSshHost ?? null)
+    : draftExecutionSshHost;
+
   const effectiveDeviceId = activeSession
     ? (activeSession.executionDeviceId ?? envView?.selfDeviceId ?? null)
     : (draftExecutionDeviceId ?? envView?.selfDeviceId ?? null);
@@ -146,19 +165,27 @@ export const ComposerEnvironmentBar = memo(function ComposerEnvironmentBar({
   }, [effectiveDeviceId, environments, localEnv]);
 
   const isRemotePwa = runtimeMode === "remote";
-  const selectedIsRemoteNode = Boolean(selectedEnv && !selectedEnv.isLocal);
-  const envPillLabel = selectedEnv
-    ? selectedEnv.isLocal
-      ? isRemotePwa
-        ? selectedEnv.name
-        : "This Computer"
-      : selectedEnv.name
-    : isRemotePwa
-      ? "Host"
-      : "This Computer";
+  const activeSshEntry = useMemo(
+    () =>
+      effectiveSshHost ? (sshHosts.find((h) => h.hostAlias === effectiveSshHost) ?? null) : null,
+    [effectiveSshHost, sshHosts],
+  );
+  const selectedIsSsh = Boolean(effectiveSshHost);
+  const selectedIsRemoteNode = Boolean(!selectedIsSsh && selectedEnv && !selectedEnv.isLocal);
+  const envPillLabel = selectedIsSsh
+    ? (effectiveSshHost ?? "SSH Host")
+    : selectedEnv
+      ? selectedEnv.isLocal
+        ? isRemotePwa
+          ? selectedEnv.name
+          : "This Computer"
+        : selectedEnv.name
+      : isRemotePwa
+        ? "Host"
+        : "This Computer";
 
-  const SelectedEnvIcon = selectedEnv ? roleIcon(selectedEnv) : Monitor;
-  const gitState = selectedEnv?.gitState ?? null;
+  const SelectedEnvIcon = selectedIsSsh ? Terminal : selectedEnv ? roleIcon(selectedEnv) : Monitor;
+  const gitState = selectedIsSsh ? null : (selectedEnv?.gitState ?? null);
   // Strictly show the unified Git pill ONLY when `.git` is detected on the selected environment (never gated on `gh`).
   const showGitPill = Boolean(gitState?.isGitRepo);
   const activeBranch =
@@ -171,12 +198,40 @@ export const ComposerEnvironmentBar = memo(function ComposerEnvironmentBar({
       description: "Edit workspace directly with /undo",
     };
   const showChatOnlyBadge = Boolean(
-    selectedEnv && !selectedEnv.hasLocalRoot && activeProjectId !== "general",
+    !selectedIsSsh && selectedEnv && !selectedEnv.hasLocalRoot && activeProjectId !== "general",
   );
 
   const handleSelectEnv = (env: ExecutionEnvironmentOption_Serialize) => {
     setEnvOpen(false);
+    setSshExpanded(false);
+    setEditingSshAlias(null);
     void setConversationExecutionTarget(env.isLocal ? null : env.deviceId, env.name);
+  };
+
+  const handleSelectSshHost = (hostAlias: string) => {
+    setEnvOpen(false);
+    setSshExpanded(false);
+    setEditingSshAlias(null);
+    void setConversationSshHost(hostAlias);
+  };
+
+  const handleToggleSshSection = () => {
+    const next = !sshExpanded;
+    setSshExpanded(next);
+    if (next) {
+      void loadSshHosts();
+    }
+  };
+
+  const handleSaveSshConfig = async (hostAlias: string) => {
+    const parsedPort = Number.parseInt(sshPortDraft, 10);
+    await configureSshHost({
+      hostAlias,
+      daemonPort: Number.isFinite(parsedPort) && parsedPort >= 1024 ? parsedPort : 47892,
+      daemonToken: sshTokenDraft.trim().length > 0 ? sshTokenDraft.trim() : null,
+    });
+    setEditingSshAlias(null);
+    setSshTokenDraft("");
   };
 
   const handleSelectIsolation = (mode: WorkspaceIsolationMode) => {
@@ -208,23 +263,36 @@ export const ComposerEnvironmentBar = memo(function ComposerEnvironmentBar({
             title={`Execution environment: ${envPillLabel}`}
             onClick={() => {
               setGitOpen(false);
-              setEnvOpen((prev) => !prev);
+              setEnvOpen((prev) => {
+                const next = !prev;
+                if (next && envMenuRef.current) {
+                  const rect = envMenuRef.current.getBoundingClientRect();
+                  setEnvOpenBelow(rect.top < 380);
+                }
+                return next;
+              });
             }}
             className="ds-focus-ring inline-flex h-7 items-center gap-1.5 rounded-full bg-[var(--ds-bg-elevated)] px-2.5 text-[12px] font-medium text-[var(--ds-text-secondary)] shadow-[var(--ds-shadow-border-subtle)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)] disabled:pointer-events-none disabled:opacity-45"
           >
             <SelectedEnvIcon
               className={`h-3.5 w-3.5 shrink-0 ${
-                selectedIsRemoteNode ? "text-[var(--ds-accent)]" : "text-[var(--ds-text-muted)]"
+                selectedIsRemoteNode || selectedIsSsh
+                  ? "text-[var(--ds-accent)]"
+                  : "text-[var(--ds-text-muted)]"
               }`}
               strokeWidth={1.6}
             />
             <span className="max-w-[160px] truncate">{envPillLabel}</span>
-            {selectedIsRemoteNode && (
+            {(selectedIsRemoteNode || selectedIsSsh) && (
               <span
                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  selectedEnv?.online
-                    ? "bg-[var(--ds-status-green-mid)]"
-                    : "bg-[var(--ds-text-muted)]"
+                  selectedIsSsh
+                    ? activeSshEntry?.connected
+                      ? "bg-[var(--ds-status-green-mid)]"
+                      : "bg-[var(--ds-accent)]"
+                    : selectedEnv?.online
+                      ? "bg-[var(--ds-status-green-mid)]"
+                      : "bg-[var(--ds-text-muted)]"
                 }`}
               />
             )}
@@ -239,7 +307,9 @@ export const ComposerEnvironmentBar = memo(function ComposerEnvironmentBar({
               role="menu"
               aria-label="Execution environments"
               data-testid="environment-switcher-popover"
-              className="ds-menu ds-animate-popover absolute bottom-full left-0 z-40 mb-2 max-h-[min(340px,calc(100vh-120px))] w-[300px] overflow-y-auto rounded-[12px] bg-[var(--ds-bg-elevated)]"
+              className={`ds-menu ds-animate-popover absolute left-0 z-40 max-h-[min(360px,calc(100vh-120px))] w-[300px] overflow-y-auto rounded-[12px] bg-[var(--ds-bg-elevated)] ${
+                envOpenBelow ? "top-full mt-2" : "bottom-full mb-2"
+              }`}
             >
               <div className="flex items-center justify-between px-3 pt-2.5 pb-1">
                 <span className="text-[11px] font-medium text-[var(--ds-text-muted)]">
@@ -283,7 +353,7 @@ export const ComposerEnvironmentBar = memo(function ComposerEnvironmentBar({
                           : "Runs on this machine"}
                       </div>
                     </div>
-                    {selectedEnv?.deviceId === localEnv.deviceId && (
+                    {!selectedIsSsh && selectedEnv?.deviceId === localEnv.deviceId && (
                       <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-primary)]" />
                     )}
                   </button>
@@ -296,7 +366,7 @@ export const ComposerEnvironmentBar = memo(function ComposerEnvironmentBar({
                     </div>
                     {remotePeers.map((peer) => {
                       const PeerIcon = roleIcon(peer);
-                      const isSelected = selectedEnv?.deviceId === peer.deviceId;
+                      const isSelected = !selectedIsSsh && selectedEnv?.deviceId === peer.deviceId;
                       const detailParts = [
                         peer.online ? "Online" : "Offline",
                         osLabel(peer.os),
@@ -345,6 +415,170 @@ export const ComposerEnvironmentBar = memo(function ComposerEnvironmentBar({
                         </button>
                       );
                     })}
+                  </div>
+                )}
+
+                {!isRemotePwa && (
+                  <div className="mt-1 border-t border-[var(--ds-border-color)] pt-1">
+                    <button
+                      type="button"
+                      data-testid="environment-ssh-host-trigger"
+                      aria-expanded={sshExpanded}
+                      onClick={handleToggleSshSection}
+                      className="ds-focus-ring flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left text-[12px] font-medium text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Terminal className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+                        <span>SSH Host</span>
+                      </span>
+                      <ChevronRight
+                        className={`h-3.5 w-3.5 shrink-0 text-[var(--ds-text-muted)] transition-transform ${
+                          sshExpanded ? "rotate-90" : ""
+                        }`}
+                        strokeWidth={1.7}
+                      />
+                    </button>
+
+                    {sshExpanded && (
+                      <div
+                        data-testid="environment-ssh-host-list"
+                        className="mt-0.5 flex flex-col gap-0.5 pl-1"
+                      >
+                        {sshHostsLoading ? (
+                          <div className="px-2.5 py-1.5 text-[11px] text-[var(--ds-text-muted)]">
+                            Reading ~/.ssh/config…
+                          </div>
+                        ) : sshHosts.length === 0 ? (
+                          <div className="px-2.5 py-1.5 text-[11px] text-[var(--ds-text-muted)]">
+                            No hosts found in ~/.ssh/config
+                          </div>
+                        ) : (
+                          sshHosts.map((host) => {
+                            const isSelected = effectiveSshHost === host.hostAlias;
+                            const isEditing = editingSshAlias === host.hostAlias;
+                            const subtitle = [
+                              host.user && host.hostname
+                                ? `${host.user}@${host.hostname}`
+                                : host.hostname,
+                              host.connected
+                                ? `Tunnel :${host.localTunnelPort}`
+                                : `daemon :${host.daemonPort}`,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ");
+
+                            return (
+                              <div key={host.hostAlias} className="flex flex-col">
+                                <div className="flex items-center gap-1 rounded-[8px] pr-1 hover:bg-[var(--ds-bg-hover)]">
+                                  <button
+                                    type="button"
+                                    role="menuitemradio"
+                                    aria-checked={isSelected}
+                                    data-testid={`environment-option-ssh-${host.hostAlias}`}
+                                    onClick={() => handleSelectSshHost(host.hostAlias)}
+                                    className="ds-focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left"
+                                  >
+                                    <span
+                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                        host.connected
+                                          ? "bg-[var(--ds-status-green-mid)]"
+                                          : "bg-[var(--ds-text-muted)]"
+                                      }`}
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="truncate font-mono text-[12px] text-[var(--ds-text-primary)]">
+                                        {host.hostAlias}
+                                      </div>
+                                      <div className="truncate text-[10.5px] text-[var(--ds-text-muted)]">
+                                        {subtitle}
+                                      </div>
+                                    </div>
+                                    {isSelected && (
+                                      <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ds-text-primary)]" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Configure SSH host ${host.hostAlias}`}
+                                    data-testid={`environment-ssh-config-${host.hostAlias}`}
+                                    onClick={() => {
+                                      if (isEditing) {
+                                        setEditingSshAlias(null);
+                                      } else {
+                                        setEditingSshAlias(host.hostAlias);
+                                        setSshPortDraft(String(host.daemonPort));
+                                        setSshTokenDraft("");
+                                      }
+                                    }}
+                                    className="ds-focus-ring inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[var(--ds-text-muted)] hover:bg-[var(--ds-bg-recessed)] hover:text-[var(--ds-text-primary)]"
+                                  >
+                                    <SlidersHorizontal className="h-3 w-3" strokeWidth={1.6} />
+                                  </button>
+                                </div>
+
+                                {isEditing && (
+                                  <div
+                                    data-testid={`environment-ssh-config-form-${host.hostAlias}`}
+                                    className="mx-2 my-1 flex flex-col gap-1.5 rounded-[8px] bg-[var(--ds-bg-recessed)] p-2"
+                                  >
+                                    <div className="flex items-center gap-1.5">
+                                      <label
+                                        htmlFor={`ssh-port-${host.hostAlias}`}
+                                        className="text-[10.5px] text-[var(--ds-text-muted)]"
+                                      >
+                                        seri-daemon port
+                                      </label>
+                                      <input
+                                        id={`ssh-port-${host.hostAlias}`}
+                                        type="number"
+                                        min={1024}
+                                        max={65535}
+                                        value={sshPortDraft}
+                                        onChange={(e) => setSshPortDraft(e.target.value)}
+                                        className="w-20 rounded-[6px] bg-[var(--ds-bg-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--ds-text-primary)] focus:outline-none"
+                                      />
+                                    </div>
+                                    <input
+                                      type="password"
+                                      placeholder={
+                                        host.hasDaemonToken
+                                          ? "Paired token saved in Keychain (paste to replace)"
+                                          : "Paste seri-daemon device token (Keychain)"
+                                      }
+                                      value={sshTokenDraft}
+                                      onChange={(e) => setSshTokenDraft(e.target.value)}
+                                      className="w-full rounded-[6px] bg-[var(--ds-bg-elevated)] px-2 py-1 text-[11px] text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none"
+                                    />
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      {host.connected ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => void disconnectSshHost(host.hostAlias)}
+                                          className="rounded-[6px] px-2 py-0.5 text-[11px] text-[var(--ds-danger-text)] hover:bg-[var(--ds-bg-hover)]"
+                                        >
+                                          Disconnect
+                                        </button>
+                                      ) : (
+                                        <span className="text-[10px] text-[var(--ds-text-muted)]">
+                                          Uses ssh-agent
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleSaveSshConfig(host.hostAlias)}
+                                        className="rounded-[6px] bg-[var(--ds-bg-inverted)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ds-text-inverted)]"
+                                      >
+                                        Save
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 

@@ -4436,6 +4436,41 @@ pub async fn mesh_proxy_local_model(
     crate::mesh::mesh_proxy_local_model_impl(&state, &device_id, endpoint_id, path, body_json).await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ssh_hosts(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::ssh_tunnel::SshHostOption>, String> {
+    crate::ssh_tunnel::list_ssh_hosts_impl(&state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_ssh_host(
+    state: State<'_, AppState>,
+    input: crate::ssh_tunnel::ConfigureSshHostInput,
+) -> Result<crate::ssh_tunnel::SshHostOption, String> {
+    crate::ssh_tunnel::configure_ssh_host_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn connect_ssh_host(
+    state: State<'_, AppState>,
+    host_alias: String,
+) -> Result<crate::ssh_tunnel::SshTunnelConnectionStatus, String> {
+    crate::ssh_tunnel::connect_ssh_host_impl(&state, &host_alias).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn disconnect_ssh_host(
+    state: State<'_, AppState>,
+    host_alias: String,
+) -> Result<bool, String> {
+    Ok(crate::ssh_tunnel::disconnect_ssh_host_impl(&state, &host_alias).await)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

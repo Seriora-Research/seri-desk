@@ -86,6 +86,7 @@ pub enum SecretKey {
     ConnectorCredential(SecretId),
     SyncVaultKey(SecretId),
     SyncTransportCred(SecretId),
+    SshDaemonToken(SecretId),
 }
 
 impl SecretKey {
@@ -117,6 +118,10 @@ impl SecretKey {
         Ok(Self::SyncTransportCred(SecretId::new(id)?))
     }
 
+    pub fn ssh_daemon_token(id: impl Into<String>) -> Result<Self, StorageError> {
+        Ok(Self::SshDaemonToken(SecretId::new(id)?))
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::ProviderApiKey(id)
@@ -125,7 +130,8 @@ impl SecretKey {
             | Self::ToolApiKey(id)
             | Self::ConnectorCredential(id)
             | Self::SyncVaultKey(id)
-            | Self::SyncTransportCred(id) => id.as_str(),
+            | Self::SyncTransportCred(id)
+            | Self::SshDaemonToken(id) => id.as_str(),
         }
     }
 
@@ -138,6 +144,7 @@ impl SecretKey {
             Self::ConnectorCredential(id) => format!("connector:{}", id.as_str()),
             Self::SyncVaultKey(id) => format!("sync:vault:{}", id.as_str()),
             Self::SyncTransportCred(id) => format!("sync:transport:{}", id.as_str()),
+            Self::SshDaemonToken(id) => format!("ssh:daemon:{}", id.as_str()),
         }
     }
 }

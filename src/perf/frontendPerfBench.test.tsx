@@ -324,6 +324,7 @@ function makeSession(
     worktreePath: null,
     worktreeBranch: null,
     executionDeviceId: null,
+    executionSshHost: null,
     isolationMode: "local-checkout",
     agentState: "idle",
     unreadMailCount: 0,

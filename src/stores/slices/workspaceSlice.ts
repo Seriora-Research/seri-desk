@@ -482,6 +482,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         activeSessionId: null,
         draftPermissionMode: null,
         draftExecutionDeviceId: null,
+        draftExecutionSshHost: null,
         draftIsolationMode: "local-checkout",
         pendingEnvironmentFork: null,
         checkpointsOpen: false,
@@ -513,6 +514,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       const projectId = targetProjectId ?? get().activeProjectId;
       const draftMode = get().draftPermissionMode;
       const draftDeviceId = get().draftExecutionDeviceId;
+      const draftSshHost = get().draftExecutionSshHost;
       const draftIsolation = get().draftIsolationMode;
       set({ error: null });
       try {
@@ -520,10 +522,15 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         if (draftMode !== null) {
           await client.setSessionPermissionMode(created.id, draftMode).catch(() => null);
         }
-        if (draftDeviceId !== null || draftIsolation !== "local-checkout") {
+        if (
+          draftDeviceId !== null ||
+          draftSshHost !== null ||
+          draftIsolation !== "local-checkout"
+        ) {
           const outcome = await client
             .updateSessionExecutionTarget(created.id, {
-              executionDeviceId: draftDeviceId,
+              executionDeviceId: draftSshHost ? null : draftDeviceId,
+              executionSshHost: draftSshHost,
               isolationMode: draftIsolation,
             })
             .catch(() => null);
@@ -543,6 +550,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
             activeSessionId: created.id,
             draftPermissionMode: null,
             draftExecutionDeviceId: null,
+            draftExecutionSshHost: null,
             draftIsolationMode: "local-checkout",
             pendingEnvironmentFork: null,
             sessionPermissionModeBySession:
@@ -1980,6 +1988,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       if (!activeSessionId) {
         set({
           draftExecutionDeviceId: normalized,
+          draftExecutionSshHost: null,
           pendingEnvironmentFork: null,
         });
         return null;
@@ -1988,6 +1997,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       try {
         const outcome = await client.updateSessionExecutionTarget(activeSessionId, {
           executionDeviceId: normalized,
+          executionSshHost: null,
           isolationMode: null,
         });
         if (outcome.requiresFork) {
@@ -2010,6 +2020,91 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       } catch (err) {
         set({ error: formatError(err) });
         return null;
+      }
+    },
+
+    async loadSshHosts() {
+      set({ sshHostsLoading: true });
+      try {
+        const hosts = await client.listSshHosts();
+        set({ sshHosts: hosts, sshHostsLoading: false });
+        return hosts;
+      } catch {
+        set({ sshHostsLoading: false });
+        return [];
+      }
+    },
+
+    async setConversationSshHost(hostAlias) {
+      const normalized = hostAlias?.trim() || null;
+      const activeSessionId = get().activeSessionId;
+      if (!activeSessionId) {
+        set({
+          draftExecutionSshHost: normalized,
+          draftExecutionDeviceId: null,
+          pendingEnvironmentFork: null,
+        });
+        return null;
+      }
+      try {
+        const outcome = await client.updateSessionExecutionTarget(activeSessionId, {
+          executionDeviceId: null,
+          executionSshHost: normalized,
+          isolationMode: null,
+        });
+        if (outcome.requiresFork) {
+          set({
+            pendingEnvironmentFork: {
+              sessionId: activeSessionId,
+              targetDeviceId: null,
+              targetName: normalized ?? "SSH Host",
+              isolationMode: null,
+              reason:
+                outcome.reason ??
+                "Fork into a sub-thread to switch this active conversation to an SSH Host.",
+            },
+          });
+          return outcome;
+        }
+        upsertSessionInList(outcome.session);
+        set({ pendingEnvironmentFork: null });
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async configureSshHost(input) {
+      try {
+        const updated = await client.configureSshHost(input);
+        await get().loadSshHosts();
+        return updated;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async connectSshHost(hostAlias) {
+      try {
+        const status = await client.connectSshHost(hostAlias);
+        await get().loadSshHosts();
+        return status;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async disconnectSshHost(hostAlias) {
+      try {
+        const ok = await client.disconnectSshHost(hostAlias);
+        await get().loadSshHosts();
+        return ok;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return false;
       }
     },
 

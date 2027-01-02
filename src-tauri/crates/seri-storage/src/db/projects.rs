@@ -44,7 +44,8 @@ macro_rules! session_select_sql {
                  ORDER BY csl.updated_at_ms DESC
                  LIMIT 1) AS linked_external_chat_id,
                 s.execution_device_id,
-                s.isolation_mode
+                s.isolation_mode,
+                s.execution_ssh_host
          FROM sessions s
          LEFT JOIN session_integration_threads sit ON sit.session_id = s.id"
     };
@@ -465,6 +466,7 @@ impl Database {
             worktree_path: None,
             worktree_branch: None,
             execution_device_id: None,
+            execution_ssh_host: None,
             isolation_mode: WorkspaceIsolationMode::LocalCheckout,
             agent_state: SessionAgentState::Idle,
             unread_mail_count: 0,
@@ -523,6 +525,7 @@ impl Database {
             worktree_path: None,
             worktree_branch: None,
             execution_device_id: None,
+            execution_ssh_host: None,
             isolation_mode: WorkspaceIsolationMode::LocalCheckout,
             agent_state: SessionAgentState::Idle,
             unread_mail_count: 0,
@@ -632,18 +635,29 @@ impl Database {
         let current = get_session_tx(&conn, session_id)?
             .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))?;
 
-        let next_device_id = match input.execution_device_id {
+        let device_provided = input.execution_device_id.is_some();
+        let ssh_provided = input.execution_ssh_host.is_some();
+        let mut next_device_id = match input.execution_device_id {
             Some(opt) => opt.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
             None => current.execution_device_id,
         };
+        let mut next_ssh_host = match input.execution_ssh_host {
+            Some(opt) => opt.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+            None => current.execution_ssh_host,
+        };
+        if next_ssh_host.is_some() && ssh_provided {
+            next_device_id = None;
+        } else if device_provided && !ssh_provided {
+            next_ssh_host = None;
+        }
         let next_isolation = input.isolation_mode.unwrap_or(current.isolation_mode);
         let now = now_ms();
 
         conn.execute(
             "UPDATE sessions
-             SET execution_device_id = ?1, isolation_mode = ?2, updated_at_ms = ?3
-             WHERE id = ?4",
-            params![next_device_id, next_isolation.as_str(), now, session_id],
+             SET execution_device_id = ?1, execution_ssh_host = ?2, isolation_mode = ?3, updated_at_ms = ?4
+             WHERE id = ?5",
+            params![next_device_id, next_ssh_host, next_isolation.as_str(), now, session_id],
         )?;
 
         get_session_tx(&conn, session_id)?
@@ -2563,6 +2577,7 @@ pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary>
         worktree_path: row.get(13)?,
         worktree_branch: row.get(14)?,
         execution_device_id: row.get(39)?,
+        execution_ssh_host: row.get(41)?,
         isolation_mode,
         agent_state,
         unread_mail_count: u32::try_from(unread_raw.max(0)).unwrap_or(u32::MAX),

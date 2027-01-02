@@ -189,4 +189,48 @@ describe("ComposerEnvironmentBar", () => {
       expect(screen.queryByTestId("environment-fork-banner")).toBeNull();
     });
   });
+
+  it("lazily lists SSH hosts from ~/.ssh/config and selects an SSH daemon target", async () => {
+    const client = createPreviewClient();
+    const listSshSpy = vi.fn().mockResolvedValue([
+      {
+        hostAlias: "vps-24x7",
+        hostname: "100.64.0.20",
+        user: "lionel",
+        sshPort: 22,
+        daemonPort: 47892,
+        connected: false,
+        localTunnelPort: null,
+        hasDaemonToken: true,
+        remoteHostName: null,
+        lastUsedAtMs: null,
+        fromSshConfig: true,
+      },
+    ]);
+    client.listSshHosts = listSshSpy;
+
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+
+    render(
+      <AppStoreContext.Provider value={store}>
+        <ComposerEnvironmentBar />
+      </AppStoreContext.Provider>,
+    );
+
+    await screen.findByTestId("environment-switcher-btn");
+    // Must remain lazy until the user explicitly opens SSH Host.
+    expect(listSshSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("environment-switcher-btn"));
+    fireEvent.click(await screen.findByTestId("environment-ssh-host-trigger"));
+
+    const sshOpt = await screen.findByTestId("environment-option-ssh-vps-24x7");
+    expect(listSshSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(sshOpt);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("environment-switcher-btn").textContent).toContain("vps-24x7");
+    });
+  });
 });
