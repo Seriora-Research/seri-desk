@@ -10,8 +10,9 @@ use crate::models::{
     IntegrationThreadKind, IntegrationThreadMeta, MarkReadOutcome, MessageSearchHit, Project,
     ProjectDefaultRoute, ProjectKind, RawStoredMessage, RawToolTraceRow, ScrubReport,
     SessionAgentState, SessionCompactState, SessionRuntimeKind, SessionSummary,
-    SessionWorkspaceMode, StoredMessage, UpdateProjectInput, UpdateSessionMetadataInput,
-    UpdateSessionRouteResult, GENERAL_PROJECT_ID,
+    SessionWorkspaceMode, StoredMessage, UpdateProjectInput, UpdateSessionExecutionTargetInput,
+    UpdateSessionMetadataInput, UpdateSessionRouteResult, WorkspaceIsolationMode,
+    GENERAL_PROJECT_ID,
 };
 use crate::redact::{
     redact_json_cow, redact_text, redact_text_cow, redact_value_in_place, SecretKind,
@@ -41,7 +42,10 @@ macro_rules! session_select_sql {
                  FROM connector_session_links csl
                  WHERE csl.session_id = s.id
                  ORDER BY csl.updated_at_ms DESC
-                 LIMIT 1) AS linked_external_chat_id
+                 LIMIT 1) AS linked_external_chat_id,
+                s.execution_device_id,
+                s.isolation_mode,
+                s.execution_ssh_host
          FROM sessions s
          LEFT JOIN session_integration_threads sit ON sit.session_id = s.id"
     };
@@ -461,6 +465,9 @@ impl Database {
             workspace_mode: SessionWorkspaceMode::Inherit,
             worktree_path: None,
             worktree_branch: None,
+            execution_device_id: None,
+            execution_ssh_host: None,
+            isolation_mode: WorkspaceIsolationMode::LocalCheckout,
             agent_state: SessionAgentState::Idle,
             unread_mail_count: 0,
             runtime_kind: SessionRuntimeKind::Native,
@@ -517,6 +524,9 @@ impl Database {
             workspace_mode: SessionWorkspaceMode::Inherit,
             worktree_path: None,
             worktree_branch: None,
+            execution_device_id: None,
+            execution_ssh_host: None,
+            isolation_mode: WorkspaceIsolationMode::LocalCheckout,
             agent_state: SessionAgentState::Idle,
             unread_mail_count: 0,
             runtime_kind: SessionRuntimeKind::Native,
@@ -614,6 +624,44 @@ impl Database {
             .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))?;
         tx.commit()?;
         Ok(updated)
+    }
+
+    pub fn update_session_execution_target(
+        &self,
+        session_id: &str,
+        input: UpdateSessionExecutionTargetInput,
+    ) -> Result<SessionSummary, StorageError> {
+        let conn = self.lock()?;
+        let current = get_session_tx(&conn, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))?;
+
+        let device_provided = input.execution_device_id.is_some();
+        let ssh_provided = input.execution_ssh_host.is_some();
+        let mut next_device_id = match input.execution_device_id {
+            Some(opt) => opt.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+            None => current.execution_device_id,
+        };
+        let mut next_ssh_host = match input.execution_ssh_host {
+            Some(opt) => opt.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+            None => current.execution_ssh_host,
+        };
+        if next_ssh_host.is_some() && ssh_provided {
+            next_device_id = None;
+        } else if device_provided && !ssh_provided {
+            next_ssh_host = None;
+        }
+        let next_isolation = input.isolation_mode.unwrap_or(current.isolation_mode);
+        let now = now_ms();
+
+        conn.execute(
+            "UPDATE sessions
+             SET execution_device_id = ?1, execution_ssh_host = ?2, isolation_mode = ?3, updated_at_ms = ?4
+             WHERE id = ?5",
+            params![next_device_id, next_ssh_host, next_isolation.as_str(), now, session_id],
+        )?;
+
+        get_session_tx(&conn, session_id)?
+            .ok_or_else(|| StorageError::NotFound(format!("session '{session_id}'")))
     }
 
     pub fn mark_session_read(
@@ -2508,6 +2556,10 @@ pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary>
         None => None,
     };
 
+    let isolation_raw: String = row.get(40)?;
+    let isolation_mode = WorkspaceIsolationMode::from_db_str(&isolation_raw)
+        .unwrap_or(WorkspaceIsolationMode::LocalCheckout);
+
     Ok(SessionSummary {
         id: row.get(0)?,
         project_id: row.get(1)?,
@@ -2524,6 +2576,9 @@ pub(super) fn map_session_row(row: &Row<'_>) -> rusqlite::Result<SessionSummary>
         workspace_mode,
         worktree_path: row.get(13)?,
         worktree_branch: row.get(14)?,
+        execution_device_id: row.get(39)?,
+        execution_ssh_host: row.get(41)?,
+        isolation_mode,
         agent_state,
         unread_mail_count: u32::try_from(unread_raw.max(0)).unwrap_or(u32::MAX),
         runtime_kind,

@@ -30,6 +30,7 @@ import {
   type CompactionOutcomeView,
   type CompiledReflexDraft_Serialize,
   type ComputerPairingInvite,
+  type ConfigureSshHostInput_Deserialize,
   type ConfigureSyncFolderInput_Deserialize,
   type ConfigureSyncGoogleDriveInput_Deserialize,
   type ConfigureSyncResult_Serialize,
@@ -45,6 +46,7 @@ import {
   type ConnectorToolView,
   type CreateAgentSessionRequest_Deserialize,
   type CreateLocalEndpointInput,
+  type CreatePreviewTunnelInput_Deserialize,
   type CreateProjectInput,
   type CreateScheduleInput_Deserialize,
   type CreateSessionInput_Deserialize,
@@ -57,6 +59,8 @@ import {
   type DesktopPreferences_Serialize,
   type DiagnosticsReport_Serialize,
   type EnqueueChatMessageInput_Deserialize,
+  type ExecutionEnvironmentsView_Serialize,
+  type ExecutionTargetUpdateOutcome_Serialize,
   type ExternalRuntimeLoginOutcome_Serialize,
   type ExternalRuntimeStatus_Serialize,
   type GenerateSessionTitleInput_Deserialize,
@@ -84,8 +88,11 @@ import {
   type MemoryAutoWriteRecord_Serialize,
   type MemoryConsolidateOutcome,
   type MemoryContentsView_Serialize,
+  type MeshFetchedFile,
+  type MeshProxyLocalModelResponse,
   type MessageSearchHit,
   type ModelTier,
+  type OsWatcherRuntimeStatus,
   type PairedDeviceRecord_Serialize,
   type PairingChallengeView_Serialize,
   type PendingPairingCandidate_Serialize,
@@ -102,6 +109,7 @@ import {
   type PolicyEvolveProgress,
   type PolicyEvolveReport_Serialize,
   type PolicyOverviewView_Serialize,
+  type PreviewTunnelView_Serialize,
   type Project,
   type ProviderStatusView_Serialize,
   type QueuedMessage,
@@ -109,6 +117,7 @@ import {
   type ReflexRecord_Serialize,
   type ReflexRunRecord_Serialize,
   type ReflexSuggestion,
+  type RemoteAudioTranscriptionView,
   type RemoteHostStatus_Serialize,
   type RemotePairingChallenge,
   type RestoreOutcome,
@@ -137,6 +146,8 @@ import {
   type SessionTranscriptView_Serialize,
   type ShellProfile_Serialize,
   type SkillSummaryView_Serialize,
+  type SshHostOption_Serialize,
+  type SshTunnelConnectionStatus_Serialize,
   type StartConnectorOAuthInput_Deserialize,
   type StartPersistentRunInput_Deserialize,
   type StorageGcReport,
@@ -144,11 +155,13 @@ import {
   type SwarmDefaultsConfig_Deserialize,
   type SwarmDefaultsConfig_Serialize,
   type SwarmRunView_Serialize,
+  type SwitchLocalGitBranchResult_Serialize,
   type SyncFolderProbe_Serialize,
   type SyncRunReport,
   type SyncStatusView_Serialize,
   type TerminalCreateInput_Deserialize,
   type TerminalMeta_Serialize,
+  type TerminalPeekSnapshot,
   type TerminalStreamEvent_Deserialize,
   type TerminalToolConfig_Deserialize,
   type TerminalToolConfig_Serialize,
@@ -167,6 +180,7 @@ import {
   type UpdateRemoteConfigInput_Deserialize,
   type UpdateScheduleInput_Deserialize,
   type UpdateSessionAgentConfigRequest_Deserialize,
+  type UpdateSessionExecutionTargetInput_Deserialize,
   type UpdateSessionMetadataInput_Deserialize,
   type UpdateSessionRouteInput_Deserialize,
   type UpdateSessionRouteResult_Serialize,
@@ -177,8 +191,11 @@ import {
   type VoiceSessionEvent_Deserialize,
   type VoiceSessionState,
   type VoiceTranscriptionResult_Serialize,
+  type WebAuthnStatusView_Serialize,
   type WebSearchConfigView_Serialize,
+  type WolResult,
   type WorkspaceFilePreview,
+  type WorkspaceIsolationMode,
   type WorktreeApplyOutcome,
   type WorktreeStatusView,
 } from "../bindings/tauri";
@@ -711,6 +728,56 @@ export interface DesktopClient {
   updateTerminalConfig(
     config: TerminalToolConfig_Deserialize,
   ): Promise<TerminalToolConfig_Serialize>;
+  getExecutionEnvironments(projectId: string): Promise<ExecutionEnvironmentsView_Serialize>;
+  refreshMeshCapabilities(projectId: string): Promise<ExecutionEnvironmentsView_Serialize>;
+  updateSessionExecutionTarget(
+    sessionId: string,
+    input: UpdateSessionExecutionTargetInput_Deserialize,
+  ): Promise<ExecutionTargetUpdateOutcome_Serialize>;
+  forkSessionToEnvironment(
+    sessionId: string,
+    targetDeviceId: string | null,
+    isolationMode: WorkspaceIsolationMode | null,
+    newTitle?: string | null,
+  ): Promise<SessionSummary_Serialize>;
+  switchLocalGitBranch(
+    projectId: string,
+    branch: string,
+  ): Promise<SwitchLocalGitBranchResult_Serialize>;
+  meshFetchProjectFile(
+    deviceId: string,
+    projectId: string,
+    relativePath: string,
+    maxBytes?: number | null,
+  ): Promise<MeshFetchedFile>;
+  meshProxyLocalModel(
+    deviceId: string,
+    endpointId: string | null,
+    path: string,
+    bodyJson: string,
+  ): Promise<MeshProxyLocalModelResponse>;
+  listSshHosts(): Promise<SshHostOption_Serialize[]>;
+  configureSshHost(input: ConfigureSshHostInput_Deserialize): Promise<SshHostOption_Serialize>;
+  connectSshHost(hostAlias: string): Promise<SshTunnelConnectionStatus_Serialize>;
+  disconnectSshHost(hostAlias: string): Promise<boolean>;
+  createPreviewTunnel(
+    input: CreatePreviewTunnelInput_Deserialize,
+  ): Promise<PreviewTunnelView_Serialize>;
+  listPreviewTunnels(): Promise<PreviewTunnelView_Serialize[]>;
+  revokePreviewTunnel(tunnelId: string): Promise<boolean>;
+  peekTerminalSnapshot(
+    terminalId: string,
+    tailLines?: number | null,
+  ): Promise<TerminalPeekSnapshot>;
+  getWebauthnStatus(): Promise<WebAuthnStatusView_Serialize>;
+  transcribeRemoteAudio(
+    audioB64: string,
+    mimeType?: string | null,
+    filename?: string | null,
+  ): Promise<RemoteAudioTranscriptionView>;
+  getOsWatcherStatus(): Promise<OsWatcherRuntimeStatus>;
+  sendWakeOnLan(macAddress: string, broadcastAddr?: string | null): Promise<WolResult>;
+  toggleQuickOverlay(): Promise<void>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -1177,6 +1244,35 @@ export function createTauriClient(): DesktopClient {
     },
     getTerminalConfig: () => commands.getTerminalConfig(),
     updateTerminalConfig: (config) => commands.updateTerminalConfig(config),
+    getExecutionEnvironments: (projectId) => commands.getExecutionEnvironments(projectId),
+    refreshMeshCapabilities: (projectId) => commands.refreshMeshCapabilities(projectId),
+    updateSessionExecutionTarget: (sessionId, input) =>
+      commands.updateSessionExecutionTarget(sessionId, input),
+    forkSessionToEnvironment: (sessionId, targetDeviceId, isolationMode, newTitle = null) =>
+      commands.forkSessionToEnvironment(sessionId, targetDeviceId, isolationMode, newTitle),
+    switchLocalGitBranch: (projectId, branch) => commands.switchLocalGitBranch(projectId, branch),
+    meshFetchProjectFile: (deviceId, projectId, relativePath, maxBytes = null) =>
+      commands.meshFetchProjectFile(deviceId, projectId, relativePath, maxBytes),
+    meshProxyLocalModel: (deviceId, endpointId, path, bodyJson) =>
+      commands.meshProxyLocalModel(deviceId, endpointId, path, bodyJson),
+    listSshHosts: () => commands.listSshHosts(),
+    configureSshHost: (input) => commands.configureSshHost(input),
+    connectSshHost: (hostAlias) => commands.connectSshHost(hostAlias),
+    disconnectSshHost: (hostAlias) => commands.disconnectSshHost(hostAlias),
+    createPreviewTunnel: (input) => commands.createPreviewTunnel(input),
+    listPreviewTunnels: () => commands.listPreviewTunnels(),
+    revokePreviewTunnel: (tunnelId) => commands.revokePreviewTunnel(tunnelId),
+    peekTerminalSnapshot: (terminalId, tailLines = null) =>
+      commands.peekTerminalSnapshot(terminalId, tailLines),
+    getWebauthnStatus: () => commands.getWebauthnStatus(),
+    transcribeRemoteAudio: (audioB64, mimeType = null, filename = null) =>
+      commands.transcribeRemoteAudio(audioB64, mimeType, filename),
+    getOsWatcherStatus: () => commands.getOsWatcherStatus(),
+    sendWakeOnLan: (macAddress, broadcastAddr = null) =>
+      commands.sendWakeOnLan(macAddress, broadcastAddr),
+    toggleQuickOverlay: async () => {
+      await commands.toggleQuickOverlay();
+    },
   };
 }
 

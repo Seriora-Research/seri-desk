@@ -120,6 +120,36 @@ impl SessionWorkspaceMode {
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
 )]
 #[serde(rename_all = "kebab-case")]
+pub enum WorkspaceIsolationMode {
+    #[default]
+    LocalCheckout,
+    GitWorktree,
+    OverlaySandbox,
+}
+
+impl WorkspaceIsolationMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalCheckout => "local-checkout",
+            Self::GitWorktree => "git-worktree",
+            Self::OverlaySandbox => "overlay-sandbox",
+        }
+    }
+
+    pub fn from_db_str(raw: &str) -> Option<Self> {
+        match raw {
+            "local-checkout" => Some(Self::LocalCheckout),
+            "git-worktree" => Some(Self::GitWorktree),
+            "overlay-sandbox" => Some(Self::OverlaySandbox),
+            _ => None,
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum SessionAgentState {
     #[default]
     Idle,
@@ -367,6 +397,12 @@ pub struct SessionSummary {
     #[serde(default)]
     pub worktree_branch: Option<String>,
     #[serde(default)]
+    pub execution_device_id: Option<String>,
+    #[serde(default)]
+    pub execution_ssh_host: Option<String>,
+    #[serde(default)]
+    pub isolation_mode: WorkspaceIsolationMode,
+    #[serde(default)]
     pub agent_state: SessionAgentState,
     #[serde(default)]
     pub unread_mail_count: u32,
@@ -405,6 +441,63 @@ pub struct UpdateSessionMetadataInput {
     pub archived: Option<bool>,
     #[serde(default)]
     pub marked_unread: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSessionExecutionTargetInput {
+    /// Canonical device ID (`Some(None)` clears to follow current device; `None` leaves unchanged).
+    #[serde(default)]
+    pub execution_device_id: Option<Option<String>>,
+    /// SSH host alias from `~/.ssh/config` (`Some(None)` clears; `None` leaves unchanged).
+    #[serde(default)]
+    pub execution_ssh_host: Option<Option<String>>,
+    #[serde(default)]
+    pub isolation_mode: Option<WorkspaceIsolationMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SshHostProfileRecord {
+    pub host_alias: String,
+    pub daemon_port: u16,
+    #[specta(type = Option<Number>)]
+    pub last_used_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewTunnelRecord {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub target_port: u16,
+    pub listen_port: u16,
+    pub label: Option<String>,
+    #[specta(type = Number)]
+    pub created_at_ms: i64,
+    #[specta(type = Number)]
+    pub expires_at_ms: i64,
+    #[specta(type = Option<Number>)]
+    pub revoked_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebAuthnCredentialRecord {
+    pub device_id: String,
+    pub credential_id_b64: String,
+    pub public_key_cose: Vec<u8>,
+    pub sign_count: u32,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceCapabilityCacheRecord {
+    pub device_id: String,
+    pub capabilities_json: String,
+    #[specta(type = Number)]
+    pub updated_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -1286,6 +1379,36 @@ pub struct ScheduleDeliveryReceipt {
     pub error: Option<String>,
 }
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScheduleTriggerKind {
+    #[default]
+    Cron,
+    ConnectorWatch,
+    OsEvent,
+}
+
+impl ScheduleTriggerKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cron => "cron",
+            Self::ConnectorWatch => "connector-watch",
+            Self::OsEvent => "os-event",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "cron" => Some(Self::Cron),
+            "connector-watch" | "connector_watch" => Some(Self::ConnectorWatch),
+            "os-event" | "os_event" => Some(Self::OsEvent),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRecord {
@@ -1293,6 +1416,10 @@ pub struct ScheduleRecord {
     pub project_id: String,
     pub name: String,
     pub prompt: String,
+    #[serde(default)]
+    pub trigger_kind: ScheduleTriggerKind,
+    #[serde(default)]
+    pub trigger_config_json: Option<String>,
     #[serde(default)]
     pub target_kind: ScheduleTargetKind,
     #[serde(default)]
@@ -1355,6 +1482,10 @@ pub struct CreateScheduleInput {
     #[serde(default)]
     pub prompt: String,
     #[serde(default)]
+    pub trigger_kind: ScheduleTriggerKind,
+    #[serde(default)]
+    pub trigger_config_json: Option<String>,
+    #[serde(default)]
     pub target_kind: ScheduleTargetKind,
     #[serde(default)]
     pub reflex_id: Option<String>,
@@ -1396,6 +1527,10 @@ pub struct CreateScheduleInput {
 pub struct UpdateScheduleInput {
     pub name: Option<String>,
     pub prompt: Option<String>,
+    #[serde(default)]
+    pub trigger_kind: Option<ScheduleTriggerKind>,
+    #[serde(default)]
+    pub trigger_config_json: Option<String>,
     pub target_kind: Option<ScheduleTargetKind>,
     pub reflex_id: Option<String>,
     #[serde(default)]
@@ -2721,6 +2856,12 @@ pub struct SyncedSessionPayload {
     pub archived: bool,
     pub marked_unread: bool,
     pub sort_order: Option<i64>,
+    #[serde(default)]
+    pub execution_device_id: Option<String>,
+    #[serde(default)]
+    pub execution_ssh_host: Option<String>,
+    #[serde(default)]
+    pub isolation_mode: WorkspaceIsolationMode,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }

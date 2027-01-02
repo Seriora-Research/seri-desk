@@ -28,6 +28,18 @@ pub const ALLOWED_REMOTE_RPC_METHODS: &[&str] = &[
     "update_session_title",
     "update_session_route",
     "update_session_metadata",
+    "update_session_execution_target",
+    "fork_session_to_environment",
+    "get_execution_environments",
+    "refresh_mesh_capabilities",
+    "mesh_fetch_project_file",
+    "mesh_proxy_local_model",
+    "create_preview_tunnel",
+    "list_preview_tunnels",
+    "revoke_preview_tunnel",
+    "peek_terminal_snapshot",
+    "get_webauthn_status",
+    "transcribe_remote_audio",
     "mark_session_read",
     "mark_project_read",
     "mark_all_sessions_read",
@@ -70,7 +82,9 @@ pub const ALLOWED_REMOTE_RPC_METHODS: &[&str] = &[
     "list_background_processes",
     "get_background_process_logs",
     "get_persistent_run_by_session",
+    "start_persistent_run",
     "get_swarm_run_by_session",
+    "run_swarm",
     "get_arena_run",
     "list_reflexes",
     "list_reflex_runs",
@@ -83,6 +97,8 @@ pub const ALLOWED_REMOTE_RPC_METHODS: &[&str] = &[
     "get_subagent_role_routes",
     "get_trajectory_config",
     "get_trajectory_stats",
+    "get_os_watcher_status",
+    "send_wake_on_lan",
 ];
 
 pub fn is_method_allowed_remotely(method: &str) -> bool {
@@ -193,5 +209,22 @@ mod tests {
             "input": { "name": "Sneaky", "roots": ["C:\\Windows"] }
         });
         assert!(enforce_remote_rpc_policy("create_project", &mut project_with_roots).is_err());
+
+        // Phase 18 PR 1 mesh & environment RPCs are explicitly allowed while permission escalation stays blocked.
+        assert!(is_method_allowed_remotely("get_execution_environments"));
+        assert!(is_method_allowed_remotely(
+            "update_session_execution_target"
+        ));
+        assert!(is_method_allowed_remotely("fork_session_to_environment"));
+        assert!(is_method_allowed_remotely("start_persistent_run"));
+        assert!(is_method_allowed_remotely("run_swarm"));
+        assert!(is_method_allowed_remotely("mesh_fetch_project_file"));
+        assert!(is_method_allowed_remotely("mesh_proxy_local_model"));
+        assert!(is_method_allowed_remotely("create_preview_tunnel"));
+        assert!(is_method_allowed_remotely("list_preview_tunnels"));
+        assert!(is_method_allowed_remotely("revoke_preview_tunnel"));
+        assert!(is_method_allowed_remotely("peek_terminal_snapshot"));
+        assert!(is_method_allowed_remotely("get_webauthn_status"));
+        assert!(is_method_allowed_remotely("transcribe_remote_audio"));
     }
 }

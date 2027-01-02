@@ -2260,7 +2260,9 @@ pub async fn create_schedule(
     state: State<'_, AppState>,
     input: CreateScheduleInput,
 ) -> Result<ScheduleRecord, String> {
-    run_blocking(&state, move |state| create_schedule_impl(&state, input)).await
+    let created = run_blocking(&state, move |state| create_schedule_impl(&state, input)).await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(created)
 }
 
 #[tauri::command]
@@ -2270,16 +2272,20 @@ pub async fn update_schedule(
     id: String,
     input: UpdateScheduleInput,
 ) -> Result<ScheduleRecord, String> {
-    run_blocking(&state, move |state| {
+    let updated = run_blocking(&state, move |state| {
         update_schedule_impl(&state, &id, input)
     })
-    .await
+    .await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(updated)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_schedule(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    run_blocking(&state, move |state| delete_schedule_impl(&state, &id)).await
+    let deleted = run_blocking(&state, move |state| delete_schedule_impl(&state, &id)).await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -2289,10 +2295,12 @@ pub async fn pause_schedule(
     id: String,
     reason: Option<String>,
 ) -> Result<ScheduleRecord, String> {
-    run_blocking(&state, move |state| {
+    let paused = run_blocking(&state, move |state| {
         pause_schedule_impl(&state, &id, reason.as_deref())
     })
-    .await
+    .await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(paused)
 }
 
 #[tauri::command]
@@ -2301,7 +2309,9 @@ pub async fn resume_schedule(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<ScheduleRecord, String> {
-    run_blocking(&state, move |state| resume_schedule_impl(&state, &id)).await
+    let resumed = run_blocking(&state, move |state| resume_schedule_impl(&state, &id)).await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(resumed)
 }
 
 #[tauri::command]
@@ -4231,10 +4241,12 @@ pub async fn claim_schedule_ownership(
     state: State<'_, AppState>,
     schedule_id: String,
 ) -> Result<bool, String> {
-    run_blocking(&state, move |state| {
+    let claimed = run_blocking(&state, move |state| {
         crate::sync::claim_schedule_ownership_impl(&state, &schedule_id)
     })
-    .await
+    .await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(claimed)
 }
 
 #[tauri::command]
@@ -4362,6 +4374,234 @@ pub async fn remove_trusted_p2p_peer(
     node_id: String,
 ) -> Result<bool, String> {
     crate::sync::remove_trusted_p2p_peer_impl(&state, &node_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_execution_environments(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<crate::mesh::ExecutionEnvironmentsView, String> {
+    run_blocking(&state, move |state| {
+        crate::mesh::get_execution_environments_impl(&state, &project_id)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn refresh_mesh_capabilities(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<crate::mesh::ExecutionEnvironmentsView, String> {
+    crate::mesh::refresh_mesh_capabilities_impl(&state, &project_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_session_execution_target(
+    state: State<'_, AppState>,
+    session_id: String,
+    input: seri_storage::models::UpdateSessionExecutionTargetInput,
+) -> Result<crate::mesh::ExecutionTargetUpdateOutcome, String> {
+    run_blocking(&state, move |state| {
+        crate::mesh::update_session_execution_target_impl(&state, &session_id, input)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn fork_session_to_environment(
+    state: State<'_, AppState>,
+    session_id: String,
+    target_device_id: Option<String>,
+    isolation_mode: Option<seri_storage::models::WorkspaceIsolationMode>,
+    new_title: Option<String>,
+) -> Result<seri_storage::models::SessionSummary, String> {
+    run_blocking(&state, move |state| {
+        crate::mesh::fork_session_to_environment_impl(
+            &state,
+            &session_id,
+            target_device_id,
+            isolation_mode,
+            new_title,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn switch_local_git_branch(
+    state: State<'_, AppState>,
+    project_id: String,
+    branch: String,
+) -> Result<crate::mesh::SwitchLocalGitBranchResult, String> {
+    run_blocking(&state, move |state| {
+        crate::mesh::switch_local_git_branch_impl(&state, &project_id, &branch)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mesh_fetch_project_file(
+    state: State<'_, AppState>,
+    device_id: String,
+    project_id: String,
+    relative_path: String,
+    max_bytes: Option<u32>,
+) -> Result<seri_sync::MeshFetchedFile, String> {
+    crate::mesh::mesh_fetch_project_file_impl(
+        &state,
+        &device_id,
+        &project_id,
+        &relative_path,
+        max_bytes,
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn mesh_proxy_local_model(
+    state: State<'_, AppState>,
+    device_id: String,
+    endpoint_id: Option<String>,
+    path: String,
+    body_json: String,
+) -> Result<crate::mesh::MeshProxyLocalModelResponse, String> {
+    crate::mesh::mesh_proxy_local_model_impl(&state, &device_id, endpoint_id, path, body_json).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ssh_hosts(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::ssh_tunnel::SshHostOption>, String> {
+    crate::ssh_tunnel::list_ssh_hosts_impl(&state).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn configure_ssh_host(
+    state: State<'_, AppState>,
+    input: crate::ssh_tunnel::ConfigureSshHostInput,
+) -> Result<crate::ssh_tunnel::SshHostOption, String> {
+    crate::ssh_tunnel::configure_ssh_host_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn connect_ssh_host(
+    state: State<'_, AppState>,
+    host_alias: String,
+) -> Result<crate::ssh_tunnel::SshTunnelConnectionStatus, String> {
+    crate::ssh_tunnel::connect_ssh_host_impl(&state, &host_alias).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn disconnect_ssh_host(
+    state: State<'_, AppState>,
+    host_alias: String,
+) -> Result<bool, String> {
+    Ok(crate::ssh_tunnel::disconnect_ssh_host_impl(&state, &host_alias).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn create_preview_tunnel(
+    state: State<'_, AppState>,
+    input: seri_remote::CreatePreviewTunnelInput,
+) -> Result<seri_remote::PreviewTunnelView, String> {
+    crate::preview_tunnel::create_preview_tunnel_impl(&state, input).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_preview_tunnels(
+    state: State<'_, AppState>,
+) -> Result<Vec<seri_remote::PreviewTunnelView>, String> {
+    Ok(crate::preview_tunnel::list_preview_tunnels_impl(&state).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn revoke_preview_tunnel(
+    state: State<'_, AppState>,
+    tunnel_id: String,
+) -> Result<bool, String> {
+    crate::preview_tunnel::revoke_preview_tunnel_impl(&state, &tunnel_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn peek_terminal_snapshot(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    tail_lines: Option<u32>,
+) -> Result<crate::preview_tunnel::TerminalPeekSnapshot, String> {
+    run_blocking(&state, move |state| {
+        crate::preview_tunnel::peek_terminal_snapshot_impl(&state, &terminal_id, tail_lines)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_webauthn_status(
+    state: State<'_, AppState>,
+) -> Result<seri_remote::WebAuthnStatusView, String> {
+    Ok(crate::preview_tunnel::get_webauthn_status_impl(&state))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn transcribe_remote_audio(
+    state: State<'_, AppState>,
+    audio_b64: String,
+    mime_type: Option<String>,
+    filename: Option<String>,
+) -> Result<crate::preview_tunnel::RemoteAudioTranscriptionView, String> {
+    crate::preview_tunnel::transcribe_remote_audio_impl(
+        &state,
+        &audio_b64,
+        mime_type.as_deref(),
+        filename.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_os_watcher_status(
+    state: State<'_, AppState>,
+) -> Result<seri_os::OsWatcherRuntimeStatus, String> {
+    Ok(crate::os_watchers::get_os_watcher_status_impl(&state).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn send_wake_on_lan(
+    mac_address: String,
+    broadcast_addr: Option<String>,
+) -> Result<seri_os::WolResult, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::os_watchers::send_wake_on_lan_impl(&mac_address, broadcast_addr.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn toggle_quick_overlay(app: AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
+    crate::desktop::reveal_main_window(&app);
+    let _ = app.emit(crate::os_watchers::QUICK_OVERLAY_TOGGLE_EVENT, true);
+    Ok(())
 }
 
 fn now_ms() -> i64 {

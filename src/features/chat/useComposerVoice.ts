@@ -164,6 +164,7 @@ export function useComposerVoice({
   onAutoSend,
   onShowNotice,
 }: UseComposerVoiceOptions): UseComposerVoiceResult {
+  const runtimeMode = useAppSelector((s) => s.runtime);
   const voiceConfig = useAppSelector((s) => s.voiceConfig);
   const voiceDownloadProgress = useAppSelector((s) => s.voiceDownloadProgress);
   const loadVoiceConfig = useAppSelector((s) => s.loadVoiceConfig);
@@ -171,6 +172,7 @@ export function useComposerVoice({
   const startVoiceRecordingAction = useAppSelector((s) => s.startVoiceRecording);
   const stopVoiceRecordingAction = useAppSelector((s) => s.stopVoiceRecording);
   const cancelVoiceRecordingAction = useAppSelector((s) => s.cancelVoiceRecording);
+  const transcribeRemoteAudioAction = useAppSelector((s) => s.transcribeRemoteAudio);
   const downloadVoiceModelAction = useAppSelector((s) => s.downloadVoiceModel);
   const cancelVoiceDownloadAction = useAppSelector((s) => s.cancelVoiceDownload);
   const handleVoiceDownloadProgress = useAppSelector((s) => s.handleVoiceDownloadProgress);
@@ -233,6 +235,10 @@ export function useComposerVoice({
   const handledRecordingIdsRef = useRef<Set<string>>(new Set());
   const pendingTranscriptByScopeRef = useRef<Map<string, string>>(new Map());
   const prevScopeKeyRef = useRef(scopeKey);
+  const remoteRecorderRef = useRef<MediaRecorder | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const remoteChunksRef = useRef<Blob[]>([]);
+  const remoteMimeRef = useRef<string>("audio/webm");
 
   const voiceEnabled = voiceConfig?.config.enabled ?? true;
   const shortcutEnabled = voiceConfig?.config.shortcutEnabled ?? true;
@@ -336,6 +342,52 @@ export function useComposerVoice({
 
       inFlightCommandRef.current = true;
       try {
+        if (runtimeMode === "remote" && remoteRecorderRef.current) {
+          const recorder = remoteRecorderRef.current;
+          const mimeType = remoteMimeRef.current || recorder.mimeType || "audio/webm";
+          const audioBlob = await new Promise<Blob>((resolve) => {
+            recorder.onstop = () => {
+              resolve(new Blob(remoteChunksRef.current, { type: mimeType }));
+            };
+            if (recorder.state !== "inactive") {
+              recorder.stop();
+            } else {
+              resolve(new Blob(remoteChunksRef.current, { type: mimeType }));
+            }
+          });
+          remoteStreamRef.current?.getTracks().forEach((track) => {
+            track.stop();
+          });
+          remoteStreamRef.current = null;
+          remoteRecorderRef.current = null;
+          remoteChunksRef.current = [];
+
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result ?? ""));
+            reader.onerror = () => reject(new Error("Failed reading recorded audio"));
+            reader.readAsDataURL(audioBlob);
+          });
+          const transcribed = await transcribeRemoteAudioAction(dataUrl, mimeType, "walkie.webm");
+          const syntheticResult: VoiceTranscriptionResult_Serialize = {
+            recordingId: meta.recordingId,
+            text: transcribed.text,
+            detectedLanguage: null,
+            provider: voiceConfigRef.current?.config.provider ?? "local-whisper",
+            routeLabel: transcribed.routeLabel,
+            modelId: voiceConfigRef.current?.config.apiModel ?? "remote-audio",
+            audioDurationMs: Math.max(100, Date.now() - startedAtLocalMsRef.current),
+            processingMs: 0,
+            wasSilence: transcribed.text.trim().length === 0,
+            salvagedDisconnect: false,
+          };
+          if (stateRef.current.phase !== "transcribing") {
+            return;
+          }
+          await applyTranscriptionResult(syntheticResult, meta);
+          return;
+        }
+
         const result = await stopVoiceRecordingAction();
         if (stateRef.current.phase !== "transcribing") {
           return;
@@ -361,7 +413,13 @@ export function useComposerVoice({
         inFlightCommandRef.current = false;
       }
     },
-    [applyTranscriptionResult, stopVoiceRecordingAction, updateState],
+    [
+      applyTranscriptionResult,
+      runtimeMode,
+      stopVoiceRecordingAction,
+      transcribeRemoteAudioAction,
+      updateState,
+    ],
   );
 
   const startRecordingInternal = useCallback(
@@ -398,6 +456,58 @@ export function useComposerVoice({
 
       inFlightCommandRef.current = true;
       try {
+        if (runtimeMode === "remote") {
+          if (
+            typeof navigator === "undefined" ||
+            !navigator.mediaDevices?.getUserMedia ||
+            typeof MediaRecorder === "undefined"
+          ) {
+            throw new Error("Microphone capture is unavailable in this browser.");
+          }
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+            ? "audio/webm;codecs=opus"
+            : MediaRecorder.isTypeSupported("audio/mp4")
+              ? "audio/mp4"
+              : "audio/webm";
+          const recorder = new MediaRecorder(stream, { mimeType });
+          remoteChunksRef.current = [];
+          remoteMimeRef.current = mimeType;
+          recorder.ondataavailable = (ev) => {
+            if (ev.data.size > 0) {
+              remoteChunksRef.current.push(ev.data);
+            }
+          };
+          remoteStreamRef.current = stream;
+          remoteRecorderRef.current = recorder;
+          recorder.start(250);
+
+          if (cancelledDuringStartRef.current || scopeKeyRef.current !== targetScopeKey) {
+            recorder.stop();
+            stream.getTracks().forEach((t) => {
+              t.stop();
+            });
+            remoteStreamRef.current = null;
+            remoteRecorderRef.current = null;
+            updateState({ phase: "idle", error: null });
+            return;
+          }
+
+          const effectiveHoldStart = holdClearedDuringStartRef.current ? null : startedViaHoldAtMs;
+          startedAtLocalMsRef.current = Date.now();
+          updateState({
+            phase: "recording",
+            recordingId: `remote-${Date.now()}`,
+            deviceName: "Mobile Mic",
+            targetScopeKey,
+            insertRange,
+            startedViaHoldAtMs: effectiveHoldStart,
+            silentWarning: false,
+            nearLimit: false,
+          });
+          return;
+        }
+
         const started = await startVoiceRecordingAction();
         if (cancelledDuringStartRef.current || scopeKeyRef.current !== targetScopeKey) {
           void cancelVoiceRecordingAction();
@@ -446,6 +556,7 @@ export function useComposerVoice({
       cancelVoiceRecordingAction,
       draftRef,
       finishRecording,
+      runtimeMode,
       startVoiceRecordingAction,
       textareaRef,
       updateState,
@@ -468,6 +579,23 @@ export function useComposerVoice({
     levelsRef.current.fill(0);
     elapsedMsRef.current = 0;
     updateState({ phase: "idle", error: null });
+    if (remoteRecorderRef.current) {
+      try {
+        if (remoteRecorderRef.current.state !== "inactive") {
+          remoteRecorderRef.current.stop();
+        }
+      } catch {
+        // ignore stop failure
+      }
+      remoteStreamRef.current?.getTracks().forEach((t) => {
+        t.stop();
+      });
+      remoteStreamRef.current = null;
+      remoteRecorderRef.current = null;
+      remoteChunksRef.current = [];
+      textareaRef.current?.focus();
+      return;
+    }
     try {
       await cancelVoiceRecordingAction();
     } catch {

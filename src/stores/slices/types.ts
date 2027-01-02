@@ -29,6 +29,7 @@ import type {
   CompactionOutcomeView,
   CompiledReflexDraft_Serialize,
   ComputerPairingInvite,
+  ConfigureSshHostInput_Deserialize,
   ConfigureSyncFolderInput_Deserialize,
   ConfigureSyncGoogleDriveInput_Deserialize,
   ConfigureSyncResult_Serialize,
@@ -45,6 +46,7 @@ import type {
   ConnectorToolView,
   CreateAgentSessionRequest_Deserialize,
   CreateLocalEndpointInput,
+  CreatePreviewTunnelInput_Deserialize,
   CreateProjectInput,
   CreateScheduleInput_Deserialize,
   CredentialAccountRecord_Serialize,
@@ -54,6 +56,8 @@ import type {
   DesktopPreferences_Deserialize,
   DesktopPreferences_Serialize,
   DiagnosticsReport_Serialize,
+  ExecutionEnvironmentsView_Serialize,
+  ExecutionTargetUpdateOutcome_Serialize,
   ExternalRuntimeLoginOutcome_Serialize,
   ExternalRuntimeStatus_Serialize,
   HooksTrustStatusView_Serialize,
@@ -82,6 +86,7 @@ import type {
   MessageSearchHit,
   ModelTier,
   ModeProgressEvent_Deserialize,
+  OsWatcherRuntimeStatus,
   PairedDeviceRecord_Serialize,
   PairingChallengeView_Serialize,
   PendingPairingCandidate_Serialize,
@@ -98,6 +103,7 @@ import type {
   PolicyEvolveProgress,
   PolicyEvolveReport_Serialize,
   PolicyOverviewView_Serialize,
+  PreviewTunnelView_Serialize,
   Project,
   ProviderStatusView_Serialize,
   QueuedMessage,
@@ -109,6 +115,7 @@ import type {
   ReflexRunEvent_Deserialize,
   ReflexRunRecord_Serialize,
   ReflexSuggestion,
+  RemoteAudioTranscriptionView,
   RemoteHostStatus_Serialize,
   RemotePairingChallenge,
   RestoreOutcome,
@@ -136,6 +143,8 @@ import type {
   ShellProfile_Serialize,
   SkillSummaryView_Serialize,
   SpeedMode,
+  SshHostOption_Serialize,
+  SshTunnelConnectionStatus_Serialize,
   StartConnectorOAuthInput_Deserialize,
   StorageGcReport,
   SubagentRoleRoutesView,
@@ -146,6 +155,7 @@ import type {
   SyncRunReport,
   SyncStatusView_Serialize,
   TerminalMeta_Serialize,
+  TerminalPeekSnapshot,
   TerminalScope,
   TerminalStreamEvent_Deserialize,
   TerminalToolConfig_Deserialize,
@@ -177,8 +187,11 @@ import type {
   VoiceSessionState,
   VoiceTranscriptionResult_Serialize,
   WakeLockChangedPayload,
+  WebAuthnStatusView_Serialize,
   WebSearchConfigView_Serialize,
+  WolResult,
   WorkspaceFilePreview,
+  WorkspaceIsolationMode,
   WorktreeApplyOutcome,
   WorktreeStatusView,
 } from "../../bindings/tauri";
@@ -443,6 +456,25 @@ export interface AppState {
   projectPermissionPolicyByProject: Record<string, PermissionPolicy_Serialize>;
   sessionPermissionModeBySession: Record<string, PermissionMode | null>;
   draftPermissionMode: PermissionMode | null;
+  executionEnvironmentsByProject: Record<string, ExecutionEnvironmentsView_Serialize>;
+  executionEnvironmentsLoading: boolean;
+  sshHosts: SshHostOption_Serialize[];
+  sshHostsLoading: boolean;
+  previewTunnels: PreviewTunnelView_Serialize[];
+  previewTunnelsLoading: boolean;
+  webauthnStatus: WebAuthnStatusView_Serialize | null;
+  osWatcherStatus: OsWatcherRuntimeStatus | null;
+  quickOverlayOpen: boolean;
+  draftExecutionDeviceId: string | null;
+  draftExecutionSshHost: string | null;
+  draftIsolationMode: WorkspaceIsolationMode;
+  pendingEnvironmentFork: {
+    sessionId: string;
+    targetDeviceId: string | null;
+    targetName: string;
+    isolationMode: WorkspaceIsolationMode | null;
+    reason: string;
+  } | null;
   permissionPolicyLoading: boolean;
   planMode: boolean;
   plansBySession: Record<string, PlanRecord_Serialize[]>;
@@ -759,6 +791,47 @@ export interface AppActions {
     mode: PermissionMode,
   ) => Promise<PermissionPolicy_Serialize | null>;
   setConversationPermissionMode: (mode: PermissionMode | null) => Promise<PermissionMode | null>;
+  loadExecutionEnvironments: (
+    projectId?: string,
+    refreshMesh?: boolean,
+  ) => Promise<ExecutionEnvironmentsView_Serialize | null>;
+  setConversationExecutionTarget: (
+    deviceId: string | null,
+    targetName?: string,
+  ) => Promise<ExecutionTargetUpdateOutcome_Serialize | null>;
+  loadSshHosts: () => Promise<SshHostOption_Serialize[]>;
+  setConversationSshHost: (
+    hostAlias: string | null,
+  ) => Promise<ExecutionTargetUpdateOutcome_Serialize | null>;
+  configureSshHost: (
+    input: ConfigureSshHostInput_Deserialize,
+  ) => Promise<SshHostOption_Serialize | null>;
+  connectSshHost: (hostAlias: string) => Promise<SshTunnelConnectionStatus_Serialize | null>;
+  disconnectSshHost: (hostAlias: string) => Promise<boolean>;
+  loadPreviewTunnels: () => Promise<PreviewTunnelView_Serialize[]>;
+  createPreviewTunnel: (
+    input: CreatePreviewTunnelInput_Deserialize,
+  ) => Promise<PreviewTunnelView_Serialize | null>;
+  revokePreviewTunnel: (tunnelId: string) => Promise<boolean>;
+  peekTerminalSnapshot: (
+    terminalId: string,
+    tailLines?: number | null,
+  ) => Promise<TerminalPeekSnapshot | null>;
+  loadWebauthnStatus: () => Promise<WebAuthnStatusView_Serialize | null>;
+  transcribeRemoteAudio: (
+    audioB64: string,
+    mimeType?: string | null,
+    filename?: string | null,
+  ) => Promise<RemoteAudioTranscriptionView>;
+  queueComposerDraftText: (text: string) => void;
+  loadOsWatcherStatus: () => Promise<OsWatcherRuntimeStatus | null>;
+  sendWakeOnLan: (macAddress: string, broadcastAddr?: string | null) => Promise<WolResult | null>;
+  setQuickOverlayOpen: (open: boolean) => void;
+  toggleQuickOverlayOpen: () => void;
+  setConversationIsolationMode: (mode: WorkspaceIsolationMode) => Promise<void>;
+  confirmPendingEnvironmentFork: () => Promise<SessionSummary | null>;
+  dismissPendingEnvironmentFork: () => void;
+  switchLocalGitBranch: (branch: string) => Promise<boolean>;
   resolveInterrupt: (
     sessionId: string,
     interruptId: string,
@@ -1624,6 +1697,19 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     projectPermissionPolicyByProject: {},
     sessionPermissionModeBySession: {},
     draftPermissionMode: null,
+    executionEnvironmentsByProject: {},
+    executionEnvironmentsLoading: false,
+    sshHosts: [],
+    sshHostsLoading: false,
+    previewTunnels: [],
+    previewTunnelsLoading: false,
+    webauthnStatus: null,
+    osWatcherStatus: null,
+    quickOverlayOpen: false,
+    draftExecutionDeviceId: null,
+    draftExecutionSshHost: null,
+    draftIsolationMode: "local-checkout",
+    pendingEnvironmentFork: null,
     permissionPolicyLoading: false,
     planMode: false,
     plansBySession: {},
@@ -1897,6 +1983,28 @@ export type WorkspaceSlice = Pick<
   | "loadTrustedP2pPeers"
   | "removeTrustedP2pPeer"
   | "bindProjectLocalRoots"
+  | "loadExecutionEnvironments"
+  | "setConversationExecutionTarget"
+  | "loadSshHosts"
+  | "setConversationSshHost"
+  | "configureSshHost"
+  | "connectSshHost"
+  | "disconnectSshHost"
+  | "loadPreviewTunnels"
+  | "createPreviewTunnel"
+  | "revokePreviewTunnel"
+  | "peekTerminalSnapshot"
+  | "loadWebauthnStatus"
+  | "transcribeRemoteAudio"
+  | "queueComposerDraftText"
+  | "loadOsWatcherStatus"
+  | "sendWakeOnLan"
+  | "setQuickOverlayOpen"
+  | "toggleQuickOverlayOpen"
+  | "setConversationIsolationMode"
+  | "confirmPendingEnvironmentFork"
+  | "dismissPendingEnvironmentFork"
+  | "switchLocalGitBranch"
   | "refreshSyncedWorkspaceData"
   | "handleSyncStatusChanged"
   | "subscribeSyncStatusEvents"

@@ -32,6 +32,8 @@ import type {
   CredentialAccountsOverview,
   DesktopPreferences_Serialize,
   DiagnosticsReport_Serialize,
+  ExecutionEnvironmentsView_Serialize,
+  ExecutionTargetUpdateOutcome_Serialize,
   ExternalRuntimeStatus_Serialize,
   GenerateSessionTitleInput_Deserialize,
   HooksTrustStatusView_Serialize,
@@ -54,9 +56,12 @@ import type {
   McpToolDescriptor,
   MemoryAutoWriteRecord_Serialize,
   MemoryConsolidateOutcome,
+  MeshFetchedFile,
+  MeshProxyLocalModelResponse,
   MessagePartView_Serialize,
   MessageSearchHit,
   ModelTier,
+  OsWatcherRuntimeStatus,
   PairedDeviceRecord_Serialize,
   PairingChallengeView_Serialize,
   PendingPairingCandidate_Serialize,
@@ -72,6 +77,7 @@ import type {
   PolicyEvolveProgress,
   PolicyEvolveReport_Serialize,
   PolicyOverviewView_Serialize,
+  PreviewTunnelView_Serialize,
   Project,
   ProviderKind,
   QueuedMessage,
@@ -81,6 +87,7 @@ import type {
   ReflexRecord_Serialize,
   ReflexRunRecord_Serialize,
   ReflexSuggestion,
+  RemoteAudioTranscriptionView,
   RemoteHostConfig_Serialize,
   RemoteHostStatus_Serialize,
   RemotePairingChallenge,
@@ -99,15 +106,19 @@ import type {
   SessionTranscriptView_Serialize,
   ShellProfile_Serialize,
   SkillSummaryView_Serialize,
+  SshHostOption_Serialize,
+  SshTunnelConnectionStatus_Serialize,
   StorageGcReport,
   SubagentRoleRoutesView,
   SwarmDefaultsConfig_Serialize,
   SwarmRunView_Serialize,
+  SwitchLocalGitBranchResult_Serialize,
   SyncFolderProbe_Serialize,
   SyncRunReport,
   SyncStatusView_Serialize,
   TerminalCreateInput_Deserialize,
   TerminalMeta_Serialize,
+  TerminalPeekSnapshot,
   TerminalStreamEvent_Deserialize,
   TerminalToolConfig_Deserialize,
   TerminalToolConfig_Serialize,
@@ -119,6 +130,7 @@ import type {
   TurnEvent_Deserialize,
   UpdateCheckResult_Serialize,
   UpdateInstallResult_Serialize,
+  UpdateSessionExecutionTargetInput_Deserialize,
   VoiceConfig_Serialize,
   VoiceConfigView_Serialize,
   VoiceDownloadProgressEvent_Deserialize,
@@ -129,8 +141,11 @@ import type {
   VoiceSessionEvent_Serialize,
   VoiceSessionState,
   VoiceTranscriptionResult_Serialize,
+  WebAuthnStatusView_Serialize,
   WebSearchConfigView_Serialize,
+  WolResult,
   WorkspaceFilePreview,
+  WorkspaceIsolationMode,
 } from "../bindings/tauri";
 import {
   DEFAULT_PERMISSION_POLICY,
@@ -642,6 +657,9 @@ function normalizeSessionSummary(session: SessionSummary): SessionSummary_Serial
     workspaceMode: session.workspaceMode ?? "inherit",
     worktreePath: session.worktreePath ?? null,
     worktreeBranch: session.worktreeBranch ?? null,
+    executionDeviceId: session.executionDeviceId ?? null,
+    executionSshHost: session.executionSshHost ?? null,
+    isolationMode: session.isolationMode ?? "local-checkout",
     agentState: session.agentState ?? "idle",
     unreadMailCount: session.unreadMailCount ?? 0,
     runtimeKind: session.runtimeKind ?? "native",
@@ -739,6 +757,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
 
   const compactWindowStarts = new Map<string, number>();
   const attachedImages = new Map<string, AttachedImageView>();
+  const previewTunnels = new Map<string, PreviewTunnelView_Serialize>();
   const activeTurnControllers = new Map<string, AbortController>();
   const activeTurnEventForwarders = new Map<string, (event: TurnEvent_Deserialize) => void>();
   const queuedMessagesBySession = new Map<string, QueuedMessage[]>();
@@ -4035,6 +4054,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         workspaceMode: "inherit",
         worktreePath: null,
         worktreeBranch: null,
+        executionDeviceId: null,
+        executionSshHost: null,
+        isolationMode: "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
         runtimeKind: "native",
@@ -4094,6 +4116,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         workspaceMode: input.workspaceMode ?? "inherit",
         worktreePath: isWorktree ? `/tmp/seri-worktrees/${input.projectId}/${id}` : null,
         worktreeBranch: isWorktree ? `seri/session-${id.slice(-8)}` : null,
+        executionDeviceId: null,
+        executionSshHost: null,
+        isolationMode: isWorktree ? "git-worktree" : "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
         runtimeKind: isAcp ? "acp" : "native",
@@ -6157,11 +6182,14 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         input.cadenceKind === "interval" && Number(cadenceValue) < 1800
           ? ("skip-missed" as const)
           : ("catch-up-once" as const);
+      const triggerKind = input.triggerKind ?? "cron";
       const record: ScheduleRecord_Serialize = {
         id: nextId("sched"),
         projectId: input.projectId,
         name,
         prompt: targetKind === "reflex" ? prompt : prompt,
+        triggerKind,
+        triggerConfigJson: input.triggerConfigJson ?? null,
         targetKind,
         reflexId: targetKind === "reflex" ? reflexId : null,
         targetSessionId: null,
@@ -6224,6 +6252,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         ...existing,
         name: input.name != null ? input.name.trim() : existing.name,
         prompt: input.prompt != null ? input.prompt.trim() : existing.prompt,
+        triggerKind: input.triggerKind ?? existing.triggerKind,
+        triggerConfigJson:
+          input.triggerConfigJson !== undefined
+            ? input.triggerConfigJson
+            : existing.triggerConfigJson,
         targetKind: nextTargetKind,
         reflexId: nextReflexId,
         reflexParams:
@@ -6544,6 +6577,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         workspaceMode: "inherit",
         worktreePath: null,
         worktreeBranch: null,
+        executionDeviceId: null,
+        executionSshHost: null,
+        isolationMode: "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
         runtimeKind: "native",
@@ -8440,6 +8476,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           workspaceMode: "inherit",
           worktreePath: null,
           worktreeBranch: null,
+          executionDeviceId: null,
+          executionSshHost: null,
+          isolationMode: "local-checkout",
           agentState: "idle",
           unreadMailCount: 0,
           runtimeKind: "native",
@@ -9354,6 +9393,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           workspaceMode: "inherit",
           worktreePath: null,
           worktreeBranch: null,
+          executionDeviceId: null,
+          executionSshHost: null,
+          isolationMode: "local-checkout",
           agentState: "idle",
           unreadMailCount: 0,
           runtimeKind: "native",
@@ -9437,6 +9479,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         workspaceMode: "inherit",
         worktreePath: null,
         worktreeBranch: null,
+        executionDeviceId: null,
+        executionSshHost: null,
+        isolationMode: "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
         runtimeKind: "native",
@@ -9624,6 +9669,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             : null,
         worktreeBranch:
           effectiveWorkspaceMode === "worktree" ? `seri/${agentName ?? "agent"}` : null,
+        executionDeviceId: null,
+        executionSshHost: null,
+        isolationMode: effectiveWorkspaceMode === "worktree" ? "git-worktree" : "local-checkout",
         agentState: "idle",
         unreadMailCount: 0,
         runtimeKind: "native",
@@ -9664,6 +9712,9 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           workspaceMode: "inherit",
           worktreePath: null,
           worktreeBranch: null,
+          executionDeviceId: null,
+          executionSshHost: null,
+          isolationMode: "local-checkout",
           agentState: "idle",
           unreadMailCount: 0,
           runtimeKind: "native",
@@ -10313,5 +10364,235 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           : null,
       };
     },
+    async getExecutionEnvironments(projectId): Promise<ExecutionEnvironmentsView_Serialize> {
+      const project = projects.get(projectId);
+      const hasLocalRoot = Boolean(
+        project && project.kind !== "general" && project.roots.length > 0,
+      );
+      return {
+        selfDeviceId: "preview-local-device",
+        selfDeviceName: "This Computer",
+        syncConfigured: false,
+        environments: [
+          {
+            deviceId: "preview-local-device",
+            nodeId: null,
+            name: "This Computer",
+            isLocal: true,
+            online: true,
+            os: "windows",
+            role: "workstation",
+            gpuSummary: null,
+            localModels: [],
+            hasLocalRoot,
+            gitState: {
+              projectId,
+              hasLocalRoot,
+              isGitRepo: hasLocalRoot,
+              currentBranch: hasLocalRoot ? "dev" : null,
+              localBranches: hasLocalRoot ? ["dev", "main"] : [],
+              remoteBranches: hasLocalRoot ? ["origin/dev", "origin/main"] : [],
+              hasRemote: hasLocalRoot,
+              githubConnected: false,
+            },
+            lastSeenMs: nextTimestamp(),
+          },
+        ],
+      };
+    },
+    async refreshMeshCapabilities(projectId): Promise<ExecutionEnvironmentsView_Serialize> {
+      return this.getExecutionEnvironments(projectId);
+    },
+    async updateSessionExecutionTarget(
+      sessionId: string,
+      input: UpdateSessionExecutionTargetInput_Deserialize,
+    ): Promise<ExecutionTargetUpdateOutcome_Serialize> {
+      const session = sessions.get(sessionId);
+      if (!session) throw new Error(`Session '${sessionId}' not found.`);
+      if (input.executionDeviceId !== undefined) {
+        session.executionDeviceId = input.executionDeviceId ?? null;
+        if (input.executionSshHost === undefined) {
+          session.executionSshHost = null;
+        }
+      }
+      if (input.executionSshHost !== undefined) {
+        session.executionSshHost = input.executionSshHost ?? null;
+        if (session.executionSshHost !== null) {
+          session.executionDeviceId = null;
+        }
+      }
+      if (input.isolationMode !== undefined && input.isolationMode !== null) {
+        session.isolationMode = input.isolationMode;
+      }
+      session.updatedAtMs = nextTimestamp();
+      return {
+        session: { ...session },
+        requiresFork: false,
+        reason: null,
+      };
+    },
+    async forkSessionToEnvironment(
+      sessionId: string,
+      targetDeviceId: string | null,
+      isolationMode: WorkspaceIsolationMode | null,
+      newTitle?: string | null,
+    ): Promise<SessionSummary_Serialize> {
+      const base = sessions.get(sessionId);
+      if (!base) throw new Error(`Session '${sessionId}' not found.`);
+      const now = nextTimestamp();
+      const baseMessages = messages.filter((m) => m.sessionId === base.id);
+      const forked: SessionSummary_Serialize = {
+        ...base,
+        id: `preview-fork-${now}`,
+        parentSessionId: base.id,
+        forkFromSeq: Math.max(0, baseMessages.length - 1),
+        title: newTitle?.trim() || `${base.title} (fork)`,
+        executionDeviceId: targetDeviceId,
+        isolationMode: isolationMode ?? base.isolationMode,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+      sessions.set(forked.id, forked);
+      for (const msg of baseMessages) {
+        messages.push({ ...msg, sessionId: forked.id });
+      }
+      return { ...forked };
+    },
+    async switchLocalGitBranch(
+      projectId: string,
+      branch: string,
+    ): Promise<SwitchLocalGitBranchResult_Serialize> {
+      return {
+        branch,
+        gitState: {
+          projectId,
+          hasLocalRoot: true,
+          isGitRepo: true,
+          currentBranch: branch,
+          localBranches: [branch, "main"].filter((v, idx, arr) => arr.indexOf(v) === idx),
+          remoteBranches: ["origin/dev", "origin/main"],
+          hasRemote: true,
+          githubConnected: false,
+        },
+      };
+    },
+    async meshFetchProjectFile(): Promise<MeshFetchedFile> {
+      throw new Error("Cross-device file fetch is only available in desktop runtime.");
+    },
+    async meshProxyLocalModel(): Promise<MeshProxyLocalModelResponse> {
+      throw new Error("Cross-device local model proxy is only available in desktop runtime.");
+    },
+    async listSshHosts(): Promise<SshHostOption_Serialize[]> {
+      return [];
+    },
+    async configureSshHost(input): Promise<SshHostOption_Serialize> {
+      return {
+        hostAlias: input.hostAlias,
+        hostname: null,
+        user: null,
+        sshPort: null,
+        daemonPort: input.daemonPort ?? 47892,
+        connected: false,
+        localTunnelPort: null,
+        hasDaemonToken: Boolean(input.daemonToken?.trim()),
+        remoteHostName: null,
+        lastUsedAtMs: nextTimestamp(),
+        fromSshConfig: false,
+      };
+    },
+    async connectSshHost(hostAlias): Promise<SshTunnelConnectionStatus_Serialize> {
+      return {
+        hostAlias,
+        connected: true,
+        localPort: 54789,
+        daemonPort: 47892,
+        remoteHostName: hostAlias,
+        remoteVersion: "0.11.0",
+      };
+    },
+    async disconnectSshHost(): Promise<boolean> {
+      return true;
+    },
+    async createPreviewTunnel(input): Promise<PreviewTunnelView_Serialize> {
+      if (input.targetPort < 1024) {
+        throw new Error("Preview tunnels only allow non-privileged loopback ports (1024-65535).");
+      }
+      const host = (input.targetHost ?? "127.0.0.1").trim();
+      if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost") {
+        throw new Error(`Refusing non-loopback preview tunnel target '${host}'.`);
+      }
+      const now = nextTimestamp();
+      const id = nextId("preview");
+      const listenPort = 54000 + (previewTunnels.size % 1000) + 1;
+      const view: PreviewTunnelView_Serialize = {
+        id,
+        sessionId: input.sessionId ?? null,
+        targetPort: input.targetPort,
+        listenPort,
+        label: input.label?.trim() || null,
+        previewUrls: [`http://127.0.0.1:${listenPort}/_seri_auth?ticket=preview-${id}`],
+        createdAtMs: now,
+        expiresAtMs: now + (input.ttlSeconds ?? 3600) * 1000,
+      };
+      previewTunnels.set(id, view);
+      return { ...view };
+    },
+    async listPreviewTunnels(): Promise<PreviewTunnelView_Serialize[]> {
+      return Array.from(previewTunnels.values()).map((t) => ({ ...t }));
+    },
+    async revokePreviewTunnel(tunnelId): Promise<boolean> {
+      return previewTunnels.delete(tunnelId);
+    },
+    async peekTerminalSnapshot(terminalId): Promise<TerminalPeekSnapshot> {
+      return {
+        terminalId,
+        label: "dev-server",
+        currentCwd: "/workspace",
+        activityKind: "running",
+        isSecretBlind: false,
+        text: "VITE ready in 210 ms\nLocal: http://127.0.0.1:5173/",
+        truncated: false,
+      };
+    },
+    async getWebauthnStatus(): Promise<WebAuthnStatusView_Serialize> {
+      return {
+        eligible: false,
+        rpId: null,
+        reason:
+          "WebAuthn biometric approval requires an HTTPS domain (for example Tailscale Serve *.ts.net).",
+      };
+    },
+    async transcribeRemoteAudio(): Promise<RemoteAudioTranscriptionView> {
+      return {
+        text: "Transcribed voice note from phone",
+        routeLabel: "Local · Whisper Tiny",
+      };
+    },
+    async getOsWatcherStatus(): Promise<OsWatcherRuntimeStatus> {
+      const osSchedules = Array.from(schedulesMap.values()).filter(
+        (s) => s.enabled && s.triggerKind === "os-event",
+      );
+      return {
+        activeWatcherCount: osSchedules.length,
+        totalFiredEvents: 0,
+        watchers: osSchedules.map((s) => ({
+          scheduleId: s.id,
+          name: s.name,
+          triggerKind: "fs-watch",
+          targetSummary: s.triggerConfigJson ?? "OS Event",
+          firesLastHour: 0,
+          maxFiresPerHour: 10,
+          circuitOpen: false,
+        })),
+      };
+    },
+    async sendWakeOnLan(macAddress, broadcastAddr = null): Promise<WolResult> {
+      return {
+        macAddress: macAddress.toUpperCase(),
+        broadcastAddr: `${broadcastAddr ?? "255.255.255.255"}:9`,
+        bytesSent: 102,
+      };
+    },
+    async toggleQuickOverlay(): Promise<void> {},
   };
 }

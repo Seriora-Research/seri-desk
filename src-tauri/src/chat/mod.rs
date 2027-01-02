@@ -414,7 +414,7 @@ pub(crate) async fn execute_session_turn_impl<F>(
     state: &AppState,
     input: SendChatInput,
     origin: TurnOriginMeta,
-    on_event: F,
+    mut on_event: F,
 ) -> Result<SessionTranscriptView, String>
 where
     F: FnMut(TurnEvent) + Send + 'static,
@@ -444,11 +444,31 @@ where
     };
     let cancel = turn_guard.cancel_token();
 
-    let session = state
+    let mut session = state
         .db
         .get_session(&session_id)
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("Session '{session_id}' not found."))?;
+
+    if let Some(remote_transcript) =
+        crate::mesh::maybe_route_turn_to_mesh(state, &session, &input, &mut on_event).await?
+    {
+        return Ok(remote_transcript);
+    }
+
+    if session.isolation_mode == seri_storage::models::WorkspaceIsolationMode::GitWorktree
+        && session.worktree_path.is_none()
+    {
+        crate::mesh::ensure_session_worktree_for_isolation(state, &session)?;
+        if let Some(refreshed) = state
+            .db
+            .get_session(&session_id)
+            .map_err(|err| err.to_string())?
+        {
+            session = refreshed;
+        }
+    }
+
     let project = state
         .db
         .get_project(&session.project_id)

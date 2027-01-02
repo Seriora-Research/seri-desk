@@ -861,8 +861,9 @@ impl Database {
                      model_provider, model_id, credential_kind, reasoning_effort,
                      compact_window_start, compact_recap_json, archivist_cursor,
                      agent_name, system_prompt_override, pinned, archived, marked_unread, sort_order,
+                     execution_device_id, execution_ssh_host, isolation_mode,
                      created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                 params![
                     payload.id,
                     payload.project_id,
@@ -882,6 +883,9 @@ impl Database {
                     if payload.archived { 1i64 } else { 0i64 },
                     if payload.marked_unread { 1i64 } else { 0i64 },
                     payload.sort_order,
+                    payload.execution_device_id,
+                    payload.execution_ssh_host,
+                    payload.isolation_mode.as_str(),
                     payload.created_at_ms,
                     payload.updated_at_ms,
                 ],
@@ -916,7 +920,10 @@ impl Database {
                  archived = ?12,
                  marked_unread = ?13,
                  sort_order = COALESCE(?14, sort_order),
-                 updated_at_ms = MAX(updated_at_ms, ?15)
+                 execution_device_id = ?15,
+                 execution_ssh_host = ?16,
+                 isolation_mode = ?17,
+                 updated_at_ms = MAX(updated_at_ms, ?18)
              WHERE id = ?1",
             params![
                 payload.id,
@@ -933,6 +940,9 @@ impl Database {
                 if payload.archived { 1i64 } else { 0i64 },
                 if payload.marked_unread { 1i64 } else { 0i64 },
                 payload.sort_order,
+                payload.execution_device_id,
+                payload.execution_ssh_host,
+                payload.isolation_mode.as_str(),
                 payload.updated_at_ms,
             ],
         )?;
@@ -1260,6 +1270,7 @@ mod tests {
                 delivery_targets: None,
                 notify_only_on_actionable: None,
                 reflex_params: None,
+                ..Default::default()
             })
             .unwrap();
         db.set_schedule_owner_device(&sched.id, Some("dev-mac-mini"))

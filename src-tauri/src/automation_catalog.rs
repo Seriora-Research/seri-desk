@@ -1867,6 +1867,8 @@ mod tests {
             project_id: GENERAL_PROJECT_ID.to_string(),
             name: "PR Watch".to_string(),
             prompt: "Check PRs".to_string(),
+            trigger_kind: seri_storage::models::ScheduleTriggerKind::Cron,
+            trigger_config_json: None,
             target_kind: seri_storage::models::ScheduleTargetKind::Prompt,
             reflex_id: None,
             target_session_id: None,

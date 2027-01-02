@@ -48,6 +48,9 @@ export function humanizeCadence(
   timezone?: string | null,
 ): string {
   const trimmed = value.trim();
+  if (trimmed === "os_event" || trimmed === "os-event") {
+    return "OS Event Watcher · 0 tokens";
+  }
   const tzSuffix = timezone && timezone !== "local" && timezone.trim() ? ` (${timezone})` : "";
 
   if (kind === "interval") {
@@ -283,6 +286,9 @@ export function formatNextRunSummary(schedule: ScheduleRecord_Serialize): string
   }
   if (schedule.backoffUntilMs && schedule.backoffUntilMs > Date.now()) {
     return `Retrying ${formatRelativeCountdown(schedule.backoffUntilMs)}`;
+  }
+  if (schedule.triggerKind === "os-event") {
+    return "Watching OS · 0 tokens";
   }
   if (schedule.nextRunAtMs) {
     return `Next run ${formatRelativeCountdown(schedule.nextRunAtMs)}`;

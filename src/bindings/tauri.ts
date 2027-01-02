@@ -290,6 +290,26 @@ export const commands = {
 	pairWithComputer: (inviteCode: string, options?: InvokeOptions) => __TAURI_INVOKE<ConfigureSyncResult_Serialize>("pair_with_computer", { inviteCode }, options),
 	listTrustedP2pPeers: (options?: InvokeOptions) => __TAURI_INVOKE<TrustedPeerRecord_Serialize[]>("list_trusted_p2p_peers", undefined, options),
 	removeTrustedP2pPeer: (nodeId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("remove_trusted_p2p_peer", { nodeId }, options),
+	getExecutionEnvironments: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ExecutionEnvironmentsView_Serialize>("get_execution_environments", { projectId }, options),
+	refreshMeshCapabilities: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ExecutionEnvironmentsView_Serialize>("refresh_mesh_capabilities", { projectId }, options),
+	updateSessionExecutionTarget: (sessionId: string, input: UpdateSessionExecutionTargetInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExecutionTargetUpdateOutcome_Serialize>("update_session_execution_target", { sessionId, input }, options),
+	forkSessionToEnvironment: (sessionId: string, targetDeviceId: string | null, isolationMode: WorkspaceIsolationMode | null, newTitle: string | null, options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary_Serialize>("fork_session_to_environment", { sessionId, targetDeviceId, isolationMode, newTitle }, options),
+	switchLocalGitBranch: (projectId: string, branch: string, options?: InvokeOptions) => __TAURI_INVOKE<SwitchLocalGitBranchResult_Serialize>("switch_local_git_branch", { projectId, branch }, options),
+	meshFetchProjectFile: (deviceId: string, projectId: string, relativePath: string, maxBytes: number | null, options?: InvokeOptions) => __TAURI_INVOKE<MeshFetchedFile>("mesh_fetch_project_file", { deviceId, projectId, relativePath, maxBytes }, options),
+	meshProxyLocalModel: (deviceId: string, endpointId: string | null, path: string, bodyJson: string, options?: InvokeOptions) => __TAURI_INVOKE<MeshProxyLocalModelResponse>("mesh_proxy_local_model", { deviceId, endpointId, path, bodyJson }, options),
+	listSshHosts: (options?: InvokeOptions) => __TAURI_INVOKE<SshHostOption_Serialize[]>("list_ssh_hosts", undefined, options),
+	configureSshHost: (input: ConfigureSshHostInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SshHostOption_Serialize>("configure_ssh_host", { input }, options),
+	connectSshHost: (hostAlias: string, options?: InvokeOptions) => __TAURI_INVOKE<SshTunnelConnectionStatus_Serialize>("connect_ssh_host", { hostAlias }, options),
+	disconnectSshHost: (hostAlias: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("disconnect_ssh_host", { hostAlias }, options),
+	createPreviewTunnel: (input: CreatePreviewTunnelInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewTunnelView_Serialize>("create_preview_tunnel", { input }, options),
+	listPreviewTunnels: (options?: InvokeOptions) => __TAURI_INVOKE<PreviewTunnelView_Serialize[]>("list_preview_tunnels", undefined, options),
+	revokePreviewTunnel: (tunnelId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("revoke_preview_tunnel", { tunnelId }, options),
+	peekTerminalSnapshot: (terminalId: string, tailLines: number | null, options?: InvokeOptions) => __TAURI_INVOKE<TerminalPeekSnapshot>("peek_terminal_snapshot", { terminalId, tailLines }, options),
+	getWebauthnStatus: (options?: InvokeOptions) => __TAURI_INVOKE<WebAuthnStatusView_Serialize>("get_webauthn_status", undefined, options),
+	transcribeRemoteAudio: (audioB64: string, mimeType: string | null, filename: string | null, options?: InvokeOptions) => __TAURI_INVOKE<RemoteAudioTranscriptionView>("transcribe_remote_audio", { audioB64, mimeType, filename }, options),
+	getOsWatcherStatus: (options?: InvokeOptions) => __TAURI_INVOKE<OsWatcherRuntimeStatus>("get_os_watcher_status", undefined, options),
+	sendWakeOnLan: (macAddress: string, broadcastAddr: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WolResult>("send_wake_on_lan", { macAddress, broadcastAddr }, options),
+	toggleQuickOverlay: (options?: InvokeOptions) => __TAURI_INVOKE<null>("toggle_quick_overlay", undefined, options),
 };
 
 /* Types */
@@ -1064,6 +1084,22 @@ export type ConfigFieldType_Deserialize = { kind: "text" } | { kind: "secret" } 
 
 export type ConfigFieldType_Serialize = { kind: "text" } | { kind: "secret" } | { kind: "url" } | { kind: "toggle" } | { kind: "number"; min: number | null; max: number | null } | { kind: "select"; options: SelectOption[] } | { kind: "string-list" };
 
+export type ConfigureSshHostInput = ConfigureSshHostInput_Serialize | ConfigureSshHostInput_Deserialize;
+
+export type ConfigureSshHostInput_Deserialize = {
+	hostAlias: string,
+	daemonPort?: number | null,
+	/**  Optional `seri-daemon` device token stored strictly in OS Keychain (`Some("")` clears it). */
+	daemonToken?: string | null,
+};
+
+export type ConfigureSshHostInput_Serialize = {
+	hostAlias: string,
+	daemonPort: number | null,
+	/**  Optional `seri-daemon` device token stored strictly in OS Keychain (`Some("")` clears it). */
+	daemonToken: string | null,
+};
+
 export type ConfigureSyncFolderInput = ConfigureSyncFolderInput_Serialize | ConfigureSyncFolderInput_Deserialize;
 
 export type ConfigureSyncFolderInput_Deserialize = {
@@ -1419,6 +1455,24 @@ export type CreateLocalEndpointInput = {
 	baseUrl: string,
 };
 
+export type CreatePreviewTunnelInput = CreatePreviewTunnelInput_Serialize | CreatePreviewTunnelInput_Deserialize;
+
+export type CreatePreviewTunnelInput_Deserialize = {
+	targetPort: number,
+	targetHost?: string | null,
+	sessionId?: string | null,
+	label?: string | null,
+	ttlSeconds?: number | null,
+};
+
+export type CreatePreviewTunnelInput_Serialize = {
+	targetPort: number,
+	targetHost: string | null,
+	sessionId: string | null,
+	label: string | null,
+	ttlSeconds: number | null,
+};
+
 export type CreateProjectInput = {
 	name: string,
 	roots: string[],
@@ -1430,6 +1484,8 @@ export type CreateScheduleInput_Deserialize = {
 	projectId: string,
 	name: string,
 	prompt?: string,
+	triggerKind?: ScheduleTriggerKind,
+	triggerConfigJson?: string | null,
 	targetKind?: ScheduleTargetKind,
 	reflexId?: string | null,
 	reflexParams?: { [key in string]: string } | null,
@@ -1457,6 +1513,8 @@ export type CreateScheduleInput_Serialize = {
 	projectId: string,
 	name: string,
 	prompt: string,
+	triggerKind: ScheduleTriggerKind,
+	triggerConfigJson: string | null,
 	targetKind: ScheduleTargetKind,
 	reflexId: string | null,
 	reflexParams: { [key in string]: string } | null,
@@ -1688,6 +1746,56 @@ export type EnqueueChatMessageInput_Serialize = {
 	attachmentShas: string[],
 };
 
+export type ExecutionEnvironmentOption = ExecutionEnvironmentOption_Serialize | ExecutionEnvironmentOption_Deserialize;
+
+export type ExecutionEnvironmentOption_Deserialize = {
+	/**  Canonical `sync_device_state.device_id` (or peer `node_id` fallback before first capability exchange). */
+	deviceId: string,
+	nodeId?: string | null,
+	name: string,
+	isLocal: boolean,
+	online: boolean,
+	os: MeshOsKind,
+	role: MeshNodeRole,
+	gpuSummary?: string | null,
+	localModels?: string[],
+	hasLocalRoot: boolean,
+	gitState?: NodeProjectGitState_Deserialize | null,
+	lastSeenMs?: number | null,
+};
+
+export type ExecutionEnvironmentOption_Serialize = {
+	/**  Canonical `sync_device_state.device_id` (or peer `node_id` fallback before first capability exchange). */
+	deviceId: string,
+	nodeId: string | null,
+	name: string,
+	isLocal: boolean,
+	online: boolean,
+	os: MeshOsKind,
+	role: MeshNodeRole,
+	gpuSummary: string | null,
+	localModels: string[],
+	hasLocalRoot: boolean,
+	gitState: NodeProjectGitState_Serialize | null,
+	lastSeenMs: number | null,
+};
+
+export type ExecutionEnvironmentsView = ExecutionEnvironmentsView_Serialize | ExecutionEnvironmentsView_Deserialize;
+
+export type ExecutionEnvironmentsView_Deserialize = {
+	selfDeviceId: string,
+	selfDeviceName: string,
+	syncConfigured: boolean,
+	environments: ExecutionEnvironmentOption_Deserialize[],
+};
+
+export type ExecutionEnvironmentsView_Serialize = {
+	selfDeviceId: string,
+	selfDeviceName: string,
+	syncConfigured: boolean,
+	environments: ExecutionEnvironmentOption_Serialize[],
+};
+
 export type ExecutionModeSpec = ExecutionModeSpec_Serialize | ExecutionModeSpec_Deserialize;
 
 export type ExecutionModeSpec_Deserialize = {
@@ -1710,6 +1818,20 @@ export type ExecutionModeSpec_Serialize = {
 	supportsMultiModel: boolean,
 	supportsVerification: boolean,
 	maxLanes: number,
+};
+
+export type ExecutionTargetUpdateOutcome = ExecutionTargetUpdateOutcome_Serialize | ExecutionTargetUpdateOutcome_Deserialize;
+
+export type ExecutionTargetUpdateOutcome_Deserialize = {
+	session: SessionSummary_Deserialize,
+	requiresFork: boolean,
+	reason?: string | null,
+};
+
+export type ExecutionTargetUpdateOutcome_Serialize = {
+	session: SessionSummary_Serialize,
+	requiresFork: boolean,
+	reason: string | null,
 };
 
 export type ExternalRuntimeAccountView = ExternalRuntimeAccountView_Serialize | ExternalRuntimeAccountView_Deserialize;
@@ -2488,6 +2610,23 @@ export type MemoryContentsView_Serialize = {
 	projectCap: number,
 };
 
+export type MeshFetchedFile = {
+	filename: string,
+	mime: string,
+	bytesB64: string,
+	sha256: string,
+	bytes: number,
+};
+
+export type MeshNodeRole = "always-on-host" | "workstation" | "laptop";
+
+export type MeshOsKind = "windows" | "mac-os" | "linux";
+
+export type MeshProxyLocalModelResponse = {
+	status: number,
+	bodyJson: string,
+};
+
 export type MessagePartView = MessagePartView_Serialize | MessagePartView_Deserialize;
 
 export type MessagePartView_Deserialize = { type: "text"; text: string } | { type: "artifactImage"; sha256: string; mime: string; url: string; bytes: number } | { type: "toolCall"; id: string; name: string; argumentsJson: string } | { type: "toolResult"; toolCallId: string; content: string; isError: boolean; diff?: FileDiff_Deserialize | null; mcpApp?: McpAppViewSummary_Deserialize | null };
@@ -2584,6 +2723,94 @@ export type ModelPricing_Serialize = {
 };
 
 export type ModelTier = "local-small" | "standard" | "frontier";
+
+export type NodeCapabilities = NodeCapabilities_Serialize | NodeCapabilities_Deserialize;
+
+export type NodeCapabilities_Deserialize = {
+	deviceId: string,
+	nodeId?: string | null,
+	deviceName: string,
+	os: MeshOsKind,
+	role: MeshNodeRole,
+	online: boolean,
+	onAcPower?: boolean | null,
+	batteryPct?: number | null,
+	gpuSummary?: string | null,
+	localModels?: string[],
+	projectGitStates?: NodeProjectGitState_Deserialize[],
+	updatedAtMs: number,
+};
+
+export type NodeCapabilities_Serialize = {
+	deviceId: string,
+	nodeId: string | null,
+	deviceName: string,
+	os: MeshOsKind,
+	role: MeshNodeRole,
+	online: boolean,
+	onAcPower: boolean | null,
+	batteryPct: number | null,
+	gpuSummary: string | null,
+	localModels: string[],
+	projectGitStates: NodeProjectGitState_Serialize[],
+	updatedAtMs: number,
+};
+
+export type NodeProjectGitState = NodeProjectGitState_Serialize | NodeProjectGitState_Deserialize;
+
+export type NodeProjectGitState_Deserialize = {
+	projectId: string,
+	hasLocalRoot: boolean,
+	isGitRepo: boolean,
+	currentBranch?: string | null,
+	localBranches?: string[],
+	remoteBranches?: string[],
+	hasRemote?: boolean,
+	githubConnected?: boolean,
+};
+
+export type NodeProjectGitState_Serialize = {
+	projectId: string,
+	hasLocalRoot: boolean,
+	isGitRepo: boolean,
+	currentBranch: string | null,
+	localBranches: string[],
+	remoteBranches: string[],
+	hasRemote: boolean,
+	githubConnected: boolean,
+};
+
+export type OsEventPayload = {
+	scheduleId: string,
+	triggerKind: OsTriggerKind,
+	summary: string,
+	dedupeKey: string,
+	occurredAtMs: number,
+};
+
+export type OsEventTriggerConfig = OsEventTriggerConfig_Serialize | OsEventTriggerConfig_Deserialize;
+
+export type OsEventTriggerConfig_Deserialize = { kind: "fs-watch"; path: string; recursive?: boolean; extensions?: string[]; stabilityMs?: number; cooldownSecs?: number; maxFiresPerHour?: number } | { kind: "process-watch"; processName: string; triggerOn: ProcessTriggerCondition; cooldownSecs?: number; maxFiresPerHour?: number } | { kind: "port-watch"; port: number; triggerOn: PortTriggerCondition; cooldownSecs?: number; maxFiresPerHour?: number } | { kind: "resource-watch"; metric: ResourceMetricKind; thresholdPct: number; cooldownSecs?: number; maxFiresPerHour?: number };
+
+export type OsEventTriggerConfig_Serialize = { kind: "fs-watch"; path: string; recursive: boolean; extensions: string[]; stabilityMs: number; cooldownSecs: number; maxFiresPerHour: number } | { kind: "process-watch"; processName: string; triggerOn: ProcessTriggerCondition; cooldownSecs: number; maxFiresPerHour: number } | { kind: "port-watch"; port: number; triggerOn: PortTriggerCondition; cooldownSecs: number; maxFiresPerHour: number } | { kind: "resource-watch"; metric: ResourceMetricKind; thresholdPct: number; cooldownSecs: number; maxFiresPerHour: number };
+
+export type OsTriggerKind = "fs-watch" | "process-watch" | "port-watch" | "resource-watch";
+
+export type OsWatcherRuntimeStatus = {
+	activeWatcherCount: number,
+	totalFiredEvents: number,
+	watchers: OsWatcherStatusEntry[],
+};
+
+export type OsWatcherStatusEntry = {
+	scheduleId: string,
+	name: string,
+	triggerKind: OsTriggerKind,
+	targetSummary: string,
+	firesLastHour: number,
+	maxFiresPerHour: number,
+	circuitOpen: boolean,
+};
 
 export type PairedDeviceRecord = PairedDeviceRecord_Serialize | PairedDeviceRecord_Deserialize;
 
@@ -3106,6 +3333,36 @@ export type PolicyVersionRecord_Serialize = {
 	promotedAtMs: number,
 };
 
+export type PortTriggerCondition = "opened" | "closed";
+
+export type PreviewTunnelView = PreviewTunnelView_Serialize | PreviewTunnelView_Deserialize;
+
+export type PreviewTunnelView_Deserialize = {
+	id: string,
+	sessionId?: string | null,
+	targetPort: number,
+	listenPort: number,
+	label?: string | null,
+	/**  Dedicated isolated-origin URLs (`http://<host>:<listen_port>/_seri_auth?ticket=...`). */
+	previewUrls: string[],
+	createdAtMs: number,
+	expiresAtMs: number,
+};
+
+export type PreviewTunnelView_Serialize = {
+	id: string,
+	sessionId: string | null,
+	targetPort: number,
+	listenPort: number,
+	label: string | null,
+	/**  Dedicated isolated-origin URLs (`http://<host>:<listen_port>/_seri_auth?ticket=...`). */
+	previewUrls: string[],
+	createdAtMs: number,
+	expiresAtMs: number,
+};
+
+export type ProcessTriggerCondition = "started" | "exited";
+
 export type Project = Project_Serialize | Project_Deserialize;
 
 export type ProjectDefaultRoute = ProjectDefaultRoute_Serialize | ProjectDefaultRoute_Deserialize;
@@ -3444,6 +3701,11 @@ export type ReflexSuggestion = {
 	lastSeenMs: number,
 };
 
+export type RemoteAudioTranscriptionView = {
+	text: string,
+	routeLabel: string,
+};
+
 export type RemoteBindMode = "lan" | "loopback";
 
 export type RemoteHostConfig = RemoteHostConfig_Serialize | RemoteHostConfig_Deserialize;
@@ -3498,6 +3760,8 @@ export type RemotePairingChallenge = {
 	qrSvg: string,
 	expiresAtMs: number,
 };
+
+export type ResourceMetricKind = "cpu" | "memory" | "disk";
 
 export type RestoreActionKind = "restore" | "delete" | "preserve";
 
@@ -3796,6 +4060,8 @@ export type ScheduleRecord_Deserialize = {
 	projectId: string,
 	name: string,
 	prompt: string,
+	triggerKind?: ScheduleTriggerKind,
+	triggerConfigJson?: string | null,
 	targetKind?: ScheduleTargetKind,
 	reflexId?: string | null,
 	targetSessionId?: string | null,
@@ -3832,6 +4098,8 @@ export type ScheduleRecord_Serialize = {
 	projectId: string,
 	name: string,
 	prompt: string,
+	triggerKind: ScheduleTriggerKind,
+	triggerConfigJson: string | null,
 	targetKind: ScheduleTargetKind,
 	reflexId: string | null,
 	targetSessionId: string | null,
@@ -3912,6 +4180,8 @@ export type ScheduleRunStatus = "claimed" | "running" | "ok" | "timed-out" | "fa
 export type ScheduleRunTriggerReason = "scheduled" | "catch-up" | "manual";
 
 export type ScheduleTargetKind = "prompt" | "reflex";
+
+export type ScheduleTriggerKind = "cron" | "connector-watch" | "os-event";
 
 export type SecretKind = "github-pat" | "github-token" | "aws-access-key" | "anthropic-key" | "sk-key" | "groq-key" | "xai-key" | "google-api-key" | "slack-token" | "telegram-bot-token" | "linear-token" | "webhook-url" | "gitlab-pat" | "npm-token" | "pypi-token" | "hugging-face-token" | "gcp-oauth-token" | "age-secret-key" | "jwt" | "private-key" | "bearer" | "url-credential" | "env-secret" | "known-secret" | "withheld";
 
@@ -4103,6 +4373,9 @@ export type SessionSummary_Deserialize = {
 	workspaceMode?: SessionWorkspaceMode,
 	worktreePath?: string | null,
 	worktreeBranch?: string | null,
+	executionDeviceId?: string | null,
+	executionSshHost?: string | null,
+	isolationMode?: WorkspaceIsolationMode,
 	agentState?: SessionAgentState,
 	unreadMailCount?: number,
 	runtimeKind?: SessionRuntimeKind,
@@ -4134,6 +4407,9 @@ export type SessionSummary_Serialize = {
 	workspaceMode: SessionWorkspaceMode,
 	worktreePath: string | null,
 	worktreeBranch: string | null,
+	executionDeviceId: string | null,
+	executionSshHost: string | null,
+	isolationMode: WorkspaceIsolationMode,
 	agentState: SessionAgentState,
 	unreadMailCount: number,
 	runtimeKind: SessionRuntimeKind,
@@ -4232,6 +4508,56 @@ export type SpeedTier = {
 };
 
 export type SpeedWireStrategy = { kind: "default" } | { kind: "open-ai-service-tier"; tier: string } | { kind: "model-id-variant"; modelId: string } | { kind: "open-router-sort-throughput" };
+
+export type SshHostOption = SshHostOption_Serialize | SshHostOption_Deserialize;
+
+export type SshHostOption_Deserialize = {
+	hostAlias: string,
+	hostname?: string | null,
+	user?: string | null,
+	sshPort?: number | null,
+	daemonPort: number,
+	connected: boolean,
+	localTunnelPort?: number | null,
+	hasDaemonToken: boolean,
+	remoteHostName?: string | null,
+	lastUsedAtMs?: number | null,
+	fromSshConfig?: boolean,
+};
+
+export type SshHostOption_Serialize = {
+	hostAlias: string,
+	hostname: string | null,
+	user: string | null,
+	sshPort: number | null,
+	daemonPort: number,
+	connected: boolean,
+	localTunnelPort: number | null,
+	hasDaemonToken: boolean,
+	remoteHostName: string | null,
+	lastUsedAtMs: number | null,
+	fromSshConfig: boolean,
+};
+
+export type SshTunnelConnectionStatus = SshTunnelConnectionStatus_Serialize | SshTunnelConnectionStatus_Deserialize;
+
+export type SshTunnelConnectionStatus_Deserialize = {
+	hostAlias: string,
+	connected: boolean,
+	localPort: number,
+	daemonPort: number,
+	remoteHostName?: string | null,
+	remoteVersion?: string | null,
+};
+
+export type SshTunnelConnectionStatus_Serialize = {
+	hostAlias: string,
+	connected: boolean,
+	localPort: number,
+	daemonPort: number,
+	remoteHostName: string | null,
+	remoteVersion: string | null,
+};
 
 export type StartConnectorOAuthInput = StartConnectorOAuthInput_Serialize | StartConnectorOAuthInput_Deserialize;
 
@@ -4449,6 +4775,18 @@ export type SwarmWorkerRecord_Serialize = {
 
 export type SwarmWorkerStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
+export type SwitchLocalGitBranchResult = SwitchLocalGitBranchResult_Serialize | SwitchLocalGitBranchResult_Deserialize;
+
+export type SwitchLocalGitBranchResult_Deserialize = {
+	branch: string,
+	gitState: NodeProjectGitState_Deserialize,
+};
+
+export type SwitchLocalGitBranchResult_Serialize = {
+	branch: string,
+	gitState: NodeProjectGitState_Serialize,
+};
+
 export type SyncFolderProbe = SyncFolderProbe_Serialize | SyncFolderProbe_Deserialize;
 
 export type SyncFolderProbe_Deserialize = {
@@ -4607,6 +4945,16 @@ export type TerminalMeta_Serialize = {
 	outputBytes: number,
 	unreadLines: number,
 	tailPreview: string,
+};
+
+export type TerminalPeekSnapshot = {
+	terminalId: string,
+	label: string,
+	currentCwd: string,
+	activityKind: string,
+	isSecretBlind: boolean,
+	text: string,
+	truncated: boolean,
 };
 
 export type TerminalScope = "session" | "project";
@@ -4893,6 +5241,8 @@ export type UpdateScheduleInput = UpdateScheduleInput_Serialize | UpdateSchedule
 export type UpdateScheduleInput_Deserialize = {
 	name?: string | null,
 	prompt?: string | null,
+	triggerKind?: ScheduleTriggerKind | null,
+	triggerConfigJson?: string | null,
 	targetKind?: ScheduleTargetKind | null,
 	reflexId?: string | null,
 	reflexParams?: { [key in string]: string } | null,
@@ -4920,6 +5270,8 @@ export type UpdateScheduleInput_Deserialize = {
 export type UpdateScheduleInput_Serialize = {
 	name: string | null,
 	prompt: string | null,
+	triggerKind: ScheduleTriggerKind | null,
+	triggerConfigJson: string | null,
 	targetKind: ScheduleTargetKind | null,
 	reflexId: string | null,
 	reflexParams: { [key in string]: string } | null,
@@ -4958,6 +5310,24 @@ export type UpdateSessionAgentConfigRequest_Serialize = {
 	agentName: string | null,
 	systemPromptOverride: string | null,
 	credentialId: string | null,
+};
+
+export type UpdateSessionExecutionTargetInput = UpdateSessionExecutionTargetInput_Serialize | UpdateSessionExecutionTargetInput_Deserialize;
+
+export type UpdateSessionExecutionTargetInput_Deserialize = {
+	/**  Canonical device ID (`Some(None)` clears to follow current device; `None` leaves unchanged). */
+	executionDeviceId?: string | null,
+	/**  SSH host alias from `~/.ssh/config` (`Some(None)` clears; `None` leaves unchanged). */
+	executionSshHost?: string | null,
+	isolationMode?: WorkspaceIsolationMode | null,
+};
+
+export type UpdateSessionExecutionTargetInput_Serialize = {
+	/**  Canonical device ID (`Some(None)` clears to follow current device; `None` leaves unchanged). */
+	executionDeviceId: string | null,
+	/**  SSH host alias from `~/.ssh/config` (`Some(None)` clears; `None` leaves unchanged). */
+	executionSshHost: string | null,
+	isolationMode: WorkspaceIsolationMode | null,
 };
 
 export type UpdateSessionMetadataInput = UpdateSessionMetadataInput_Serialize | UpdateSessionMetadataInput_Deserialize;
@@ -5189,6 +5559,20 @@ export type WakeLockChangedPayload = {
 	activeCount: number,
 };
 
+export type WebAuthnStatusView = WebAuthnStatusView_Serialize | WebAuthnStatusView_Deserialize;
+
+export type WebAuthnStatusView_Deserialize = {
+	eligible: boolean,
+	rpId?: string | null,
+	reason: string,
+};
+
+export type WebAuthnStatusView_Serialize = {
+	eligible: boolean,
+	rpId: string | null,
+	reason: string,
+};
+
 export type WebSearchConfigView = WebSearchConfigView_Serialize | WebSearchConfigView_Deserialize;
 
 export type WebSearchConfigView_Deserialize = {
@@ -5203,6 +5587,12 @@ export type WebSearchConfigView_Serialize = {
 	searxngUrl: string | null,
 	hasTavilyKey: boolean,
 	hasBraveKey: boolean,
+};
+
+export type WolResult = {
+	macAddress: string,
+	broadcastAddr: string,
+	bytesSent: number,
 };
 
 export type WorkingLedger = WorkingLedger_Serialize | WorkingLedger_Deserialize;
@@ -5256,6 +5646,8 @@ export type WorkspaceFilePreview_Serialize = {
 	imageMime: string | null,
 	imageDataUrl: string | null,
 };
+
+export type WorkspaceIsolationMode = "local-checkout" | "git-worktree" | "overlay-sandbox";
 
 export type WorktreeApplyOutcome = {
 	applied: boolean,

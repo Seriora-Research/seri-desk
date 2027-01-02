@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 33;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 37;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -1078,6 +1078,54 @@ CREATE INDEX IF NOT EXISTS idx_mcp_app_views_session_recent
     ON mcp_app_views(session_id, created_at_ms DESC);
 "#;
 
+pub(super) const MIGRATION_V34_SQL: &str = r#"
+ALTER TABLE sessions ADD COLUMN execution_device_id TEXT;
+ALTER TABLE sessions ADD COLUMN isolation_mode TEXT NOT NULL DEFAULT 'local-checkout'
+    CHECK (isolation_mode IN ('local-checkout', 'git-worktree', 'overlay-sandbox'));
+
+CREATE TABLE IF NOT EXISTS device_capabilities_cache (
+    device_id TEXT PRIMARY KEY NOT NULL,
+    capabilities_json TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+"#;
+
+pub(super) const MIGRATION_V35_SQL: &str = r#"
+ALTER TABLE sessions ADD COLUMN execution_ssh_host TEXT;
+
+CREATE TABLE IF NOT EXISTS ssh_host_profiles (
+    host_alias TEXT PRIMARY KEY NOT NULL,
+    daemon_port INTEGER NOT NULL DEFAULT 47892,
+    last_used_at_ms INTEGER
+);
+"#;
+
+pub(super) const MIGRATION_V36_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS preview_tunnels (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT,
+    target_port INTEGER NOT NULL,
+    listen_port INTEGER NOT NULL,
+    label TEXT,
+    created_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    revoked_at_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS webauthn_credentials (
+    device_id TEXT PRIMARY KEY NOT NULL REFERENCES paired_devices(id) ON DELETE CASCADE,
+    credential_id_b64 TEXT NOT NULL,
+    public_key_cose BLOB NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL
+);
+"#;
+
+pub(super) const MIGRATION_V37_SQL: &str = r#"
+ALTER TABLE schedules ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'cron';
+ALTER TABLE schedules ADD COLUMN trigger_config_json TEXT;
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1361,6 +1409,38 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V33_SQL)?;
         tx.pragma_update(None, "user_version", 33i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 34 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V34_SQL)?;
+        tx.pragma_update(None, "user_version", 34i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 35 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V35_SQL)?;
+        tx.pragma_update(None, "user_version", 35i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 36 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V36_SQL)?;
+        tx.pragma_update(None, "user_version", 36i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 37 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V37_SQL)?;
+        tx.pragma_update(None, "user_version", 37i64)?;
         tx.commit()?;
         migrated = true;
     }

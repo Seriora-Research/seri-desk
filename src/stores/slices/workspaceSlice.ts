@@ -481,6 +481,10 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         activeProjectId: projectId,
         activeSessionId: null,
         draftPermissionMode: null,
+        draftExecutionDeviceId: null,
+        draftExecutionSshHost: null,
+        draftIsolationMode: "local-checkout",
+        pendingEnvironmentFork: null,
         checkpointsOpen: false,
         error: null,
       });
@@ -509,11 +513,30 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
     async createSession(title, targetProjectId) {
       const projectId = targetProjectId ?? get().activeProjectId;
       const draftMode = get().draftPermissionMode;
+      const draftDeviceId = get().draftExecutionDeviceId;
+      const draftSshHost = get().draftExecutionSshHost;
+      const draftIsolation = get().draftIsolationMode;
       set({ error: null });
       try {
-        const created = await client.createSession({ projectId, title: title ?? null });
+        let created = await client.createSession({ projectId, title: title ?? null });
         if (draftMode !== null) {
           await client.setSessionPermissionMode(created.id, draftMode).catch(() => null);
+        }
+        if (
+          draftDeviceId !== null ||
+          draftSshHost !== null ||
+          draftIsolation !== "local-checkout"
+        ) {
+          const outcome = await client
+            .updateSessionExecutionTarget(created.id, {
+              executionDeviceId: draftSshHost ? null : draftDeviceId,
+              executionSshHost: draftSshHost,
+              isolationMode: draftIsolation,
+            })
+            .catch(() => null);
+          if (outcome && !outcome.requiresFork) {
+            created = outcome.session;
+          }
         }
         set((state) => {
           const existing = state.sessionsByProject[projectId] ?? [];
@@ -526,6 +549,10 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
             },
             activeSessionId: created.id,
             draftPermissionMode: null,
+            draftExecutionDeviceId: null,
+            draftExecutionSshHost: null,
+            draftIsolationMode: "local-checkout",
+            pendingEnvironmentFork: null,
             sessionPermissionModeBySession:
               draftMode !== null
                 ? {
@@ -1927,6 +1954,331 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
         }
       } catch {
         // Best-effort UI refresh after background sync pull.
+      }
+    },
+
+    async loadExecutionEnvironments(projectId, refreshMesh = false) {
+      const resolvedProjectId = projectId ?? get().activeProjectId;
+      if (!resolvedProjectId) return null;
+      set({ executionEnvironmentsLoading: true });
+      try {
+        const view = refreshMesh
+          ? await client.refreshMeshCapabilities(resolvedProjectId)
+          : await client.getExecutionEnvironments(resolvedProjectId);
+        set((state) => ({
+          executionEnvironmentsByProject: {
+            ...state.executionEnvironmentsByProject,
+            [resolvedProjectId]: view,
+          },
+          executionEnvironmentsLoading: false,
+        }));
+        return view;
+      } catch {
+        set({ executionEnvironmentsLoading: false });
+        return null;
+      }
+    },
+
+    async setConversationExecutionTarget(deviceId, targetName) {
+      const activeSessionId = get().activeSessionId;
+      const activeProjectId = get().activeProjectId;
+      const envView = get().executionEnvironmentsByProject[activeProjectId];
+      const normalized = deviceId && envView && deviceId === envView.selfDeviceId ? null : deviceId;
+
+      if (!activeSessionId) {
+        set({
+          draftExecutionDeviceId: normalized,
+          draftExecutionSshHost: null,
+          pendingEnvironmentFork: null,
+        });
+        return null;
+      }
+
+      try {
+        const outcome = await client.updateSessionExecutionTarget(activeSessionId, {
+          executionDeviceId: normalized,
+          executionSshHost: null,
+          isolationMode: null,
+        });
+        if (outcome.requiresFork) {
+          set({
+            pendingEnvironmentFork: {
+              sessionId: activeSessionId,
+              targetDeviceId: normalized,
+              targetName: targetName ?? "target device",
+              isolationMode: null,
+              reason:
+                outcome.reason ??
+                "Fork into a sub-thread on the target device to preserve local history and /undo.",
+            },
+          });
+          return outcome;
+        }
+        upsertSessionInList(outcome.session);
+        set({ pendingEnvironmentFork: null });
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async loadSshHosts() {
+      set({ sshHostsLoading: true });
+      try {
+        const hosts = await client.listSshHosts();
+        set({ sshHosts: hosts, sshHostsLoading: false });
+        return hosts;
+      } catch {
+        set({ sshHostsLoading: false });
+        return [];
+      }
+    },
+
+    async setConversationSshHost(hostAlias) {
+      const normalized = hostAlias?.trim() || null;
+      const activeSessionId = get().activeSessionId;
+      if (!activeSessionId) {
+        set({
+          draftExecutionSshHost: normalized,
+          draftExecutionDeviceId: null,
+          pendingEnvironmentFork: null,
+        });
+        return null;
+      }
+      try {
+        const outcome = await client.updateSessionExecutionTarget(activeSessionId, {
+          executionDeviceId: null,
+          executionSshHost: normalized,
+          isolationMode: null,
+        });
+        if (outcome.requiresFork) {
+          set({
+            pendingEnvironmentFork: {
+              sessionId: activeSessionId,
+              targetDeviceId: null,
+              targetName: normalized ?? "SSH Host",
+              isolationMode: null,
+              reason:
+                outcome.reason ??
+                "Fork into a sub-thread to switch this active conversation to an SSH Host.",
+            },
+          });
+          return outcome;
+        }
+        upsertSessionInList(outcome.session);
+        set({ pendingEnvironmentFork: null });
+        return outcome;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async configureSshHost(input) {
+      try {
+        const updated = await client.configureSshHost(input);
+        await get().loadSshHosts();
+        return updated;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async connectSshHost(hostAlias) {
+      try {
+        const status = await client.connectSshHost(hostAlias);
+        await get().loadSshHosts();
+        return status;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async disconnectSshHost(hostAlias) {
+      try {
+        const ok = await client.disconnectSshHost(hostAlias);
+        await get().loadSshHosts();
+        return ok;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return false;
+      }
+    },
+
+    async loadPreviewTunnels() {
+      set({ previewTunnelsLoading: true });
+      try {
+        const list = await client.listPreviewTunnels();
+        set({ previewTunnels: list, previewTunnelsLoading: false });
+        return list;
+      } catch {
+        set({ previewTunnelsLoading: false });
+        return [];
+      }
+    },
+
+    async createPreviewTunnel(input) {
+      try {
+        const created = await client.createPreviewTunnel(input);
+        set((state) => ({
+          previewTunnels: [created, ...state.previewTunnels.filter((t) => t.id !== created.id)],
+        }));
+        return created;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async revokePreviewTunnel(tunnelId) {
+      try {
+        const ok = await client.revokePreviewTunnel(tunnelId);
+        if (ok) {
+          set((state) => ({
+            previewTunnels: state.previewTunnels.filter((t) => t.id !== tunnelId),
+          }));
+        }
+        return ok;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return false;
+      }
+    },
+
+    async peekTerminalSnapshot(terminalId, tailLines = 120) {
+      try {
+        return await client.peekTerminalSnapshot(terminalId, tailLines);
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    async loadWebauthnStatus() {
+      try {
+        const status = await client.getWebauthnStatus();
+        set({ webauthnStatus: status });
+        return status;
+      } catch {
+        return null;
+      }
+    },
+
+    async transcribeRemoteAudio(audioB64, mimeType = null, filename = null) {
+      return client.transcribeRemoteAudio(audioB64, mimeType, filename);
+    },
+
+    queueComposerDraftText(text) {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const scopeKey = draftScopeKey(get().activeProjectId, get().activeSessionId);
+      draftsByScope.set(scopeKey, trimmed);
+      set({
+        composerDraftRequest: {
+          sessionId: get().activeSessionId ?? "",
+          text: trimmed,
+          nonce: Date.now(),
+        },
+      });
+    },
+
+    async loadOsWatcherStatus() {
+      try {
+        const status = await client.getOsWatcherStatus();
+        set({ osWatcherStatus: status });
+        return status;
+      } catch {
+        return null;
+      }
+    },
+
+    async sendWakeOnLan(macAddress, broadcastAddr = null) {
+      try {
+        return await client.sendWakeOnLan(macAddress, broadcastAddr);
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    setQuickOverlayOpen(open) {
+      set({ quickOverlayOpen: open });
+    },
+
+    toggleQuickOverlayOpen() {
+      set((state) => ({ quickOverlayOpen: !state.quickOverlayOpen }));
+    },
+
+    async setConversationIsolationMode(mode) {
+      const activeSessionId = get().activeSessionId;
+      if (!activeSessionId) {
+        set({ draftIsolationMode: mode });
+        return;
+      }
+      try {
+        const outcome = await client.updateSessionExecutionTarget(activeSessionId, {
+          executionDeviceId: undefined,
+          isolationMode: mode,
+        });
+        if (!outcome.requiresFork) {
+          upsertSessionInList(outcome.session);
+        }
+      } catch (err) {
+        set({ error: formatError(err) });
+      }
+    },
+
+    async confirmPendingEnvironmentFork() {
+      const pending = get().pendingEnvironmentFork;
+      if (!pending) return null;
+      try {
+        const forked = await client.forkSessionToEnvironment(
+          pending.sessionId,
+          pending.targetDeviceId,
+          pending.isolationMode,
+          null,
+        );
+        upsertSessionInList(forked);
+        set({ pendingEnvironmentFork: null });
+        await activateSession(forked.projectId, forked.id, "record");
+        return forked;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    dismissPendingEnvironmentFork() {
+      set({ pendingEnvironmentFork: null });
+    },
+
+    async switchLocalGitBranch(branch) {
+      const projectId = get().activeProjectId;
+      if (!projectId) return false;
+      try {
+        const res = await client.switchLocalGitBranch(projectId, branch);
+        set((state) => {
+          const existing = state.executionEnvironmentsByProject[projectId];
+          if (!existing) return {};
+          return {
+            executionEnvironmentsByProject: {
+              ...state.executionEnvironmentsByProject,
+              [projectId]: {
+                ...existing,
+                environments: existing.environments.map((env) =>
+                  env.isLocal ? { ...env, gitState: res.gitState } : env,
+                ),
+              },
+            },
+          };
+        });
+        return true;
+      } catch (err) {
+        set({ error: formatError(err) });
+        return false;
       }
     },
 

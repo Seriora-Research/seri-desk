@@ -9,11 +9,14 @@ import type {
   CompactionOutcomeView,
   ConnectorOverview_Serialize,
   CreateAgentSessionRequest_Deserialize,
+  CreatePreviewTunnelInput_Deserialize,
   CreateProjectInput,
   CreateSessionInput_Deserialize,
   CredentialAccountsOverview,
   DesktopPreferences_Serialize,
   EnqueueChatMessageInput_Deserialize,
+  ExecutionEnvironmentsView_Serialize,
+  ExecutionTargetUpdateOutcome_Serialize,
   ExternalRuntimeStatus_Serialize,
   GenerateSessionTitleInput_Deserialize,
   InterruptResponse_Deserialize,
@@ -24,8 +27,11 @@ import type {
   McpServerStatusView,
   MemoryAutoWriteRecord_Serialize,
   MemoryContentsView_Serialize,
+  MeshFetchedFile,
+  MeshProxyLocalModelResponse,
   MessageSearchHit,
   ModelTier,
+  OsWatcherRuntimeStatus,
   PermissionMode,
   PermissionPolicy_Serialize,
   PersistentRunView_Serialize,
@@ -33,12 +39,14 @@ import type {
   PlanStatus,
   PluginSummary_Serialize,
   PolicyOverviewView_Serialize,
+  PreviewTunnelView_Serialize,
   Project,
   ProviderStatusView_Serialize,
   QueuedMessage,
   RecoveryStateSnapshot_Serialize,
   ReflexRecord_Serialize,
   ReflexRunRecord_Serialize,
+  RemoteAudioTranscriptionView,
   ReviewProposalView_Serialize,
   ScheduleRecord_Serialize,
   ScheduleRunRecord_Serialize,
@@ -53,6 +61,7 @@ import type {
   SkillSummaryView_Serialize,
   SubagentRoleRoutesView,
   SwarmRunView_Serialize,
+  TerminalPeekSnapshot,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
   TreeBlueprint_Serialize,
@@ -62,7 +71,9 @@ import type {
   UpdateSessionRouteResult_Serialize,
   VoiceConfigView_Serialize,
   VoiceSessionState,
+  WebAuthnStatusView_Serialize,
   WebSearchConfigView_Serialize,
+  WolResult,
 } from "../bindings/tauri";
 import type { DesktopClient } from "./ipc";
 
@@ -862,7 +873,8 @@ export function createRemoteClient(
     applyArenaGraft: () => desktopOnlyError("Applying Arena graft"),
     getPersistentDefaults: () => desktopOnlyError("Persistent mode settings"),
     savePersistentDefaults: () => desktopOnlyError("Persistent mode settings"),
-    startPersistentRun: () => desktopOnlyError("Starting Persistent mode"),
+    startPersistentRun: (input) =>
+      rpc<PersistentRunView_Serialize>("start_persistent_run", { input }),
     resumePersistentRun: () => desktopOnlyError("Resuming Persistent mode"),
     pausePersistentRun: () => desktopOnlyError("Pausing Persistent mode"),
     steerPersistentRun: () => desktopOnlyError("Steering Persistent mode"),
@@ -873,7 +885,7 @@ export function createRemoteClient(
       rpc<PersistentRunView_Serialize | null>("get_persistent_run_by_session", { sessionId }),
     getSwarmDefaults: () => desktopOnlyError("Swarm mode settings"),
     saveSwarmDefaults: () => desktopOnlyError("Swarm mode settings"),
-    runSwarm: () => desktopOnlyError("Running Swarm mode"),
+    runSwarm: (input) => rpc<SwarmRunView_Serialize>("run_swarm", { input }),
     cancelSwarmRun: () => desktopOnlyError("Canceling Swarm mode"),
     cancelSwarmWorker: () => desktopOnlyError("Canceling Swarm worker"),
     sendSwarmMessage: () => desktopOnlyError("Messaging Swarm worker"),
@@ -967,6 +979,58 @@ export function createRemoteClient(
     terminalClose: async () => {},
     getTerminalConfig: () => desktopOnlyError("Terminal settings"),
     updateTerminalConfig: () => desktopOnlyError("Terminal settings"),
+    getExecutionEnvironments: (projectId) =>
+      rpc<ExecutionEnvironmentsView_Serialize>("get_execution_environments", { projectId }),
+    refreshMeshCapabilities: (projectId) =>
+      rpc<ExecutionEnvironmentsView_Serialize>("refresh_mesh_capabilities", { projectId }),
+    updateSessionExecutionTarget: (sessionId, input) =>
+      rpc<ExecutionTargetUpdateOutcome_Serialize>("update_session_execution_target", {
+        sessionId,
+        input,
+      }),
+    forkSessionToEnvironment: (sessionId, targetDeviceId, isolationMode, newTitle = null) =>
+      rpc<SessionSummary_Serialize>("fork_session_to_environment", {
+        sessionId,
+        targetDeviceId,
+        isolationMode,
+        newTitle,
+      }),
+    switchLocalGitBranch: () => desktopOnlyError("Switching local git branches"),
+    meshFetchProjectFile: (deviceId, projectId, relativePath, maxBytes = null) =>
+      rpc<MeshFetchedFile>("mesh_fetch_project_file", {
+        deviceId,
+        projectId,
+        relativePath,
+        maxBytes,
+      }),
+    meshProxyLocalModel: (deviceId, endpointId, path, bodyJson) =>
+      rpc<MeshProxyLocalModelResponse>("mesh_proxy_local_model", {
+        deviceId,
+        endpointId,
+        path,
+        bodyJson,
+      }),
+    listSshHosts: async () => [],
+    configureSshHost: () => desktopOnlyError("Configuring SSH host tunnels"),
+    connectSshHost: () => desktopOnlyError("Opening SSH host tunnels"),
+    disconnectSshHost: async () => false,
+    createPreviewTunnel: (input: CreatePreviewTunnelInput_Deserialize) =>
+      rpc<PreviewTunnelView_Serialize>("create_preview_tunnel", { input }),
+    listPreviewTunnels: () => rpc<PreviewTunnelView_Serialize[]>("list_preview_tunnels"),
+    revokePreviewTunnel: (tunnelId) => rpc<boolean>("revoke_preview_tunnel", { tunnelId }),
+    peekTerminalSnapshot: (terminalId, tailLines = null) =>
+      rpc<TerminalPeekSnapshot>("peek_terminal_snapshot", { terminalId, tailLines }),
+    getWebauthnStatus: () => rpc<WebAuthnStatusView_Serialize>("get_webauthn_status"),
+    transcribeRemoteAudio: (audioB64, mimeType = null, filename = null) =>
+      rpc<RemoteAudioTranscriptionView>("transcribe_remote_audio", {
+        audioB64,
+        mimeType,
+        filename,
+      }),
+    getOsWatcherStatus: () => rpc<OsWatcherRuntimeStatus>("get_os_watcher_status"),
+    sendWakeOnLan: (macAddress, broadcastAddr = null) =>
+      rpc<WolResult>("send_wake_on_lan", { macAddress, broadcastAddr }),
+    toggleQuickOverlay: async () => {},
   };
 
   return client;
