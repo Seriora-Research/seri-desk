@@ -26,7 +26,11 @@ import { useAppSelector } from "../../stores/appStore";
 import { catalogModelKey } from "../arena/arenaModels";
 import { SearchableModelPicker } from "../arena/SearchableModelPicker";
 import { DiffViewer } from "../artifacts/DiffViewer";
-import { getAvailableCatalogModels, getVisibleCatalogModels } from "../chat/chatModels";
+import {
+  getAvailableCatalogModels,
+  getVisibleCatalogModels,
+  isExternalRuntimeProviderId,
+} from "../chat/chatModels";
 import { ConnectorIcon } from "../connectors/ConnectorIcon";
 
 type ReviewTab = "pending" | "policy" | "active";
@@ -378,7 +382,7 @@ export function ReviewInboxSettings() {
       externalRuntimes,
       credentialAccounts,
       localDiscoveries,
-    ).filter((m) => m.providerId !== "antigravity-acp");
+    ).filter((m) => !isExternalRuntimeProviderId(m.providerId));
     const visible = getVisibleCatalogModels(available, modelVisibility);
     return visible.length > 0 ? visible : available;
   }, [

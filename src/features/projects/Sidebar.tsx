@@ -44,6 +44,7 @@ import { RelativeTime } from "../../lib/relativeTime";
 import { useTheme } from "../../lib/theme";
 import { useAppSelector } from "../../stores/appStore";
 import { isScheduleRunning, scheduleNeedsAttention } from "../automations/scheduleHumanizer";
+import { externalRuntimeSessionBadge } from "../chat/chatModels";
 import {
   ConnectorIcon,
   getConnectorBrandTheme,
@@ -427,22 +428,15 @@ const SidebarSessionRow = memo(function SidebarSessionRow({
               )}
               {session.runtimeKind === "acp" &&
                 (() => {
-                  const isCodex = session.modelProvider === "codex-app-server";
-                  const isGrok = session.modelProvider === "grok-acp";
+                  const badge = externalRuntimeSessionBadge(session.modelProvider);
                   return (
                     <span
                       data-testid={`session-acp-${session.id}`}
-                      title={
-                        isCodex
-                          ? "ChatGPT (Codex App-Server) session"
-                          : isGrok
-                            ? "Grok Build (ACP) session"
-                            : "Google Antigravity (ACP) session"
-                      }
+                      title={badge.title}
                       className="inline-flex items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 font-mono text-[9px] font-medium text-[var(--ds-text-secondary)]"
                     >
                       <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
-                      {isCodex ? "Codex" : "ACP"}
+                      {badge.label}
                     </span>
                   );
                 })()}

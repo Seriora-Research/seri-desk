@@ -36,7 +36,12 @@ import { NEW_CONVERSATION_PARENT_SENTINEL } from "../../stores/slices/connectors
 import { BridgesHeaderPill } from "../connectors/BridgesHeaderPill";
 import { ConnectedThreadsPopover } from "../connectors/ConnectedThreadsPopover";
 import { ConnectorIcon } from "../connectors/ConnectorIcon";
-import { effectiveContextWindow, formatTokenCount } from "./chatModels";
+import {
+  effectiveContextWindow,
+  externalRuntimeSessionBadge,
+  formatTokenCount,
+  isExternalRuntimeProviderId,
+} from "./chatModels";
 
 function hasTauriWindow(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -814,27 +819,20 @@ export const ChatHeader = memo(function ChatHeader() {
                   </span>
                 )}
                 {(activeSession.runtimeKind === "acp" ||
-                  selectedModel?.providerId === "antigravity-acp" ||
-                  selectedModel?.providerId === "grok-acp" ||
-                  selectedModel?.providerId === "codex-app-server") &&
+                  (selectedModel?.providerId
+                    ? isExternalRuntimeProviderId(selectedModel.providerId)
+                    : false)) &&
                   (() => {
                     const extProvider = activeSession.modelProvider ?? selectedModel?.providerId;
-                    const isCodex = extProvider === "codex-app-server";
-                    const isGrok = extProvider === "grok-acp";
+                    const badge = externalRuntimeSessionBadge(extProvider);
                     return (
                       <span
                         data-testid="session-acp-badge"
-                        title={
-                          isCodex
-                            ? "Powered by OpenAI Codex App-Server"
-                            : isGrok
-                              ? "Powered by Grok Build official ACP runtime"
-                              : "Powered by Google Antigravity official ACP runtime"
-                        }
+                        title={badge.title}
                         className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 font-mono text-[9.5px] font-medium text-[var(--ds-text-secondary)]"
                       >
                         <span className="h-1.5 w-1.5 rounded-full bg-[var(--ds-status-blue)]" />
-                        {isCodex ? "Codex" : "ACP"}
+                        {badge.label}
                       </span>
                     );
                   })()}

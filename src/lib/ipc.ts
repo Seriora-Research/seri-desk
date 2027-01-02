@@ -52,6 +52,8 @@ import {
   type CreateSessionInput_Deserialize,
   type CredentialAccountRecord_Serialize,
   type CredentialAccountsOverview,
+  type CustomAcpAgentInput_Deserialize,
+  type CustomAcpHandshakeResult_Serialize,
   commands,
   type DesktopPreferences_Deserialize,
   type DesktopPreferences_Serialize,
@@ -507,6 +509,13 @@ export interface DesktopClient {
     runtimeId: string,
     path: string | null,
   ): Promise<ExternalRuntimeStatus_Serialize>;
+  testCustomAcpAgent(
+    input: CustomAcpAgentInput_Deserialize,
+  ): Promise<CustomAcpHandshakeResult_Serialize>;
+  addCustomAcpAgent(
+    input: CustomAcpAgentInput_Deserialize,
+  ): Promise<ExternalRuntimeStatus_Serialize>;
+  removeCustomAcpAgent(runtimeId: string): Promise<ExternalRuntimeStatus_Serialize[]>;
   getLspStatus(): Promise<LspStatusOverview_Serialize>;
   updateLspConfig(config: LspConfig_Deserialize): Promise<LspStatusOverview_Serialize>;
   getBrowserRuntimeStatus(): Promise<BrowserRuntimeStatus_Serialize>;
@@ -1047,6 +1056,9 @@ export function createTauriClient(): DesktopClient {
       commands.removeExternalRuntimeAccount(runtimeId, accountId),
     setExternalRuntimeBinaryPath: (runtimeId, path) =>
       commands.setExternalRuntimeBinaryPath(runtimeId, path),
+    testCustomAcpAgent: (input) => commands.testCustomAcpAgent(input),
+    addCustomAcpAgent: (input) => commands.addCustomAcpAgent(input),
+    removeCustomAcpAgent: (runtimeId) => commands.removeCustomAcpAgent(runtimeId),
     getLspStatus: () => commands.getLspStatus(),
     updateLspConfig: (config) => commands.updateLspConfig(config),
     getBrowserRuntimeStatus: () => commands.getBrowserRuntimeStatus(),

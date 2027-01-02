@@ -833,6 +833,9 @@ export function createRemoteClient(
       desktopOnlyError("Setting default subscription account"),
     removeExternalRuntimeAccount: () => desktopOnlyError("Removing subscription account"),
     setExternalRuntimeBinaryPath: () => desktopOnlyError("Configuring runtime binary"),
+    testCustomAcpAgent: () => desktopOnlyError("Testing Custom ACP agent"),
+    addCustomAcpAgent: () => desktopOnlyError("Adding Custom ACP agent"),
+    removeCustomAcpAgent: () => desktopOnlyError("Removing Custom ACP agent"),
     getLspStatus: () => rpc<LspStatusOverview_Serialize>("get_lsp_status"),
     updateLspConfig: () => desktopOnlyError("Updating LSP settings"),
     getBrowserRuntimeStatus: () =>

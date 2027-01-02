@@ -1,4 +1,4 @@
-import { Cpu } from "lucide-react";
+import { Cpu, Terminal } from "lucide-react";
 import { useId } from "react";
 import type { CredentialKind } from "../bindings/tauri";
 
@@ -8,6 +8,12 @@ export type ProviderLogoKind =
   | "anthropic"
   | "google"
   | "antigravity-acp"
+  | "gemini-acp"
+  | "kiro-acp"
+  | "qwen-acp"
+  | "opencode-acp"
+  | "claude-cli"
+  | "custom-acp"
   | "openrouter"
   | "vercel"
   | "groq"
@@ -21,6 +27,9 @@ export function resolveProviderLogoKind(
   if (credentialKind === "local") {
     return "local";
   }
+  if (providerId.startsWith("custom-acp:")) {
+    return "custom-acp";
+  }
   switch (providerId) {
     case "openai":
     case "codex-app-server":
@@ -31,6 +40,11 @@ export function resolveProviderLogoKind(
     case "anthropic":
     case "google":
     case "antigravity-acp":
+    case "gemini-acp":
+    case "kiro-acp":
+    case "qwen-acp":
+    case "opencode-acp":
+    case "claude-cli":
     case "openrouter":
     case "vercel":
     case "groq":
@@ -181,6 +195,136 @@ export function ProviderLogo({
         </svg>
       );
     }
+
+    case "gemini-acp": {
+      const gmGrad = `${uid}-gm`;
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          data-provider-logo="gemini-acp"
+          className={className}
+        >
+          <path d={GEMINI_PATH} fill={`url(#${gmGrad})`} />
+          <defs>
+            <linearGradient
+              gradientUnits="userSpaceOnUse"
+              id={gmGrad}
+              x1="3"
+              y1="4"
+              x2="21"
+              y2="20"
+            >
+              <stop stopColor="#4285F4" />
+              <stop offset="0.55" stopColor="#9B72CB" />
+              <stop offset="1" stopColor="#D96570" />
+            </linearGradient>
+          </defs>
+        </svg>
+      );
+    }
+
+    case "kiro-acp":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          data-provider-logo="kiro-acp"
+          className={className}
+        >
+          <path
+            d="M12 2.5C7.3 2.5 4 5.9 4 10.6v8.2c0 .9 1.05 1.4 1.75.85l2.55-2c.65-.5 1.55-.5 2.2 0l.8.63c.42.33 1.02.33 1.44 0l.8-.63c.65-.5 1.55-.5 2.2 0l2.55 2c.7.55 1.71.05 1.71-.85v-8.2C20 5.9 16.7 2.5 12 2.5Z"
+            fill="#9046FF"
+          />
+          <circle cx="9.6" cy="10.4" r="1.45" fill="#FFFFFF" />
+          <circle cx="14.4" cy="10.4" r="1.45" fill="#FFFFFF" />
+        </svg>
+      );
+
+    case "qwen-acp": {
+      const qwGrad = `${uid}-qw`;
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          data-provider-logo="qwen-acp"
+          className={className}
+        >
+          <path
+            d="M12 2.2 20.5 7.1v9.8L12 21.8 3.5 16.9V7.1L12 2.2Z"
+            stroke={`url(#${qwGrad})`}
+            strokeWidth="2.1"
+            strokeLinejoin="round"
+          />
+          <path d="M12 6.8 16.5 9.4v5.2L12 17.2 7.5 14.6V9.4L12 6.8Z" fill={`url(#${qwGrad})`} />
+          <defs>
+            <linearGradient
+              gradientUnits="userSpaceOnUse"
+              id={qwGrad}
+              x1="4"
+              y1="3"
+              x2="20"
+              y2="21"
+            >
+              <stop stopColor="#615CED" />
+              <stop offset="1" stopColor="#3B82F6" />
+            </linearGradient>
+          </defs>
+        </svg>
+      );
+    }
+
+    case "opencode-acp":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          data-provider-logo="opencode-acp"
+          className={`${className} text-[var(--ds-text-primary)]`}
+        >
+          <rect
+            x="3.25"
+            y="3.25"
+            width="17.5"
+            height="17.5"
+            rx="3.5"
+            stroke="currentColor"
+            strokeWidth="2.1"
+          />
+          <rect x="8.25" y="8.25" width="7.5" height="7.5" rx="1.2" fill="currentColor" />
+        </svg>
+      );
+
+    case "claude-cli":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          data-provider-logo="claude-cli"
+          className={className}
+        >
+          <path
+            d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"
+            fill="#D97757"
+            fillRule="nonzero"
+          />
+        </svg>
+      );
+
+    case "custom-acp":
+      return (
+        <Terminal
+          aria-hidden="true"
+          data-provider-logo="custom-acp"
+          className={`${className} text-[var(--ds-text-secondary)]`}
+          strokeWidth={1.75}
+        />
+      );
 
     case "openrouter":
       return (

@@ -129,6 +129,9 @@ pub(crate) fn subscription_service_display_name(provider_id: &str) -> &'static s
     if let Some(desc) = seri_core::find_external_runtime_by_provider_id(provider_id) {
         return desc.display_name;
     }
+    if seri_core::is_valid_custom_acp_id(provider_id) {
+        return "Custom ACP";
+    }
     match provider_id.trim().to_ascii_lowercase().as_str() {
         "openai" => "ChatGPT",
         "xai" => "Grok",

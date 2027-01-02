@@ -1309,6 +1309,10 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       protocolBadge: "App Server",
       supportsMultipleAccounts: true,
       isolationEnvVar: "CODEX_HOME",
+      isCustom: false,
+      customCommand: null,
+      customArgs: [],
+      legalNotice: null,
       binaryFound: false,
       binaryPath: null,
       customBinaryPath: null,
@@ -1346,6 +1350,10 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       protocolBadge: "ACP",
       supportsMultipleAccounts: true,
       isolationEnvVar: "GROK_HOME",
+      isCustom: false,
+      customCommand: null,
+      customArgs: [],
+      legalNotice: null,
       binaryFound: false,
       binaryPath: null,
       customBinaryPath: null,
@@ -1383,6 +1391,10 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       protocolBadge: "ACP",
       supportsMultipleAccounts: false,
       isolationEnvVar: null,
+      isCustom: false,
+      customCommand: null,
+      customArgs: [],
+      legalNotice: null,
       binaryFound: false,
       binaryPath: null,
       customBinaryPath: null,
@@ -1401,6 +1413,214 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
           id: "default",
           runtimeId: "antigravity",
           label: "Default",
+          email: null,
+          planType: null,
+          authenticated: false,
+          isDefault: true,
+          usesDefaultHome: true,
+          running: false,
+          lastError: null,
+          createdAtMs: baseNow,
+        },
+      ],
+    },
+    {
+      runtimeId: "gemini-cli",
+      providerId: "gemini-acp",
+      displayName: "Google Gemini CLI",
+      vendorName: "Google",
+      protocol: "acp-stdio",
+      protocolBadge: "ACP",
+      supportsMultipleAccounts: true,
+      isolationEnvVar: "GEMINI_CLI_HOME",
+      isCustom: false,
+      customCommand: null,
+      customArgs: [],
+      legalNotice: null,
+      binaryFound: false,
+      binaryPath: null,
+      customBinaryPath: null,
+      version: null,
+      running: false,
+      authenticated: false,
+      authMethods: [],
+      cachedModelCount: externalRuntimeModels.get("gemini-cli")?.length ?? 0,
+      lastError: null,
+      installHint: "Install the official Google Gemini CLI (`npm i -g @google/gemini-cli`).",
+      loginCliCommand: "gemini",
+      docsUrl: "https://github.com/google-gemini/gemini-cli",
+      accounts: [
+        {
+          id: "default",
+          runtimeId: "gemini-cli",
+          label: "Personal",
+          email: null,
+          planType: null,
+          authenticated: false,
+          isDefault: true,
+          usesDefaultHome: true,
+          running: false,
+          lastError: null,
+          createdAtMs: baseNow,
+        },
+      ],
+    },
+    {
+      runtimeId: "kiro",
+      providerId: "kiro-acp",
+      displayName: "AWS Kiro CLI",
+      vendorName: "AWS",
+      protocol: "acp-stdio",
+      protocolBadge: "ACP",
+      supportsMultipleAccounts: false,
+      isolationEnvVar: null,
+      isCustom: false,
+      customCommand: null,
+      customArgs: [],
+      legalNotice: null,
+      binaryFound: false,
+      binaryPath: null,
+      customBinaryPath: null,
+      version: null,
+      running: false,
+      authenticated: false,
+      authMethods: [],
+      cachedModelCount: externalRuntimeModels.get("kiro")?.length ?? 0,
+      lastError: null,
+      installHint:
+        "Install the official AWS Kiro CLI (`kiro-cli`) and sign in with `kiro-cli login`.",
+      loginCliCommand: "kiro-cli login",
+      docsUrl: "https://kiro.dev/docs/cli/acp/",
+      accounts: [
+        {
+          id: "default",
+          runtimeId: "kiro",
+          label: "System account",
+          email: null,
+          planType: null,
+          authenticated: false,
+          isDefault: true,
+          usesDefaultHome: true,
+          running: false,
+          lastError: null,
+          createdAtMs: baseNow,
+        },
+      ],
+    },
+    {
+      runtimeId: "qwen-code",
+      providerId: "qwen-acp",
+      displayName: "Qwen Code",
+      vendorName: "Alibaba",
+      protocol: "acp-stdio",
+      protocolBadge: "ACP",
+      supportsMultipleAccounts: true,
+      isolationEnvVar: "QWEN_HOME",
+      isCustom: false,
+      customCommand: null,
+      customArgs: [],
+      legalNotice: null,
+      binaryFound: false,
+      binaryPath: null,
+      customBinaryPath: null,
+      version: null,
+      running: false,
+      authenticated: false,
+      authMethods: [],
+      cachedModelCount: externalRuntimeModels.get("qwen-code")?.length ?? 0,
+      lastError: null,
+      installHint: "Install the official Qwen Code CLI (`npm i -g @qwen-code/qwen-code`).",
+      loginCliCommand: "qwen",
+      docsUrl: "https://github.com/QwenLM/qwen-code",
+      accounts: [
+        {
+          id: "default",
+          runtimeId: "qwen-code",
+          label: "Personal",
+          email: null,
+          planType: null,
+          authenticated: false,
+          isDefault: true,
+          usesDefaultHome: true,
+          running: false,
+          lastError: null,
+          createdAtMs: baseNow,
+        },
+      ],
+    },
+    {
+      runtimeId: "opencode",
+      providerId: "opencode-acp",
+      displayName: "OpenCode",
+      vendorName: "OpenCode",
+      protocol: "acp-stdio",
+      protocolBadge: "ACP",
+      supportsMultipleAccounts: true,
+      isolationEnvVar: "OPENCODE_CONFIG_DIR",
+      isCustom: false,
+      customCommand: null,
+      customArgs: [],
+      legalNotice: null,
+      binaryFound: false,
+      binaryPath: null,
+      customBinaryPath: null,
+      version: null,
+      running: false,
+      authenticated: false,
+      authMethods: [],
+      cachedModelCount: externalRuntimeModels.get("opencode")?.length ?? 0,
+      lastError: null,
+      installHint: "Install the official OpenCode CLI (`opencode`).",
+      loginCliCommand: "opencode auth login",
+      docsUrl: "https://opencode.ai/docs/acp/",
+      accounts: [
+        {
+          id: "default",
+          runtimeId: "opencode",
+          label: "Personal",
+          email: null,
+          planType: null,
+          authenticated: false,
+          isDefault: true,
+          usesDefaultHome: true,
+          running: false,
+          lastError: null,
+          createdAtMs: baseNow,
+        },
+      ],
+    },
+    {
+      runtimeId: "claude-cli",
+      providerId: "claude-cli",
+      displayName: "Claude Code (CLI)",
+      vendorName: "Anthropic",
+      protocol: "claude-stream-json",
+      protocolBadge: "Claude CLI",
+      supportsMultipleAccounts: true,
+      isolationEnvVar: "CLAUDE_CONFIG_DIR",
+      isCustom: false,
+      customCommand: null,
+      customArgs: [],
+      legalNotice:
+        "Commercial / API / Bedrock / Vertex / Foundry / Enterprise only — consumer Claude Pro/Max OAuth is blocked in third-party apps per Anthropic Terms of Service.",
+      binaryFound: false,
+      binaryPath: null,
+      customBinaryPath: null,
+      version: null,
+      running: false,
+      authenticated: false,
+      authMethods: [],
+      cachedModelCount: externalRuntimeModels.get("claude-cli")?.length ?? 0,
+      lastError: null,
+      installHint:
+        "Install the official Claude Code CLI (`claude`) and authenticate with an Anthropic API key, Bedrock, Vertex AI, Foundry, or Enterprise credentials.",
+      loginCliCommand: "claude auth status",
+      docsUrl: "https://code.claude.com/docs/en/legal-and-compliance",
+      accounts: [
+        {
+          id: "default",
+          runtimeId: "claude-cli",
+          label: "Personal",
           email: null,
           planType: null,
           authenticated: false,
@@ -1433,6 +1653,7 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
     rt: ExternalRuntimeStatus_Serialize,
   ): ExternalRuntimeStatus_Serialize => ({
     ...rt,
+    customArgs: [...(rt.customArgs ?? [])],
     authMethods: rt.authMethods.map((m) => ({ ...m })),
     accounts: rt.accounts.map((a) => ({ ...a })),
   });
@@ -6845,12 +7066,117 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
             modelTier: "frontier",
           },
         ],
+        "gemini-cli": [
+          {
+            providerId: "gemini-acp",
+            modelId: "gemini-2.5-pro",
+            displayName: "Gemini 2.5 Pro",
+            credentialKind: "subscription",
+            contextWindow: 1_000_000,
+            maxOutputTokens: 65_536,
+            supportsToolCalling: true,
+            supportsVision: true,
+            reasoning: { type: "none" },
+            pricing: null,
+            contextTiers: [],
+            speedTiers: [],
+            modelTier: "frontier",
+          },
+        ],
+        kiro: [
+          {
+            providerId: "kiro-acp",
+            modelId: "kiro-auto",
+            displayName: "Kiro Auto",
+            credentialKind: "subscription",
+            contextWindow: 200_000,
+            maxOutputTokens: 32_768,
+            supportsToolCalling: true,
+            supportsVision: true,
+            reasoning: { type: "none" },
+            pricing: null,
+            contextTiers: [],
+            speedTiers: [],
+            modelTier: "standard",
+          },
+        ],
+        "qwen-code": [
+          {
+            providerId: "qwen-acp",
+            modelId: "qwen3-coder-plus",
+            displayName: "Qwen3 Coder Plus",
+            credentialKind: "subscription",
+            contextWindow: 256_000,
+            maxOutputTokens: 32_768,
+            supportsToolCalling: true,
+            supportsVision: true,
+            reasoning: { type: "none" },
+            pricing: null,
+            contextTiers: [],
+            speedTiers: [],
+            modelTier: "standard",
+          },
+        ],
+        opencode: [
+          {
+            providerId: "opencode-acp",
+            modelId: "opencode-default",
+            displayName: "OpenCode Default",
+            credentialKind: "subscription",
+            contextWindow: 256_000,
+            maxOutputTokens: 32_768,
+            supportsToolCalling: true,
+            supportsVision: true,
+            reasoning: { type: "none" },
+            pricing: null,
+            contextTiers: [],
+            speedTiers: [],
+            modelTier: "standard",
+          },
+        ],
+        "claude-cli": [
+          {
+            providerId: "claude-cli",
+            modelId: "claude-sonnet-4-6",
+            displayName: "Claude Sonnet 4.6",
+            credentialKind: "subscription",
+            contextWindow: 200_000,
+            maxOutputTokens: 32_768,
+            supportsToolCalling: true,
+            supportsVision: true,
+            reasoning: { type: "none" },
+            pricing: null,
+            contextTiers: [],
+            speedTiers: [],
+            modelTier: "frontier",
+          },
+        ],
       };
       const existingSeed = seed.externalRuntimeModels?.[runtimeId];
       const nextModels =
         existingSeed && existingSeed.length > 0
           ? existingSeed.map((m) => ({ ...m }))
-          : (fallbackModels[runtimeId] ?? []).map((m) => ({ ...m }));
+          : fallbackModels[runtimeId]
+            ? fallbackModels[runtimeId].map((m) => ({ ...m }))
+            : rt.isCustom
+              ? [
+                  {
+                    providerId: rt.providerId,
+                    modelId: "default",
+                    displayName: rt.displayName,
+                    credentialKind: "subscription" as const,
+                    contextWindow: 200_000,
+                    maxOutputTokens: 32_768,
+                    supportsToolCalling: true,
+                    supportsVision: true,
+                    reasoning: { type: "none" as const },
+                    pricing: null,
+                    contextTiers: [],
+                    speedTiers: [],
+                    modelTier: "standard" as const,
+                  },
+                ]
+              : [];
       externalRuntimeModels.set(runtimeId, nextModels);
       const targetAccount =
         (accountId ? rt.accounts.find((a) => a.id === accountId) : null) ??
@@ -6971,6 +7297,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         }
       }
       rt.authenticated = rt.accounts.some((a) => a.authenticated);
+      if (!rt.authenticated) {
+        externalRuntimeModels.delete(runtimeId);
+        rt.cachedModelCount = 0;
+        rt.running = false;
+      }
       return cloneExternalRuntime(rt);
     },
     async setExternalRuntimeBinaryPath(runtimeId, path) {
@@ -6983,6 +7314,93 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
       rt.version = trimmed ? `${runtimeId} 1.0.0` : (seeded?.version ?? null);
       rt.lastError = null;
       return cloneExternalRuntime(rt);
+    },
+    async testCustomAcpAgent(input) {
+      const name = input.displayName.trim();
+      const command = input.command.trim();
+      if (name.length < 2) {
+        throw new Error("Custom ACP agent name must be at least 2 characters.");
+      }
+      if (!command) {
+        throw new Error("Custom ACP command cannot be empty.");
+      }
+      if (/^(sh|bash|zsh|cmd|cmd\.exe|powershell|powershell\.exe|pwsh|pwsh\.exe)$/i.test(command)) {
+        throw new Error("Shell wrappers are not allowed as a Custom ACP command.");
+      }
+      const slug = name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+      const runtimeId = `custom-acp:${slug}`;
+      return {
+        ok: true,
+        slug,
+        runtimeId,
+        binaryPath: command,
+        protocolVersion: 1,
+        agentName: name,
+        agentVersion: "1.0.0",
+        message: `ACP handshake succeeded with ${name} v1.0.0 (protocol v1).`,
+      };
+    },
+    async addCustomAcpAgent(input) {
+      const check = await this.testCustomAcpAgent(input);
+      if (externalRuntimes.some((r) => r.runtimeId === check.runtimeId)) {
+        throw new Error(`Custom ACP agent '${check.runtimeId}' already exists.`);
+      }
+      const envVar = input.isolationEnvVar?.trim() || null;
+      const created: ExternalRuntimeStatus_Serialize = {
+        runtimeId: check.runtimeId,
+        providerId: check.runtimeId,
+        displayName: input.displayName.trim(),
+        vendorName: "Custom ACP",
+        protocol: "acp-stdio",
+        protocolBadge: "Custom ACP",
+        supportsMultipleAccounts: Boolean(envVar),
+        isolationEnvVar: envVar,
+        isCustom: true,
+        customCommand: input.command.trim(),
+        customArgs: [...input.args],
+        legalNotice: null,
+        binaryFound: true,
+        binaryPath: input.command.trim(),
+        customBinaryPath: null,
+        version: null,
+        running: false,
+        authenticated: false,
+        authMethods: [],
+        cachedModelCount: 0,
+        lastError: null,
+        installHint: `Ensure \`${input.command.trim()}\` is installed.`,
+        loginCliCommand: [input.command.trim(), ...input.args].join(" "),
+        docsUrl: "https://agentclientprotocol.com/",
+        accounts: [
+          {
+            id: "default",
+            runtimeId: check.runtimeId,
+            label: envVar ? "Personal" : "System account",
+            email: null,
+            planType: null,
+            authenticated: false,
+            isDefault: true,
+            usesDefaultHome: true,
+            running: false,
+            lastError: null,
+            createdAtMs: nextTimestamp(),
+          },
+        ],
+      };
+      externalRuntimes.push(created);
+      return cloneExternalRuntime(created);
+    },
+    async removeCustomAcpAgent(runtimeId) {
+      const idx = externalRuntimes.findIndex((r) => r.runtimeId === runtimeId && r.isCustom);
+      if (idx < 0) {
+        throw new Error(`Custom ACP agent '${runtimeId}' not found.`);
+      }
+      externalRuntimes.splice(idx, 1);
+      externalRuntimeModels.delete(runtimeId);
+      return externalRuntimes.map(cloneExternalRuntime);
     },
     async getLspStatus() {
       return {
