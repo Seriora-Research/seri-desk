@@ -31,6 +31,7 @@ pub mod recovery;
 pub mod reflex;
 pub mod remote;
 pub mod settings;
+pub mod ssh_tunnel;
 pub mod state;
 pub mod swarm;
 pub mod sync;
@@ -332,6 +333,10 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::switch_local_git_branch,
             commands::mesh_fetch_project_file,
             commands::mesh_proxy_local_model,
+            commands::list_ssh_hosts,
+            commands::configure_ssh_host,
+            commands::connect_ssh_host,
+            commands::disconnect_ssh_host,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -380,6 +385,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<mesh::ExecutionTargetUpdateOutcome>()
         .typ::<mesh::SwitchLocalGitBranchResult>()
         .typ::<mesh::MeshProxyLocalModelResponse>()
+        .typ::<ssh_tunnel::SshHostOption>()
+        .typ::<ssh_tunnel::ConfigureSshHostInput>()
+        .typ::<ssh_tunnel::SshTunnelConnectionStatus>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -433,6 +441,7 @@ pub fn run() {
                         let terminals = state.terminals.clone();
                         let voice = state.voice.clone();
                         let remote = state.remote.clone();
+                        let ssh_tunnels = state.ssh_tunnels.clone();
                         let state_for_sync_shutdown = state.inner().clone();
                         let connectors_sup = state.connectors_supervisor();
                         let screencast_tasks = state.browser_screencast_tasks.clone();
@@ -448,6 +457,7 @@ pub fn run() {
                                 sup.shutdown_all().await;
                             }
                             remote.stop_server().await;
+                            ssh_tunnels.shutdown_all().await;
                             crate::sync::shutdown_p2p_node(&state_for_sync_shutdown).await;
                             voice.shutdown().await;
                             trajectories.shutdown().await;

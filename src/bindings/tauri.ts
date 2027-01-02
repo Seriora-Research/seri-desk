@@ -294,6 +294,10 @@ export const commands = {
 	switchLocalGitBranch: (projectId: string, branch: string, options?: InvokeOptions) => __TAURI_INVOKE<SwitchLocalGitBranchResult_Serialize>("switch_local_git_branch", { projectId, branch }, options),
 	meshFetchProjectFile: (deviceId: string, projectId: string, relativePath: string, maxBytes: number | null, options?: InvokeOptions) => __TAURI_INVOKE<MeshFetchedFile>("mesh_fetch_project_file", { deviceId, projectId, relativePath, maxBytes }, options),
 	meshProxyLocalModel: (deviceId: string, endpointId: string | null, path: string, bodyJson: string, options?: InvokeOptions) => __TAURI_INVOKE<MeshProxyLocalModelResponse>("mesh_proxy_local_model", { deviceId, endpointId, path, bodyJson }, options),
+	listSshHosts: (options?: InvokeOptions) => __TAURI_INVOKE<SshHostOption_Serialize[]>("list_ssh_hosts", undefined, options),
+	configureSshHost: (input: ConfigureSshHostInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SshHostOption_Serialize>("configure_ssh_host", { input }, options),
+	connectSshHost: (hostAlias: string, options?: InvokeOptions) => __TAURI_INVOKE<SshTunnelConnectionStatus_Serialize>("connect_ssh_host", { hostAlias }, options),
+	disconnectSshHost: (hostAlias: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("disconnect_ssh_host", { hostAlias }, options),
 };
 
 /* Types */
@@ -1067,6 +1071,22 @@ export type ConfigFieldType = ConfigFieldType_Serialize | ConfigFieldType_Deseri
 export type ConfigFieldType_Deserialize = { kind: "text" } | { kind: "secret" } | { kind: "url" } | { kind: "toggle" } | { kind: "number"; min?: number | null; max?: number | null } | { kind: "select"; options: SelectOption[] } | { kind: "string-list" };
 
 export type ConfigFieldType_Serialize = { kind: "text" } | { kind: "secret" } | { kind: "url" } | { kind: "toggle" } | { kind: "number"; min: number | null; max: number | null } | { kind: "select"; options: SelectOption[] } | { kind: "string-list" };
+
+export type ConfigureSshHostInput = ConfigureSshHostInput_Serialize | ConfigureSshHostInput_Deserialize;
+
+export type ConfigureSshHostInput_Deserialize = {
+	hostAlias: string,
+	daemonPort?: number | null,
+	/**  Optional `seri-daemon` device token stored strictly in OS Keychain (`Some("")` clears it). */
+	daemonToken?: string | null,
+};
+
+export type ConfigureSshHostInput_Serialize = {
+	hostAlias: string,
+	daemonPort: number | null,
+	/**  Optional `seri-daemon` device token stored strictly in OS Keychain (`Some("")` clears it). */
+	daemonToken: string | null,
+};
 
 export type ConfigureSyncFolderInput = ConfigureSyncFolderInput_Serialize | ConfigureSyncFolderInput_Deserialize;
 
@@ -4195,6 +4215,7 @@ export type SessionSummary_Deserialize = {
 	worktreePath?: string | null,
 	worktreeBranch?: string | null,
 	executionDeviceId?: string | null,
+	executionSshHost?: string | null,
 	isolationMode?: WorkspaceIsolationMode,
 	agentState?: SessionAgentState,
 	unreadMailCount?: number,
@@ -4228,6 +4249,7 @@ export type SessionSummary_Serialize = {
 	worktreePath: string | null,
 	worktreeBranch: string | null,
 	executionDeviceId: string | null,
+	executionSshHost: string | null,
 	isolationMode: WorkspaceIsolationMode,
 	agentState: SessionAgentState,
 	unreadMailCount: number,
@@ -4327,6 +4349,56 @@ export type SpeedTier = {
 };
 
 export type SpeedWireStrategy = { kind: "default" } | { kind: "open-ai-service-tier"; tier: string } | { kind: "model-id-variant"; modelId: string } | { kind: "open-router-sort-throughput" };
+
+export type SshHostOption = SshHostOption_Serialize | SshHostOption_Deserialize;
+
+export type SshHostOption_Deserialize = {
+	hostAlias: string,
+	hostname?: string | null,
+	user?: string | null,
+	sshPort?: number | null,
+	daemonPort: number,
+	connected: boolean,
+	localTunnelPort?: number | null,
+	hasDaemonToken: boolean,
+	remoteHostName?: string | null,
+	lastUsedAtMs?: number | null,
+	fromSshConfig?: boolean,
+};
+
+export type SshHostOption_Serialize = {
+	hostAlias: string,
+	hostname: string | null,
+	user: string | null,
+	sshPort: number | null,
+	daemonPort: number,
+	connected: boolean,
+	localTunnelPort: number | null,
+	hasDaemonToken: boolean,
+	remoteHostName: string | null,
+	lastUsedAtMs: number | null,
+	fromSshConfig: boolean,
+};
+
+export type SshTunnelConnectionStatus = SshTunnelConnectionStatus_Serialize | SshTunnelConnectionStatus_Deserialize;
+
+export type SshTunnelConnectionStatus_Deserialize = {
+	hostAlias: string,
+	connected: boolean,
+	localPort: number,
+	daemonPort: number,
+	remoteHostName?: string | null,
+	remoteVersion?: string | null,
+};
+
+export type SshTunnelConnectionStatus_Serialize = {
+	hostAlias: string,
+	connected: boolean,
+	localPort: number,
+	daemonPort: number,
+	remoteHostName: string | null,
+	remoteVersion: string | null,
+};
 
 export type StartConnectorOAuthInput = StartConnectorOAuthInput_Serialize | StartConnectorOAuthInput_Deserialize;
 
@@ -5072,12 +5144,16 @@ export type UpdateSessionExecutionTargetInput = UpdateSessionExecutionTargetInpu
 export type UpdateSessionExecutionTargetInput_Deserialize = {
 	/**  Canonical device ID (`Some(None)` clears to follow current device; `None` leaves unchanged). */
 	executionDeviceId?: string | null,
+	/**  SSH host alias from `~/.ssh/config` (`Some(None)` clears; `None` leaves unchanged). */
+	executionSshHost?: string | null,
 	isolationMode?: WorkspaceIsolationMode | null,
 };
 
 export type UpdateSessionExecutionTargetInput_Serialize = {
 	/**  Canonical device ID (`Some(None)` clears to follow current device; `None` leaves unchanged). */
 	executionDeviceId: string | null,
+	/**  SSH host alias from `~/.ssh/config` (`Some(None)` clears; `None` leaves unchanged). */
+	executionSshHost: string | null,
 	isolationMode: WorkspaceIsolationMode | null,
 };
 

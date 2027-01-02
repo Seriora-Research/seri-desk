@@ -485,7 +485,14 @@ pub fn update_session_execution_target_impl(
         None => current_effective,
     };
 
-    let switching_host = next_effective != current_effective;
+    let next_ssh_host = match &input.execution_ssh_host {
+        Some(opt) => opt.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        None if input.execution_device_id.is_some() => None,
+        None => session.execution_ssh_host.as_deref(),
+    };
+
+    let switching_host = next_effective != current_effective
+        || next_ssh_host != session.execution_ssh_host.as_deref();
     if switching_host {
         let has_messages = !state
             .db
@@ -508,7 +515,10 @@ pub fn update_session_execution_target_impl(
             load_sync_transport_config(state),
             seri_sync::SyncTransportConfig::None
         );
-        if has_messages && !sync_configured && next_effective != dev.device_id {
+        if has_messages
+            && !sync_configured
+            && (next_effective != dev.device_id || next_ssh_host.is_some())
+        {
             return Ok(ExecutionTargetUpdateOutcome {
                 session,
                 requires_fork: true,
@@ -556,6 +566,7 @@ pub fn fork_session_to_environment_impl(
             &forked.id,
             UpdateSessionExecutionTargetInput {
                 execution_device_id: Some(target_device_id),
+                execution_ssh_host: None,
                 isolation_mode,
             },
         )
@@ -702,6 +713,16 @@ pub async fn maybe_route_turn_to_mesh<F>(
 where
     F: FnMut(TurnEvent) + Send + 'static,
 {
+    if let Some(ref ssh_host) = session.execution_ssh_host {
+        let trimmed = ssh_host.trim();
+        if !trimmed.is_empty() {
+            let transcript =
+                crate::ssh_tunnel::route_turn_over_ssh_daemon(state, trimmed, input, on_event)
+                    .await?;
+            return Ok(Some(transcript));
+        }
+    }
+
     let Some(ref target_device_id) = session.execution_device_id else {
         return Ok(None);
     };
@@ -1233,6 +1254,7 @@ mod tests {
             &session.id,
             UpdateSessionExecutionTargetInput {
                 execution_device_id: Some(Some("dev-mac-mini".to_string())),
+                execution_ssh_host: None,
                 isolation_mode: None,
             },
         )

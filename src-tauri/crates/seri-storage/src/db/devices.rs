@@ -4,6 +4,7 @@ use uuid::Uuid;
 use crate::error::StorageError;
 use crate::models::{
     DeviceCapabilityCacheRecord, NewPairedDeviceInput, PairedDeviceRecord, PairedDeviceRole,
+    SshHostProfileRecord,
 };
 use crate::redact::redact_text;
 
@@ -185,6 +186,106 @@ impl Database {
         let removed = conn.execute(
             "DELETE FROM device_capabilities_cache WHERE device_id = ?1",
             params![device_id.trim()],
+        )?;
+        Ok(removed > 0)
+    }
+
+    pub fn upsert_ssh_host_profile(
+        &self,
+        host_alias: &str,
+        daemon_port: u16,
+        touch_last_used: bool,
+    ) -> Result<SshHostProfileRecord, StorageError> {
+        let trimmed = host_alias.trim();
+        if trimmed.is_empty() || trimmed.len() > 128 {
+            return Err(StorageError::InvalidInput(
+                "SSH host alias must be 1..=128 characters".to_string(),
+            ));
+        }
+        let port = if daemon_port < 1024 {
+            return Err(StorageError::InvalidInput(
+                "seri-daemon port must be >= 1024".to_string(),
+            ));
+        } else {
+            daemon_port
+        };
+        let used_ms = if touch_last_used {
+            Some(now_ms())
+        } else {
+            None
+        };
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO ssh_host_profiles (host_alias, daemon_port, last_used_at_ms)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(host_alias) DO UPDATE SET
+                 daemon_port = excluded.daemon_port,
+                 last_used_at_ms = COALESCE(excluded.last_used_at_ms, ssh_host_profiles.last_used_at_ms)",
+            params![trimmed, i64::from(port), used_ms],
+        )?;
+        let last_used_at_ms: Option<i64> = conn
+            .query_row(
+                "SELECT last_used_at_ms FROM ssh_host_profiles WHERE host_alias = ?1",
+                params![trimmed],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(SshHostProfileRecord {
+            host_alias: trimmed.to_string(),
+            daemon_port: port,
+            last_used_at_ms,
+        })
+    }
+
+    pub fn list_ssh_host_profiles(&self) -> Result<Vec<SshHostProfileRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT host_alias, daemon_port, last_used_at_ms
+             FROM ssh_host_profiles
+             ORDER BY COALESCE(last_used_at_ms, 0) DESC, host_alias ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let port_i64: i64 = r.get(1)?;
+                Ok(SshHostProfileRecord {
+                    host_alias: r.get(0)?,
+                    daemon_port: u16::try_from(port_i64.clamp(1024, 65535)).unwrap_or(47892),
+                    last_used_at_ms: r.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_ssh_host_profile(
+        &self,
+        host_alias: &str,
+    ) -> Result<Option<SshHostProfileRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        conn.query_row(
+            "SELECT host_alias, daemon_port, last_used_at_ms
+             FROM ssh_host_profiles
+             WHERE host_alias = ?1",
+            params![host_alias.trim()],
+            |r| {
+                let port_i64: i64 = r.get(1)?;
+                Ok(SshHostProfileRecord {
+                    host_alias: r.get(0)?,
+                    daemon_port: u16::try_from(port_i64.clamp(1024, 65535)).unwrap_or(47892),
+                    last_used_at_ms: r.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn delete_ssh_host_profile(&self, host_alias: &str) -> Result<bool, StorageError> {
+        let conn = self.lock()?;
+        let removed = conn.execute(
+            "DELETE FROM ssh_host_profiles WHERE host_alias = ?1",
+            params![host_alias.trim()],
         )?;
         Ok(removed > 0)
     }

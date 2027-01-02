@@ -30,6 +30,7 @@ import {
   type CompactionOutcomeView,
   type CompiledReflexDraft_Serialize,
   type ComputerPairingInvite,
+  type ConfigureSshHostInput_Deserialize,
   type ConfigureSyncFolderInput_Deserialize,
   type ConfigureSyncGoogleDriveInput_Deserialize,
   type ConfigureSyncResult_Serialize,
@@ -139,6 +140,8 @@ import {
   type SessionTranscriptView_Serialize,
   type ShellProfile_Serialize,
   type SkillSummaryView_Serialize,
+  type SshHostOption_Serialize,
+  type SshTunnelConnectionStatus_Serialize,
   type StartConnectorOAuthInput_Deserialize,
   type StartPersistentRunInput_Deserialize,
   type StorageGcReport,
@@ -737,6 +740,10 @@ export interface DesktopClient {
     path: string,
     bodyJson: string,
   ): Promise<MeshProxyLocalModelResponse>;
+  listSshHosts(): Promise<SshHostOption_Serialize[]>;
+  configureSshHost(input: ConfigureSshHostInput_Deserialize): Promise<SshHostOption_Serialize>;
+  connectSshHost(hostAlias: string): Promise<SshTunnelConnectionStatus_Serialize>;
+  disconnectSshHost(hostAlias: string): Promise<boolean>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -1211,6 +1218,10 @@ export function createTauriClient(): DesktopClient {
       commands.meshFetchProjectFile(deviceId, projectId, relativePath, maxBytes),
     meshProxyLocalModel: (deviceId, endpointId, path, bodyJson) =>
       commands.meshProxyLocalModel(deviceId, endpointId, path, bodyJson),
+    listSshHosts: () => commands.listSshHosts(),
+    configureSshHost: (input) => commands.configureSshHost(input),
+    connectSshHost: (hostAlias) => commands.connectSshHost(hostAlias),
+    disconnectSshHost: (hostAlias) => commands.disconnectSshHost(hostAlias),
   };
 }
 

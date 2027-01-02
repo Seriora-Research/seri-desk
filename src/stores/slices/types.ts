@@ -29,6 +29,7 @@ import type {
   CompactionOutcomeView,
   CompiledReflexDraft_Serialize,
   ComputerPairingInvite,
+  ConfigureSshHostInput_Deserialize,
   ConfigureSyncFolderInput_Deserialize,
   ConfigureSyncGoogleDriveInput_Deserialize,
   ConfigureSyncResult_Serialize,
@@ -136,6 +137,8 @@ import type {
   ShellProfile_Serialize,
   SkillSummaryView_Serialize,
   SpeedMode,
+  SshHostOption_Serialize,
+  SshTunnelConnectionStatus_Serialize,
   StartConnectorOAuthInput_Deserialize,
   StorageGcReport,
   SubagentRoleRoutesView,
@@ -446,7 +449,10 @@ export interface AppState {
   draftPermissionMode: PermissionMode | null;
   executionEnvironmentsByProject: Record<string, ExecutionEnvironmentsView_Serialize>;
   executionEnvironmentsLoading: boolean;
+  sshHosts: SshHostOption_Serialize[];
+  sshHostsLoading: boolean;
   draftExecutionDeviceId: string | null;
+  draftExecutionSshHost: string | null;
   draftIsolationMode: WorkspaceIsolationMode;
   pendingEnvironmentFork: {
     sessionId: string;
@@ -772,6 +778,15 @@ export interface AppActions {
     deviceId: string | null,
     targetName?: string,
   ) => Promise<ExecutionTargetUpdateOutcome_Serialize | null>;
+  loadSshHosts: () => Promise<SshHostOption_Serialize[]>;
+  setConversationSshHost: (
+    hostAlias: string | null,
+  ) => Promise<ExecutionTargetUpdateOutcome_Serialize | null>;
+  configureSshHost: (
+    input: ConfigureSshHostInput_Deserialize,
+  ) => Promise<SshHostOption_Serialize | null>;
+  connectSshHost: (hostAlias: string) => Promise<SshTunnelConnectionStatus_Serialize | null>;
+  disconnectSshHost: (hostAlias: string) => Promise<boolean>;
   setConversationIsolationMode: (mode: WorkspaceIsolationMode) => Promise<void>;
   confirmPendingEnvironmentFork: () => Promise<SessionSummary | null>;
   dismissPendingEnvironmentFork: () => void;
@@ -1643,7 +1658,10 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     draftPermissionMode: null,
     executionEnvironmentsByProject: {},
     executionEnvironmentsLoading: false,
+    sshHosts: [],
+    sshHostsLoading: false,
     draftExecutionDeviceId: null,
+    draftExecutionSshHost: null,
     draftIsolationMode: "local-checkout",
     pendingEnvironmentFork: null,
     permissionPolicyLoading: false,
@@ -1921,6 +1939,11 @@ export type WorkspaceSlice = Pick<
   | "bindProjectLocalRoots"
   | "loadExecutionEnvironments"
   | "setConversationExecutionTarget"
+  | "loadSshHosts"
+  | "setConversationSshHost"
+  | "configureSshHost"
+  | "connectSshHost"
+  | "disconnectSshHost"
   | "setConversationIsolationMode"
   | "confirmPendingEnvironmentFork"
   | "dismissPendingEnvironmentFork"

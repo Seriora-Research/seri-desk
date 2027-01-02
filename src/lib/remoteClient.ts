@@ -1000,6 +1000,10 @@ export function createRemoteClient(
         path,
         bodyJson,
       }),
+    listSshHosts: async () => [],
+    configureSshHost: () => desktopOnlyError("Configuring SSH host tunnels"),
+    connectSshHost: () => desktopOnlyError("Opening SSH host tunnels"),
+    disconnectSshHost: async () => false,
   };
 
   return client;

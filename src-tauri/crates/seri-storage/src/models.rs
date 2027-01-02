@@ -399,6 +399,8 @@ pub struct SessionSummary {
     #[serde(default)]
     pub execution_device_id: Option<String>,
     #[serde(default)]
+    pub execution_ssh_host: Option<String>,
+    #[serde(default)]
     pub isolation_mode: WorkspaceIsolationMode,
     #[serde(default)]
     pub agent_state: SessionAgentState,
@@ -447,8 +449,20 @@ pub struct UpdateSessionExecutionTargetInput {
     /// Canonical device ID (`Some(None)` clears to follow current device; `None` leaves unchanged).
     #[serde(default)]
     pub execution_device_id: Option<Option<String>>,
+    /// SSH host alias from `~/.ssh/config` (`Some(None)` clears; `None` leaves unchanged).
+    #[serde(default)]
+    pub execution_ssh_host: Option<Option<String>>,
     #[serde(default)]
     pub isolation_mode: Option<WorkspaceIsolationMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SshHostProfileRecord {
+    pub host_alias: String,
+    pub daemon_port: u16,
+    #[specta(type = Option<Number>)]
+    pub last_used_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -2776,6 +2790,8 @@ pub struct SyncedSessionPayload {
     pub sort_order: Option<i64>,
     #[serde(default)]
     pub execution_device_id: Option<String>,
+    #[serde(default)]
+    pub execution_ssh_host: Option<String>,
     #[serde(default)]
     pub isolation_mode: WorkspaceIsolationMode,
     pub created_at_ms: i64,
