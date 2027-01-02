@@ -189,6 +189,40 @@ where
         input.credential_id.as_deref(),
     );
 
+    let has_connected_account = {
+        #[cfg(test)]
+        let test_bypass = state
+            .acp
+            .has_test_connector(&descriptor.id, Some(&account_id));
+        #[cfg(not(test))]
+        let test_bypass = false;
+
+        if test_bypass {
+            true
+        } else {
+            let profiles = ExternalRuntimeHub::list_profiles_for(&state.db, &descriptor);
+            let target_authenticated = profiles
+                .iter()
+                .find(|p| p.id == account_id)
+                .is_some_and(|p| p.authenticated);
+            let has_cached_models =
+                !ExternalRuntimeHub::load_cached_models_for(&state.db, &descriptor).is_empty();
+            target_authenticated || has_cached_models
+        }
+    };
+    if !has_connected_account {
+        let msg = format!(
+            "No connected {} account. Connect an account in Settings -> Models & Accounts -> Subscriptions to start chatting. Seri will never fall back to a paid API key.",
+            descriptor.display_name
+        );
+        on_event.push(TurnEvent::Error {
+            message: msg.clone(),
+        });
+        drop(steering_reg);
+        drop(turn_guard);
+        return Err(msg);
+    }
+
     match descriptor.protocol {
         ExternalRuntimeProtocol::AcpStdio => {
             execute_acp_stdio_turn_impl(
@@ -2798,6 +2832,25 @@ mod tests {
                 &Value::String("/nonexistent/path/to/agy-missing".to_string()),
             )
             .unwrap();
+        let agy_desc =
+            ExternalRuntimeHub::resolve_runtime_by_id(&state.db, seri_core::ANTIGRAVITY_RUNTIME_ID)
+                .unwrap();
+        ExternalRuntimeHub::upsert_profile(
+            &state.db,
+            &agy_desc,
+            crate::acp::ExternalRuntimeProfileRecord {
+                id: crate::acp::DEFAULT_RUNTIME_ACCOUNT_ID.to_string(),
+                runtime_id: agy_desc.id.clone(),
+                label: "Personal".to_string(),
+                is_default: true,
+                use_default_home: true,
+                authenticated: true,
+                email: Some("dev@example.com".to_string()),
+                plan_type: Some("pro".to_string()),
+                created_at_ms: 1,
+            },
+        )
+        .unwrap();
 
         let session = state
             .db
@@ -4130,5 +4183,89 @@ mod tests {
         );
         assert!(!state.acp.is_any_running());
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn disconnecting_sole_subscription_account_clears_catalog_and_blocks_chat_fail_closed() {
+        let (_dir, state) = make_test_state();
+        let agy_desc =
+            ExternalRuntimeHub::resolve_runtime_by_id(&state.db, seri_core::ANTIGRAVITY_RUNTIME_ID)
+                .unwrap();
+
+        ExternalRuntimeHub::save_cached_models_for(
+            &state.db,
+            &agy_desc,
+            &[crate::acp::acp_model_to_catalog_model_for(
+                &agy_desc,
+                seri_core::AcpModelInfo {
+                    id: "gemini-3.1-pro".to_string(),
+                    name: "Gemini 3.1 Pro".to_string(),
+                    description: None,
+                },
+            )],
+        );
+        ExternalRuntimeHub::upsert_profile(
+            &state.db,
+            &agy_desc,
+            crate::acp::ExternalRuntimeProfileRecord {
+                id: crate::acp::DEFAULT_RUNTIME_ACCOUNT_ID.to_string(),
+                runtime_id: agy_desc.id.clone(),
+                label: "System account".to_string(),
+                use_default_home: true,
+                is_default: true,
+                email: None,
+                plan_type: None,
+                authenticated: true,
+                created_at_ms: 1_000,
+            },
+        )
+        .unwrap();
+
+        // Disconnect the sole configured account in Seri.
+        let status_after = state
+            .acp
+            .remove_account(
+                &state,
+                seri_core::ANTIGRAVITY_RUNTIME_ID,
+                crate::acp::DEFAULT_RUNTIME_ACCOUNT_ID,
+            )
+            .await
+            .expect("disconnect sole account");
+        assert!(!status_after.authenticated);
+        assert_eq!(status_after.cached_model_count, 0);
+        assert!(ExternalRuntimeHub::load_all_cached_models(&state.db).is_empty());
+
+        let session = state
+            .db
+            .create_session(CreateSessionInput {
+                project_id: GENERAL_PROJECT_ID.to_string(),
+                title: Some("After Disconnect".to_string()),
+            })
+            .unwrap();
+
+        let err = execute_session_turn_impl(
+            &state,
+            SendChatInput {
+                session_id: session.id.clone(),
+                text: "Should be blocked".to_string(),
+                provider_id: seri_core::ANTIGRAVITY_PROVIDER_ID.to_string(),
+                model_id: "gemini-3.1-pro".to_string(),
+                credential_kind: CredentialKind::Subscription,
+                credential_id: None,
+                reasoning_effort: None,
+                context_window: None,
+                speed_mode: None,
+                plan_mode: false,
+                attachment_shas: Vec::new(),
+                max_duration_secs: Some(30),
+            },
+            TurnOriginMeta::default(),
+            |_| {},
+        )
+        .await
+        .expect_err("chat must fail closed after disconnecting the sole subscription account");
+        assert!(err.contains("No connected Google Antigravity account"));
+        assert!(err.contains("never fall back to a paid API key"));
+        assert!(!state.acp.is_any_running());
     }
 }

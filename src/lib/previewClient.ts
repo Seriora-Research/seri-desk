@@ -7261,6 +7261,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         }
       }
       rt.authenticated = rt.accounts.some((a) => a.authenticated);
+      if (!rt.authenticated) {
+        externalRuntimeModels.delete(runtimeId);
+        rt.cachedModelCount = 0;
+        rt.running = false;
+      }
       return cloneExternalRuntime(rt);
     },
     async setExternalRuntimeBinaryPath(runtimeId, path) {
