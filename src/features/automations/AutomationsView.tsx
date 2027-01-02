@@ -32,9 +32,11 @@ export function AutomationsView() {
   const selectedAutomationId = useAppSelector((s) => s.selectedAutomationId);
   const seenAutomationRunAtById = useAppSelector((s) => s.seenAutomationRunAtById);
   const desktopPreferences = useAppSelector((s) => s.desktopPreferences);
+  const osWatcherStatus = useAppSelector((s) => s.osWatcherStatus);
 
   const loadSchedules = useAppSelector((s) => s.loadSchedules);
   const loadAutomationCapabilities = useAppSelector((s) => s.loadAutomationCapabilities);
+  const loadOsWatcherStatus = useAppSelector((s) => s.loadOsWatcherStatus);
   const selectAutomation = useAppSelector((s) => s.selectAutomation);
   const openCreateAutomationModal = useAppSelector((s) => s.openCreateAutomationModal);
   const pauseSchedule = useAppSelector((s) => s.pauseSchedule);
@@ -51,6 +53,17 @@ export function AutomationsView() {
     void loadSchedules(null);
     void loadAutomationCapabilities(null);
   }, [loadAutomationCapabilities, loadSchedules]);
+
+  const osEventScheduleCount = useMemo(
+    () => schedules.filter((s) => s.enabled && s.triggerKind === "os-event").length,
+    [schedules],
+  );
+
+  useEffect(() => {
+    if (osEventScheduleCount > 0) {
+      void loadOsWatcherStatus();
+    }
+  }, [loadOsWatcherStatus, osEventScheduleCount]);
 
   const activeCount = useMemo(() => schedules.filter((s) => s.enabled).length, [schedules]);
   const attentionCount = useMemo(
@@ -140,6 +153,15 @@ export function AutomationsView() {
               <span className="rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-text-secondary)]">
                 {activeCount} active
               </span>
+              {osWatcherStatus && osWatcherStatus.activeWatcherCount > 0 && (
+                <span
+                  data-testid="automations-os-watchers-pill"
+                  className="rounded-full bg-[var(--ds-bg-recessed)] px-2 py-0.5 text-[11px] font-medium text-[var(--ds-status-green-mid)]"
+                >
+                  {osWatcherStatus.activeWatcherCount} OS watcher
+                  {osWatcherStatus.activeWatcherCount === 1 ? "" : "s"} · 0 tok
+                </span>
+              )}
               {attentionCount > 0 && (
                 <button
                   type="button"
@@ -451,6 +473,14 @@ export function AutomationsView() {
                           <span>{formatNextRunSummary(item)}</span>
                           {item.allowWebTools && (
                             <Globe className="h-3 w-3 text-[var(--ds-accent)]" strokeWidth={1.6} />
+                          )}
+                          {item.triggerKind === "os-event" && (
+                            <span
+                              data-testid={`automation-os-badge-${item.id}`}
+                              className="rounded bg-[var(--ds-bg-recessed)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--ds-status-green-mid)]"
+                            >
+                              OS · 0 tok
+                            </span>
                           )}
                           {item.targetKind === "reflex" && (
                             <Zap

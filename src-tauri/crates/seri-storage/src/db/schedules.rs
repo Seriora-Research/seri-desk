@@ -6,7 +6,8 @@ use crate::models::{
     AutomationCapabilityGrant, AutomationDeliveryTarget, CreateScheduleInput, NewScheduleRunInput,
     ScheduleCadenceKind, ScheduleDeliveryReceipt, ScheduleMisfirePolicy, SchedulePhase,
     ScheduleRecord, ScheduleRunRecord, ScheduleRunStatus, ScheduleRunTriggerReason,
-    ScheduleRuntimeState, ScheduleTargetKind, UpdateScheduleInput, UpdateScheduleRunInput,
+    ScheduleRuntimeState, ScheduleTargetKind, ScheduleTriggerKind, UpdateScheduleInput,
+    UpdateScheduleRunInput,
 };
 use crate::redact::redact_text;
 
@@ -21,7 +22,7 @@ const SCHEDULE_COLUMNS: &str =
     misfire_policy, misfire_window_seconds, model_provider, model_id,
     credential_kind, credential_id, reasoning_effort,
     capability_grants_json, delivery_targets_json, notify_only_on_actionable,
-    reflex_params_json, target_session_id";
+    reflex_params_json, target_session_id, trigger_kind, trigger_config_json";
 
 const SCHEDULE_RUN_COLUMNS: &str = "id, schedule_id, project_id, session_id, status,
     trigger_reason, started_at_ms, finished_at_ms, summary, error,
@@ -75,6 +76,29 @@ impl Database {
         get_schedule_tx(&conn, id)
     }
 
+    pub fn list_owned_enabled_os_event_schedules(
+        &self,
+    ) -> Result<Vec<ScheduleRecord>, StorageError> {
+        let conn = self.read_lock()?;
+        let sql = format!(
+            "SELECT {SCHEDULE_COLUMNS}
+             FROM schedules
+             WHERE enabled = 1
+               AND pause_reason IS NULL
+               AND trigger_kind = 'os-event'
+               AND trigger_config_json IS NOT NULL
+               AND (owner_device_id IS NULL OR owner_device_id = (SELECT device_id FROM sync_device_state WHERE singleton = 1))
+             ORDER BY created_at_ms ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], map_schedule_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn create_schedule(
         &self,
         input: CreateScheduleInput,
@@ -124,7 +148,22 @@ impl Database {
             ScheduleTargetKind::Prompt => input.allow_web_tools,
             ScheduleTargetKind::Reflex => false,
         };
-        let cadence_value = input.cadence_value.trim();
+        let trigger_kind = input.trigger_kind;
+        let trigger_config_json = input
+            .trigger_config_json
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| redact_text(v).text);
+        let cadence_value_owned = {
+            let trimmed = input.cadence_value.trim();
+            if trimmed.is_empty() && trigger_kind == ScheduleTriggerKind::OsEvent {
+                "os_event".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let cadence_value = cadence_value_owned.as_str();
         if cadence_value.is_empty() {
             return Err(StorageError::InvalidInput(
                 "schedule cadence_value must not be empty".to_string(),
@@ -195,9 +234,9 @@ impl Database {
                  misfire_policy, misfire_window_seconds, model_provider, model_id,
                  credential_kind, credential_id, reasoning_effort,
                  capability_grants_json, delivery_targets_json, notify_only_on_actionable,
-                 reflex_params_json
+                 reflex_params_json, trigger_kind, trigger_config_json
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 0, NULL, NULL, ?14, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 0, NULL, NULL, ?14, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
             params![
                 id,
                 project_id,
@@ -226,6 +265,8 @@ impl Database {
                 delivery_targets_json,
                 i64::from(notify_only_on_actionable),
                 reflex_params_json,
+                trigger_kind.as_str(),
+                trigger_config_json,
             ],
         )?;
 
@@ -234,6 +275,8 @@ impl Database {
             project_id: project_id.to_string(),
             name: redacted_name,
             prompt: redacted_prompt,
+            trigger_kind,
+            trigger_config_json,
             target_kind,
             reflex_id: normalized_reflex_id,
             target_session_id: None,
@@ -423,6 +466,18 @@ impl Database {
         let capability_grants_json = serde_json::to_string(&capability_grants)?;
         let delivery_targets_json = serde_json::to_string(&delivery_targets)?;
         let reflex_params_json = serde_json::to_string(&reflex_params)?;
+        let trigger_kind = input.trigger_kind.unwrap_or(existing.trigger_kind);
+        let trigger_config_json = match input.trigger_config_json {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(redact_text(trimmed).text)
+                }
+            }
+            None => existing.trigger_config_json,
+        };
         let enabled = input.enabled.unwrap_or(existing.enabled);
         let next_run_at_ms = input.next_run_at_ms.or(existing.next_run_at_ms);
         let now = now_ms();
@@ -452,8 +507,10 @@ impl Database {
                  capability_grants_json = ?21,
                  delivery_targets_json = ?22,
                  notify_only_on_actionable = ?23,
-                 reflex_params_json = ?24
-             WHERE id = ?25",
+                 reflex_params_json = ?24,
+                 trigger_kind = ?25,
+                 trigger_config_json = ?26
+             WHERE id = ?27",
             params![
                 name,
                 prompt,
@@ -479,6 +536,8 @@ impl Database {
                 delivery_targets_json,
                 i64::from(notify_only_on_actionable),
                 reflex_params_json,
+                trigger_kind.as_str(),
+                trigger_config_json,
                 id,
             ],
         )?;
@@ -545,6 +604,7 @@ impl Database {
                  WHERE enabled = 1
                    AND pause_reason IS NULL
                    AND phase = 'idle'
+                   AND trigger_kind != 'os-event'
                    AND next_run_at_ms IS NOT NULL
                    AND next_run_at_ms <= ?1
                    AND (backoff_until_ms IS NULL OR backoff_until_ms <= ?1)
@@ -1082,11 +1142,18 @@ fn map_schedule_row(row: &Row<'_>) -> rusqlite::Result<ScheduleRecord> {
     let reflex_params: std::collections::BTreeMap<String, String> =
         serde_json::from_str(&reflex_params_raw).unwrap_or_default();
 
+    let trigger_kind_str: String = row.get(33)?;
+    let trigger_kind =
+        ScheduleTriggerKind::from_db_str(&trigger_kind_str).unwrap_or(ScheduleTriggerKind::Cron);
+    let trigger_config_json: Option<String> = row.get(34)?;
+
     Ok(ScheduleRecord {
         id: row.get(0)?,
         project_id: row.get(1)?,
         name: row.get(2)?,
         prompt: row.get(3)?,
+        trigger_kind,
+        trigger_config_json,
         target_kind,
         reflex_id: row.get(20)?,
         target_session_id: row.get(32)?,

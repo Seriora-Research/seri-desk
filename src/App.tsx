@@ -97,6 +97,11 @@ const IntegrationsView = lazy(() =>
     default: m.IntegrationsView,
   })),
 );
+const QuickCaptureOverlay = lazy(() =>
+  import("./features/overlay/QuickCaptureOverlay").then((m) => ({
+    default: m.QuickCaptureOverlay,
+  })),
+);
 
 function ErrorBanner() {
   const error = useAppSelector((s) => s.error);
@@ -160,10 +165,17 @@ function DesktopShell() {
   const attachIntegrationModalParentId = useAppSelector((s) => s.attachIntegrationModalParentId);
   const evolveModalOpen = useAppSelector((s) => s.evolveModalOpen);
   const commandPaletteOpen = useAppSelector((s) => s.commandPaletteOpen);
+  const quickOverlayOpen = useAppSelector((s) => s.quickOverlayOpen);
+  const toggleQuickOverlayOpen = useAppSelector((s) => s.toggleQuickOverlayOpen);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.code === "Space") {
+        event.preventDefault();
+        toggleQuickOverlayOpen();
         return;
       }
       if (!(event.metaKey || event.ctrlKey) || event.altKey) {
@@ -205,6 +217,7 @@ function DesktopShell() {
     startNewConversation,
     toggleCommandPalette,
     togglePlanMode,
+    toggleQuickOverlayOpen,
     toggleSidebar,
     toggleTerminalSplit,
   ]);
@@ -273,6 +286,7 @@ function DesktopShell() {
         {automationsCreateModalOpen && <AutomationCreateModal />}
         {evolveModalOpen && <EvolveModal />}
         {commandPaletteOpen && <CommandPalette />}
+        {quickOverlayOpen && <QuickCaptureOverlay />}
       </Suspense>
     </div>
   );
@@ -406,6 +420,12 @@ export function App({ store = useAppStore }: AppProps) {
       ),
       sub<unknown>("seri:sync-data-pulled", () => {
         void store.getState().refreshSyncedWorkspaceData();
+      }),
+      sub<unknown>("seri:toggle-quick-overlay", () => {
+        store.getState().toggleQuickOverlayOpen();
+      }),
+      sub<unknown>("seri:os-watcher-fired", () => {
+        void store.getState().loadOsWatcherStatus();
       }),
     ];
 

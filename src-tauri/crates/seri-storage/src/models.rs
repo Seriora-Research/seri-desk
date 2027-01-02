@@ -1379,6 +1379,36 @@ pub struct ScheduleDeliveryReceipt {
     pub error: Option<String>,
 }
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScheduleTriggerKind {
+    #[default]
+    Cron,
+    ConnectorWatch,
+    OsEvent,
+}
+
+impl ScheduleTriggerKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cron => "cron",
+            Self::ConnectorWatch => "connector-watch",
+            Self::OsEvent => "os-event",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "cron" => Some(Self::Cron),
+            "connector-watch" | "connector_watch" => Some(Self::ConnectorWatch),
+            "os-event" | "os_event" => Some(Self::OsEvent),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRecord {
@@ -1386,6 +1416,10 @@ pub struct ScheduleRecord {
     pub project_id: String,
     pub name: String,
     pub prompt: String,
+    #[serde(default)]
+    pub trigger_kind: ScheduleTriggerKind,
+    #[serde(default)]
+    pub trigger_config_json: Option<String>,
     #[serde(default)]
     pub target_kind: ScheduleTargetKind,
     #[serde(default)]
@@ -1448,6 +1482,10 @@ pub struct CreateScheduleInput {
     #[serde(default)]
     pub prompt: String,
     #[serde(default)]
+    pub trigger_kind: ScheduleTriggerKind,
+    #[serde(default)]
+    pub trigger_config_json: Option<String>,
+    #[serde(default)]
     pub target_kind: ScheduleTargetKind,
     #[serde(default)]
     pub reflex_id: Option<String>,
@@ -1489,6 +1527,10 @@ pub struct CreateScheduleInput {
 pub struct UpdateScheduleInput {
     pub name: Option<String>,
     pub prompt: Option<String>,
+    #[serde(default)]
+    pub trigger_kind: Option<ScheduleTriggerKind>,
+    #[serde(default)]
+    pub trigger_config_json: Option<String>,
     pub target_kind: Option<ScheduleTargetKind>,
     pub reflex_id: Option<String>,
     #[serde(default)]

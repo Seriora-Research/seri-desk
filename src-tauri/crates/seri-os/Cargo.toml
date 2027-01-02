@@ -1,0 +1,22 @@
+[package]
+name = "seri-os"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Portable zero-token OS event watchers, power probes, and LAN Wake-on-LAN for Seri"
+
+[dependencies]
+blake3.workspace = true
+notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+specta.workspace = true
+specta-typescript.workspace = true
+sysinfo.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

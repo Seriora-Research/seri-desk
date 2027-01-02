@@ -308,7 +308,26 @@ pub fn create_validated_schedule(
     mut input: CreateScheduleInput,
     now_ms: i64,
 ) -> Result<ScheduleRecord, CoreError> {
-    let cadence = parse_cadence(input.cadence_kind, &input.cadence_value)?;
+    let is_os_event = input.trigger_kind == seri_storage::models::ScheduleTriggerKind::OsEvent;
+    let cadence = if is_os_event {
+        if input.cadence_value.trim().is_empty() {
+            input.cadence_value = "os_event".to_string();
+        }
+        if input
+            .trigger_config_json
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            return Err(CoreError::Scheduler(
+                "OS event automation requires trigger_config_json".to_string(),
+            ));
+        }
+        None
+    } else {
+        Some(parse_cadence(input.cadence_kind, &input.cadence_value)?)
+    };
     let tz_str = input.timezone.as_deref().unwrap_or("local");
     let tz = parse_timezone(tz_str)?;
 
@@ -330,10 +349,13 @@ pub fn create_validated_schedule(
     }
 
     let enabled = input.enabled.unwrap_or(true);
-    let next_run_at_ms = if enabled {
+    let next_run_at_ms = if is_os_event {
+        None
+    } else if enabled {
+        let cadence = cadence.as_ref().expect("non-os-event schedule has cadence");
         match input.next_run_at_ms {
             Some(explicit) => Some(explicit),
-            None => match &cadence {
+            None => match cadence {
                 Cadence::Once(dt) => {
                     let target = dt.timestamp_millis();
                     if target <= now_ms {
@@ -343,15 +365,15 @@ pub fn create_validated_schedule(
                     }
                     Some(target)
                 }
-                _ => compute_next_run_at_ms(&cadence, &tz, now_ms),
+                _ => compute_next_run_at_ms(cadence, &tz, now_ms),
             },
         }
     } else {
         None
     };
 
-    let misfire_policy = input.misfire_policy.unwrap_or(match &cadence {
-        Cadence::Interval { seconds } if *seconds < SHORT_INTERVAL_SKIP_THRESHOLD_SECS => {
+    let misfire_policy = input.misfire_policy.unwrap_or(match cadence.as_ref() {
+        Some(Cadence::Interval { seconds }) if *seconds < SHORT_INTERVAL_SKIP_THRESHOLD_SECS => {
             ScheduleMisfirePolicy::SkipMissed
         }
         _ => ScheduleMisfirePolicy::CatchUpOnce,
@@ -386,6 +408,8 @@ pub fn update_validated_schedule(
         .get_schedule(schedule_id)?
         .ok_or_else(|| CoreError::Scheduler(format!("schedule '{schedule_id}' not found")))?;
 
+    let trigger_kind = input.trigger_kind.unwrap_or(existing.trigger_kind);
+    let is_os_event = trigger_kind == seri_storage::models::ScheduleTriggerKind::OsEvent;
     let cadence_kind = input.cadence_kind.unwrap_or(existing.cadence_kind);
     let cadence_value = input
         .cadence_value
@@ -393,7 +417,11 @@ pub fn update_validated_schedule(
         .unwrap_or(&existing.cadence_value);
     let timezone = input.timezone.as_deref().unwrap_or(&existing.timezone);
 
-    let cadence = parse_cadence(cadence_kind, cadence_value)?;
+    let cadence = if is_os_event {
+        None
+    } else {
+        Some(parse_cadence(cadence_kind, cadence_value)?)
+    };
     let tz = parse_timezone(timezone)?;
 
     if let Some(retention_days) = input.retention_days {
@@ -423,8 +451,9 @@ pub fn update_validated_schedule(
     let cadence_changed =
         input.cadence_kind.is_some() || input.cadence_value.is_some() || input.timezone.is_some();
     let re_enabled = input.enabled == Some(true) && !existing.enabled;
-    if (cadence_changed || re_enabled) && input.next_run_at_ms.is_none() {
-        input.next_run_at_ms = match &cadence {
+    if !is_os_event && (cadence_changed || re_enabled) && input.next_run_at_ms.is_none() {
+        let cadence = cadence.as_ref().expect("non-os-event schedule has cadence");
+        input.next_run_at_ms = match cadence {
             Cadence::Once(dt) => {
                 let target = dt.timestamp_millis();
                 if target <= now_ms {
@@ -434,7 +463,7 @@ pub fn update_validated_schedule(
                 }
                 Some(target)
             }
-            _ => compute_next_run_at_ms(&cadence, &tz, now_ms),
+            _ => compute_next_run_at_ms(cadence, &tz, now_ms),
         };
     }
 

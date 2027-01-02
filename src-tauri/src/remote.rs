@@ -915,6 +915,20 @@ async fn dispatch_remote_rpc(
             .await?;
             to_json(res)
         }
+        "get_os_watcher_status" => {
+            let status = crate::os_watchers::get_os_watcher_status_impl(&state).await;
+            to_json(status)
+        }
+        "send_wake_on_lan" => {
+            let mac_address: String = req_field(&params, "macAddress")?;
+            let broadcast_addr: Option<String> = opt_field(&params, "broadcastAddr")?;
+            let res = tokio::task::spawn_blocking(move || {
+                crate::os_watchers::send_wake_on_lan_impl(&mac_address, broadcast_addr.as_deref())
+            })
+            .await
+            .map_err(|err| err.to_string())??;
+            to_json(res)
+        }
         other => Err(format!("Unsupported remote RPC method '{other}'.")),
     }
 }

@@ -25,9 +25,15 @@ import type {
   AutomationCapabilityGrant_Deserialize,
   AutomationDeliveryTarget_Deserialize,
   AutomationDraft_Serialize,
+  OsEventTriggerConfig_Deserialize,
+  OsTriggerKind,
+  PortTriggerCondition,
+  ProcessTriggerCondition,
+  ResourceMetricKind,
   ScheduleCadenceKind,
   ScheduleMisfirePolicy,
   ScheduleTargetKind,
+  ScheduleTriggerKind,
 } from "../../bindings/tauri";
 import { Badge, Button, Input, Modal } from "../../components/ui";
 import { formatError, GENERAL_PROJECT_ID } from "../../lib/ipc";
@@ -109,6 +115,19 @@ export function AutomationCreateModal() {
   const [onceIso, setOnceIso] = useState(defaultOnceIso());
   const [cadenceKind, setCadenceKind] = useState<ScheduleCadenceKind>("cron");
   const [cadenceValue, setCadenceValue] = useState("0 9 * * 1-5");
+  const [triggerKind, setTriggerKind] = useState<ScheduleTriggerKind>("cron");
+  const [osWatcherKind, setOsWatcherKind] = useState<OsTriggerKind>("fs-watch");
+  const [osWatchPath, setOsWatchPath] = useState("");
+  const [osWatchExtensions, setOsWatchExtensions] = useState("");
+  const [osWatchRecursive, setOsWatchRecursive] = useState(false);
+  const [osProcessName, setOsProcessName] = useState("");
+  const [osProcessCondition, setOsProcessCondition] = useState<ProcessTriggerCondition>("exited");
+  const [osPortNumber, setOsPortNumber] = useState("3000");
+  const [osPortCondition, setOsPortCondition] = useState<PortTriggerCondition>("closed");
+  const [osResourceMetric, setOsResourceMetric] = useState<ResourceMetricKind>("memory");
+  const [osResourceThreshold, setOsResourceThreshold] = useState("85");
+  const [osCooldownSecs, setOsCooldownSecs] = useState("60");
+  const [osMaxFiresPerHour, setOsMaxFiresPerHour] = useState("10");
   const [timezone, setTimezone] = useState("local");
   const [customTimezone, setCustomTimezone] = useState("");
   const [allowWebTools, setAllowWebTools] = useState(false);
@@ -162,6 +181,33 @@ export function AutomationCreateModal() {
       setOnceIso(visual.onceIso);
       setCadenceKind(editingSchedule.cadenceKind);
       setCadenceValue(editingSchedule.cadenceValue);
+      setTriggerKind(editingSchedule.triggerKind ?? "cron");
+      if (editingSchedule.triggerKind === "os-event" && editingSchedule.triggerConfigJson) {
+        try {
+          const parsed = JSON.parse(
+            editingSchedule.triggerConfigJson,
+          ) as OsEventTriggerConfig_Deserialize;
+          setOsWatcherKind(parsed.kind);
+          setOsCooldownSecs(String(parsed.cooldownSecs ?? 60));
+          setOsMaxFiresPerHour(String(parsed.maxFiresPerHour ?? 10));
+          if (parsed.kind === "fs-watch") {
+            setOsWatchPath(parsed.path);
+            setOsWatchRecursive(Boolean(parsed.recursive));
+            setOsWatchExtensions((parsed.extensions ?? []).join(", "));
+          } else if (parsed.kind === "process-watch") {
+            setOsProcessName(parsed.processName);
+            setOsProcessCondition(parsed.triggerOn);
+          } else if (parsed.kind === "port-watch") {
+            setOsPortNumber(String(parsed.port));
+            setOsPortCondition(parsed.triggerOn);
+          } else if (parsed.kind === "resource-watch") {
+            setOsResourceMetric(parsed.metric);
+            setOsResourceThreshold(String(parsed.thresholdPct));
+          }
+        } catch {
+          // keep default OS watcher form fields
+        }
+      }
       if (editingSchedule.timezone === "local" || editingSchedule.timezone === "UTC") {
         setTimezone(editingSchedule.timezone);
         setCustomTimezone("");
@@ -483,16 +529,87 @@ export function AutomationCreateModal() {
 
     setSaving(true);
     setError(null);
+    let resolvedTriggerConfigJson: string | null = null;
+    if (triggerKind === "os-event") {
+      const cooldownSecs = Math.max(0, Number.parseInt(osCooldownSecs, 10) || 60);
+      const maxFiresPerHour = Math.min(
+        60,
+        Math.max(1, Number.parseInt(osMaxFiresPerHour, 10) || 10),
+      );
+      let cfg: OsEventTriggerConfig_Deserialize;
+      if (osWatcherKind === "fs-watch") {
+        const cleanPath = osWatchPath.trim();
+        if (!cleanPath) {
+          setSaving(false);
+          setError("Enter a folder path to watch.");
+          return;
+        }
+        const extensions = osWatchExtensions
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        cfg = {
+          kind: "fs-watch",
+          path: cleanPath,
+          recursive: osWatchRecursive,
+          extensions,
+          stabilityMs: 1500,
+          cooldownSecs,
+          maxFiresPerHour,
+        };
+      } else if (osWatcherKind === "process-watch") {
+        const cleanProc = osProcessName.trim();
+        if (!cleanProc) {
+          setSaving(false);
+          setError("Enter a process name to watch.");
+          return;
+        }
+        cfg = {
+          kind: "process-watch",
+          processName: cleanProc,
+          triggerOn: osProcessCondition,
+          cooldownSecs,
+          maxFiresPerHour,
+        };
+      } else if (osWatcherKind === "port-watch") {
+        const parsedPort = Number.parseInt(osPortNumber, 10);
+        if (!Number.isFinite(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+          setSaving(false);
+          setError("Enter a valid loopback port (1-65535).");
+          return;
+        }
+        cfg = {
+          kind: "port-watch",
+          port: parsedPort,
+          triggerOn: osPortCondition,
+          cooldownSecs,
+          maxFiresPerHour,
+        };
+      } else {
+        const pct = Math.min(100, Math.max(1, Number.parseInt(osResourceThreshold, 10) || 85));
+        cfg = {
+          kind: "resource-watch",
+          metric: osResourceMetric,
+          thresholdPct: pct,
+          cooldownSecs,
+          maxFiresPerHour,
+        };
+      }
+      resolvedTriggerConfigJson = JSON.stringify(cfg);
+    }
+
     try {
       if (editingSchedule) {
         await updateSchedule(editingSchedule.id, {
           name: trimmedName,
           prompt: targetKind === "reflex" ? "" : trimmedPrompt,
+          triggerKind,
+          triggerConfigJson: resolvedTriggerConfigJson,
           targetKind,
           reflexId: targetKind === "reflex" ? reflexId : null,
           reflexParams: targetKind === "reflex" ? reflexParams : {},
           cadenceKind,
-          cadenceValue: cadenceValue.trim(),
+          cadenceValue: triggerKind === "os-event" ? "os_event" : cadenceValue.trim(),
           timezone: resolvedTz,
           allowWebTools: targetKind === "reflex" ? false : allowWebTools,
           capabilityGrants,
@@ -507,11 +624,13 @@ export function AutomationCreateModal() {
           projectId,
           name: trimmedName,
           prompt: targetKind === "reflex" ? "" : trimmedPrompt,
+          triggerKind,
+          triggerConfigJson: resolvedTriggerConfigJson,
           targetKind,
           reflexId: targetKind === "reflex" ? reflexId : null,
           reflexParams: targetKind === "reflex" ? reflexParams : {},
           cadenceKind,
-          cadenceValue: cadenceValue.trim(),
+          cadenceValue: triggerKind === "os-event" ? "os_event" : cadenceValue.trim(),
           timezone: resolvedTz,
           allowWebTools: targetKind === "reflex" ? false : allowWebTools,
           capabilityGrants,
@@ -985,73 +1104,270 @@ export function AutomationCreateModal() {
                   data-testid="automation-human-schedule-preview"
                   className="text-[11.5px] text-[var(--ds-text-secondary)]"
                 >
-                  {humanizeCadence(
-                    cadenceKind,
-                    cadenceValue,
-                    timezone === "custom" ? customTimezone : timezone,
-                  )}
+                  {triggerKind === "os-event"
+                    ? "OS Event Watcher · 0 tokens"
+                    : humanizeCadence(
+                        cadenceKind,
+                        cadenceValue,
+                        timezone === "custom" ? customTimezone : timezone,
+                      )}
                 </span>
               </div>
 
-              <div className="flex flex-wrap gap-1.5">
-                {PRESET_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    data-testid={`automation-preset-${opt.id}`}
-                    onClick={() => applyPresetChange(opt.id)}
-                    className={`ds-focus-ring rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
-                      preset === opt.id
-                        ? "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)]"
-                        : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="automation-trigger-cron-btn"
+                  onClick={() => setTriggerKind("cron")}
+                  className={`ds-focus-ring rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                    triggerKind === "cron"
+                      ? "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)]"
+                      : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
+                  }`}
+                >
+                  Schedule
+                </button>
+                <button
+                  type="button"
+                  data-testid="automation-trigger-os-event-btn"
+                  onClick={() => setTriggerKind("os-event")}
+                  className={`ds-focus-ring rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                    triggerKind === "os-event"
+                      ? "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)]"
+                      : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
+                  }`}
+                >
+                  OS Event (0 tokens)
+                </button>
               </div>
 
-              {(preset === "daily" || preset === "weekdays" || preset === "weekly") && (
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="flex items-center gap-2 text-[12px] text-[var(--ds-text-secondary)]">
-                    <span>At</span>
-                    <input
-                      type="time"
-                      value={timeHHMM}
-                      data-testid="automation-time-input"
-                      onChange={(e) => applyPresetChange(preset, e.target.value, weekday, onceIso)}
-                      className="ds-input h-8 px-2.5 font-mono text-[12px]"
-                    />
-                  </label>
-                  {preset === "weekly" && (
-                    <div className="flex items-center gap-1">
-                      {WEEKDAY_OPTIONS.map((day) => (
-                        <button
-                          key={day.value}
-                          type="button"
-                          onClick={() => applyPresetChange("weekly", timeHHMM, day.value, onceIso)}
-                          className={`rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors ${
-                            weekday === day.value
-                              ? "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)]"
-                              : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
-                          }`}
-                        >
-                          {day.label}
-                        </button>
-                      ))}
+              {triggerKind === "os-event" ? (
+                <div
+                  data-testid="automation-os-event-config"
+                  className="flex flex-col gap-2.5 rounded-[10px] bg-[var(--ds-bg-recessed)] p-3"
+                >
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ["fs-watch", "Folder Watch"],
+                        ["process-watch", "Process"],
+                        ["port-watch", "Local Port"],
+                        ["resource-watch", "Resource"],
+                      ] as const
+                    ).map(([kind, label]) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        data-testid={`automation-os-kind-${kind}`}
+                        onClick={() => setOsWatcherKind(kind)}
+                        className={`ds-focus-ring rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          osWatcherKind === kind
+                            ? "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)]"
+                            : "bg-[var(--ds-bg-elevated)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {osWatcherKind === "fs-watch" && (
+                    <div className="flex flex-col gap-2">
+                      <Input
+                        value={osWatchPath}
+                        data-testid="automation-os-fs-path-input"
+                        placeholder="Folder path to watch (e.g. C:\\Users\\...\\Inbox)"
+                        onChange={(e) => setOsWatchPath(e.target.value)}
+                        className="font-mono text-[12px]"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Input
+                          value={osWatchExtensions}
+                          data-testid="automation-os-fs-ext-input"
+                          placeholder="Extensions (optional, e.g. pdf, log)"
+                          onChange={(e) => setOsWatchExtensions(e.target.value)}
+                          className="h-8 flex-1 text-[11.5px]"
+                        />
+                        <label className="flex items-center gap-1.5 text-[11.5px] text-[var(--ds-text-secondary)]">
+                          <input
+                            type="checkbox"
+                            checked={osWatchRecursive}
+                            onChange={(e) => setOsWatchRecursive(e.target.checked)}
+                          />
+                          <span>Recursive</span>
+                        </label>
+                      </div>
                     </div>
                   )}
-                </div>
-              )}
 
-              {preset === "once" && (
-                <Input
-                  value={onceIso}
-                  data-testid="automation-once-input"
-                  placeholder="2026-12-31T09:00:00Z"
-                  onChange={(e) => applyPresetChange("once", timeHHMM, weekday, e.target.value)}
-                  className="font-mono text-[12px]"
-                />
+                  {osWatcherKind === "process-watch" && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        value={osProcessName}
+                        data-testid="automation-os-proc-input"
+                        placeholder="Process name (e.g. cargo, python)"
+                        onChange={(e) => setOsProcessName(e.target.value)}
+                        className="flex-1 font-mono text-[12px]"
+                      />
+                      <select
+                        value={osProcessCondition}
+                        onChange={(e) =>
+                          setOsProcessCondition(e.target.value as ProcessTriggerCondition)
+                        }
+                        className="ds-input h-8 px-2 text-[12px]"
+                      >
+                        <option value="exited">When exited</option>
+                        <option value="started">When started</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {osWatcherKind === "port-watch" && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={osPortNumber}
+                        data-testid="automation-os-port-input"
+                        placeholder="3000"
+                        onChange={(e) => setOsPortNumber(e.target.value)}
+                        className="w-28 font-mono text-[12px]"
+                      />
+                      <select
+                        value={osPortCondition}
+                        onChange={(e) => setOsPortCondition(e.target.value as PortTriggerCondition)}
+                        className="ds-input h-8 px-2 text-[12px]"
+                      >
+                        <option value="closed">When port closes</option>
+                        <option value="opened">When port opens</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {osWatcherKind === "resource-watch" && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={osResourceMetric}
+                        onChange={(e) => setOsResourceMetric(e.target.value as ResourceMetricKind)}
+                        className="ds-input h-8 px-2 text-[12px]"
+                      >
+                        <option value="memory">Memory</option>
+                        <option value="disk">Disk</option>
+                        <option value="cpu">CPU</option>
+                      </select>
+                      <label
+                        htmlFor="automation-os-resource-threshold"
+                        className="flex items-center gap-1.5 text-[12px] text-[var(--ds-text-secondary)]"
+                      >
+                        <span>Threshold %</span>
+                        <Input
+                          id="automation-os-resource-threshold"
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={osResourceThreshold}
+                          onChange={(e) => setOsResourceThreshold(e.target.value)}
+                          className="h-8 w-20 font-mono text-[12px]"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ds-text-muted)]">
+                    <span>Auto-excludes .git, node_modules, target &amp; SERI_DATA_DIR</span>
+                    <div className="flex items-center gap-2">
+                      <label className="flex items-center gap-1">
+                        <span>Cooldown (s)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={osCooldownSecs}
+                          onChange={(e) => setOsCooldownSecs(e.target.value)}
+                          className="w-14 rounded bg-[var(--ds-bg-elevated)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ds-text-primary)]"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1">
+                        <span>Max/hr</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={60}
+                          value={osMaxFiresPerHour}
+                          onChange={(e) => setOsMaxFiresPerHour(e.target.value)}
+                          className="w-12 rounded bg-[var(--ds-bg-elevated)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ds-text-primary)]"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PRESET_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`automation-preset-${opt.id}`}
+                        onClick={() => applyPresetChange(opt.id)}
+                        className={`ds-focus-ring rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
+                          preset === opt.id
+                            ? "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)]"
+                            : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {(preset === "daily" || preset === "weekdays" || preset === "weekly") && (
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="flex items-center gap-2 text-[12px] text-[var(--ds-text-secondary)]">
+                        <span>At</span>
+                        <input
+                          type="time"
+                          value={timeHHMM}
+                          data-testid="automation-time-input"
+                          onChange={(e) =>
+                            applyPresetChange(preset, e.target.value, weekday, onceIso)
+                          }
+                          className="ds-input h-8 px-2.5 font-mono text-[12px]"
+                        />
+                      </label>
+                      {preset === "weekly" && (
+                        <div className="flex items-center gap-1">
+                          {WEEKDAY_OPTIONS.map((day) => (
+                            <button
+                              key={day.value}
+                              type="button"
+                              onClick={() =>
+                                applyPresetChange("weekly", timeHHMM, day.value, onceIso)
+                              }
+                              className={`rounded-[6px] px-2 py-1 text-[11px] font-medium transition-colors ${
+                                weekday === day.value
+                                  ? "bg-[var(--ds-bg-inverted)] text-[var(--ds-text-inverted)]"
+                                  : "bg-[var(--ds-bg-recessed)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]"
+                              }`}
+                            >
+                              {day.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {preset === "once" && (
+                    <Input
+                      value={onceIso}
+                      data-testid="automation-once-input"
+                      placeholder="2026-12-31T09:00:00Z"
+                      onChange={(e) => applyPresetChange("once", timeHHMM, weekday, e.target.value)}
+                      className="font-mono text-[12px]"
+                    />
+                  )}
+                </>
               )}
             </div>
 

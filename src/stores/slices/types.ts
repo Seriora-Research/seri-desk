@@ -84,6 +84,7 @@ import type {
   MessageSearchHit,
   ModelTier,
   ModeProgressEvent_Deserialize,
+  OsWatcherRuntimeStatus,
   PairedDeviceRecord_Serialize,
   PairingChallengeView_Serialize,
   PendingPairingCandidate_Serialize,
@@ -186,6 +187,7 @@ import type {
   WakeLockChangedPayload,
   WebAuthnStatusView_Serialize,
   WebSearchConfigView_Serialize,
+  WolResult,
   WorkspaceFilePreview,
   WorkspaceIsolationMode,
   WorktreeApplyOutcome,
@@ -459,6 +461,8 @@ export interface AppState {
   previewTunnels: PreviewTunnelView_Serialize[];
   previewTunnelsLoading: boolean;
   webauthnStatus: WebAuthnStatusView_Serialize | null;
+  osWatcherStatus: OsWatcherRuntimeStatus | null;
+  quickOverlayOpen: boolean;
   draftExecutionDeviceId: string | null;
   draftExecutionSshHost: string | null;
   draftIsolationMode: WorkspaceIsolationMode;
@@ -811,6 +815,10 @@ export interface AppActions {
     filename?: string | null,
   ) => Promise<RemoteAudioTranscriptionView>;
   queueComposerDraftText: (text: string) => void;
+  loadOsWatcherStatus: () => Promise<OsWatcherRuntimeStatus | null>;
+  sendWakeOnLan: (macAddress: string, broadcastAddr?: string | null) => Promise<WolResult | null>;
+  setQuickOverlayOpen: (open: boolean) => void;
+  toggleQuickOverlayOpen: () => void;
   setConversationIsolationMode: (mode: WorkspaceIsolationMode) => Promise<void>;
   confirmPendingEnvironmentFork: () => Promise<SessionSummary | null>;
   dismissPendingEnvironmentFork: () => void;
@@ -1687,6 +1695,8 @@ export function createInitialAppState(runtime: RuntimeMode): AppState {
     previewTunnels: [],
     previewTunnelsLoading: false,
     webauthnStatus: null,
+    osWatcherStatus: null,
+    quickOverlayOpen: false,
     draftExecutionDeviceId: null,
     draftExecutionSshHost: null,
     draftIsolationMode: "local-checkout",
@@ -1978,6 +1988,10 @@ export type WorkspaceSlice = Pick<
   | "loadWebauthnStatus"
   | "transcribeRemoteAudio"
   | "queueComposerDraftText"
+  | "loadOsWatcherStatus"
+  | "sendWakeOnLan"
+  | "setQuickOverlayOpen"
+  | "toggleQuickOverlayOpen"
   | "setConversationIsolationMode"
   | "confirmPendingEnvironmentFork"
   | "dismissPendingEnvironmentFork"

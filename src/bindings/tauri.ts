@@ -304,6 +304,9 @@ export const commands = {
 	peekTerminalSnapshot: (terminalId: string, tailLines: number | null, options?: InvokeOptions) => __TAURI_INVOKE<TerminalPeekSnapshot>("peek_terminal_snapshot", { terminalId, tailLines }, options),
 	getWebauthnStatus: (options?: InvokeOptions) => __TAURI_INVOKE<WebAuthnStatusView_Serialize>("get_webauthn_status", undefined, options),
 	transcribeRemoteAudio: (audioB64: string, mimeType: string | null, filename: string | null, options?: InvokeOptions) => __TAURI_INVOKE<RemoteAudioTranscriptionView>("transcribe_remote_audio", { audioB64, mimeType, filename }, options),
+	getOsWatcherStatus: (options?: InvokeOptions) => __TAURI_INVOKE<OsWatcherRuntimeStatus>("get_os_watcher_status", undefined, options),
+	sendWakeOnLan: (macAddress: string, broadcastAddr: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WolResult>("send_wake_on_lan", { macAddress, broadcastAddr }, options),
+	toggleQuickOverlay: (options?: InvokeOptions) => __TAURI_INVOKE<null>("toggle_quick_overlay", undefined, options),
 };
 
 /* Types */
@@ -1478,6 +1481,8 @@ export type CreateScheduleInput_Deserialize = {
 	projectId: string,
 	name: string,
 	prompt?: string,
+	triggerKind?: ScheduleTriggerKind,
+	triggerConfigJson?: string | null,
 	targetKind?: ScheduleTargetKind,
 	reflexId?: string | null,
 	reflexParams?: { [key in string]: string } | null,
@@ -1505,6 +1510,8 @@ export type CreateScheduleInput_Serialize = {
 	projectId: string,
 	name: string,
 	prompt: string,
+	triggerKind: ScheduleTriggerKind,
+	triggerConfigJson: string | null,
 	targetKind: ScheduleTargetKind,
 	reflexId: string | null,
 	reflexParams: { [key in string]: string } | null,
@@ -2720,6 +2727,38 @@ export type NodeProjectGitState_Serialize = {
 	githubConnected: boolean,
 };
 
+export type OsEventPayload = {
+	scheduleId: string,
+	triggerKind: OsTriggerKind,
+	summary: string,
+	dedupeKey: string,
+	occurredAtMs: number,
+};
+
+export type OsEventTriggerConfig = OsEventTriggerConfig_Serialize | OsEventTriggerConfig_Deserialize;
+
+export type OsEventTriggerConfig_Deserialize = { kind: "fs-watch"; path: string; recursive?: boolean; extensions?: string[]; stabilityMs?: number; cooldownSecs?: number; maxFiresPerHour?: number } | { kind: "process-watch"; processName: string; triggerOn: ProcessTriggerCondition; cooldownSecs?: number; maxFiresPerHour?: number } | { kind: "port-watch"; port: number; triggerOn: PortTriggerCondition; cooldownSecs?: number; maxFiresPerHour?: number } | { kind: "resource-watch"; metric: ResourceMetricKind; thresholdPct: number; cooldownSecs?: number; maxFiresPerHour?: number };
+
+export type OsEventTriggerConfig_Serialize = { kind: "fs-watch"; path: string; recursive: boolean; extensions: string[]; stabilityMs: number; cooldownSecs: number; maxFiresPerHour: number } | { kind: "process-watch"; processName: string; triggerOn: ProcessTriggerCondition; cooldownSecs: number; maxFiresPerHour: number } | { kind: "port-watch"; port: number; triggerOn: PortTriggerCondition; cooldownSecs: number; maxFiresPerHour: number } | { kind: "resource-watch"; metric: ResourceMetricKind; thresholdPct: number; cooldownSecs: number; maxFiresPerHour: number };
+
+export type OsTriggerKind = "fs-watch" | "process-watch" | "port-watch" | "resource-watch";
+
+export type OsWatcherRuntimeStatus = {
+	activeWatcherCount: number,
+	totalFiredEvents: number,
+	watchers: OsWatcherStatusEntry[],
+};
+
+export type OsWatcherStatusEntry = {
+	scheduleId: string,
+	name: string,
+	triggerKind: OsTriggerKind,
+	targetSummary: string,
+	firesLastHour: number,
+	maxFiresPerHour: number,
+	circuitOpen: boolean,
+};
+
 export type PairedDeviceRecord = PairedDeviceRecord_Serialize | PairedDeviceRecord_Deserialize;
 
 export type PairedDeviceRecord_Deserialize = {
@@ -3241,6 +3280,8 @@ export type PolicyVersionRecord_Serialize = {
 	promotedAtMs: number,
 };
 
+export type PortTriggerCondition = "opened" | "closed";
+
 export type PreviewTunnelView = PreviewTunnelView_Serialize | PreviewTunnelView_Deserialize;
 
 export type PreviewTunnelView_Deserialize = {
@@ -3266,6 +3307,8 @@ export type PreviewTunnelView_Serialize = {
 	createdAtMs: number,
 	expiresAtMs: number,
 };
+
+export type ProcessTriggerCondition = "started" | "exited";
 
 export type Project = Project_Serialize | Project_Deserialize;
 
@@ -3665,6 +3708,8 @@ export type RemotePairingChallenge = {
 	expiresAtMs: number,
 };
 
+export type ResourceMetricKind = "cpu" | "memory" | "disk";
+
 export type RestoreActionKind = "restore" | "delete" | "preserve";
 
 export type RestoreOutcome = {
@@ -3962,6 +4007,8 @@ export type ScheduleRecord_Deserialize = {
 	projectId: string,
 	name: string,
 	prompt: string,
+	triggerKind?: ScheduleTriggerKind,
+	triggerConfigJson?: string | null,
 	targetKind?: ScheduleTargetKind,
 	reflexId?: string | null,
 	targetSessionId?: string | null,
@@ -3998,6 +4045,8 @@ export type ScheduleRecord_Serialize = {
 	projectId: string,
 	name: string,
 	prompt: string,
+	triggerKind: ScheduleTriggerKind,
+	triggerConfigJson: string | null,
 	targetKind: ScheduleTargetKind,
 	reflexId: string | null,
 	targetSessionId: string | null,
@@ -4078,6 +4127,8 @@ export type ScheduleRunStatus = "claimed" | "running" | "ok" | "timed-out" | "fa
 export type ScheduleRunTriggerReason = "scheduled" | "catch-up" | "manual";
 
 export type ScheduleTargetKind = "prompt" | "reflex";
+
+export type ScheduleTriggerKind = "cron" | "connector-watch" | "os-event";
 
 export type SecretKind = "github-pat" | "github-token" | "aws-access-key" | "anthropic-key" | "sk-key" | "groq-key" | "xai-key" | "google-api-key" | "slack-token" | "telegram-bot-token" | "linear-token" | "webhook-url" | "gitlab-pat" | "npm-token" | "pypi-token" | "hugging-face-token" | "gcp-oauth-token" | "age-secret-key" | "jwt" | "private-key" | "bearer" | "url-credential" | "env-secret" | "known-secret" | "withheld";
 
@@ -5137,6 +5188,8 @@ export type UpdateScheduleInput = UpdateScheduleInput_Serialize | UpdateSchedule
 export type UpdateScheduleInput_Deserialize = {
 	name?: string | null,
 	prompt?: string | null,
+	triggerKind?: ScheduleTriggerKind | null,
+	triggerConfigJson?: string | null,
 	targetKind?: ScheduleTargetKind | null,
 	reflexId?: string | null,
 	reflexParams?: { [key in string]: string } | null,
@@ -5164,6 +5217,8 @@ export type UpdateScheduleInput_Deserialize = {
 export type UpdateScheduleInput_Serialize = {
 	name: string | null,
 	prompt: string | null,
+	triggerKind: ScheduleTriggerKind | null,
+	triggerConfigJson: string | null,
 	targetKind: ScheduleTargetKind | null,
 	reflexId: string | null,
 	reflexParams: { [key in string]: string } | null,
@@ -5479,6 +5534,12 @@ export type WebSearchConfigView_Serialize = {
 	searxngUrl: string | null,
 	hasTavilyKey: boolean,
 	hasBraveKey: boolean,
+};
+
+export type WolResult = {
+	macAddress: string,
+	broadcastAddr: string,
+	bytesSent: number,
 };
 
 export type WorkingLedger = WorkingLedger_Serialize | WorkingLedger_Deserialize;

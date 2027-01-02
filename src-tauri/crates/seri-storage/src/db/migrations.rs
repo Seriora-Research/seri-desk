@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 36;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 37;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -1121,6 +1121,11 @@ CREATE TABLE IF NOT EXISTS webauthn_credentials (
 );
 "#;
 
+pub(super) const MIGRATION_V37_SQL: &str = r#"
+ALTER TABLE schedules ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'cron';
+ALTER TABLE schedules ADD COLUMN trigger_config_json TEXT;
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1428,6 +1433,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V36_SQL)?;
         tx.pragma_update(None, "user_version", 36i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 37 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V37_SQL)?;
+        tx.pragma_update(None, "user_version", 37i64)?;
         tx.commit()?;
         migrated = true;
     }
