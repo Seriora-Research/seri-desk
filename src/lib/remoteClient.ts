@@ -9,6 +9,7 @@ import type {
   CompactionOutcomeView,
   ConnectorOverview_Serialize,
   CreateAgentSessionRequest_Deserialize,
+  CreatePreviewTunnelInput_Deserialize,
   CreateProjectInput,
   CreateSessionInput_Deserialize,
   CredentialAccountsOverview,
@@ -37,12 +38,14 @@ import type {
   PlanStatus,
   PluginSummary_Serialize,
   PolicyOverviewView_Serialize,
+  PreviewTunnelView_Serialize,
   Project,
   ProviderStatusView_Serialize,
   QueuedMessage,
   RecoveryStateSnapshot_Serialize,
   ReflexRecord_Serialize,
   ReflexRunRecord_Serialize,
+  RemoteAudioTranscriptionView,
   ReviewProposalView_Serialize,
   ScheduleRecord_Serialize,
   ScheduleRunRecord_Serialize,
@@ -57,6 +60,7 @@ import type {
   SkillSummaryView_Serialize,
   SubagentRoleRoutesView,
   SwarmRunView_Serialize,
+  TerminalPeekSnapshot,
   TrajectoryConfig,
   TrajectoryStats_Serialize,
   TreeBlueprint_Serialize,
@@ -66,6 +70,7 @@ import type {
   UpdateSessionRouteResult_Serialize,
   VoiceConfigView_Serialize,
   VoiceSessionState,
+  WebAuthnStatusView_Serialize,
   WebSearchConfigView_Serialize,
 } from "../bindings/tauri";
 import type { DesktopClient } from "./ipc";
@@ -1004,6 +1009,19 @@ export function createRemoteClient(
     configureSshHost: () => desktopOnlyError("Configuring SSH host tunnels"),
     connectSshHost: () => desktopOnlyError("Opening SSH host tunnels"),
     disconnectSshHost: async () => false,
+    createPreviewTunnel: (input: CreatePreviewTunnelInput_Deserialize) =>
+      rpc<PreviewTunnelView_Serialize>("create_preview_tunnel", { input }),
+    listPreviewTunnels: () => rpc<PreviewTunnelView_Serialize[]>("list_preview_tunnels"),
+    revokePreviewTunnel: (tunnelId) => rpc<boolean>("revoke_preview_tunnel", { tunnelId }),
+    peekTerminalSnapshot: (terminalId, tailLines = null) =>
+      rpc<TerminalPeekSnapshot>("peek_terminal_snapshot", { terminalId, tailLines }),
+    getWebauthnStatus: () => rpc<WebAuthnStatusView_Serialize>("get_webauthn_status"),
+    transcribeRemoteAudio: (audioB64, mimeType = null, filename = null) =>
+      rpc<RemoteAudioTranscriptionView>("transcribe_remote_audio", {
+        audioB64,
+        mimeType,
+        filename,
+      }),
   };
 
   return client;

@@ -233,4 +233,100 @@ describe("ComposerEnvironmentBar", () => {
       expect(screen.getByTestId("environment-switcher-btn").textContent).toContain("vps-24x7");
     });
   });
+
+  it("opens and revokes an isolated preview tunnel and keeps WebAuthn hidden on plain HTTP", async () => {
+    const client = createPreviewClient();
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+
+    render(
+      <AppStoreContext.Provider value={store}>
+        <ComposerEnvironmentBar />
+      </AppStoreContext.Provider>,
+    );
+
+    const previewBtn = await screen.findByTestId("preview-tunnel-btn");
+    fireEvent.click(previewBtn);
+
+    const portInput = await screen.findByTestId("preview-tunnel-port-input");
+    const labelInput = screen.getByTestId("preview-tunnel-label-input");
+    fireEvent.change(portInput, { target: { value: "3000" } });
+    fireEvent.change(labelInput, { target: { value: "Next Dev" } });
+    fireEvent.click(screen.getByTestId("preview-tunnel-create-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("preview-tunnel-count").textContent).toBe("1");
+    });
+    const createdId = store.getState().previewTunnels[0]?.id;
+    expect(createdId).toBeTruthy();
+    expect(screen.getByTestId(`preview-tunnel-url-${createdId}`).textContent).toContain(
+      "/_seri_auth?ticket=",
+    );
+    // WebAuthn badge MUST remain hidden on HTTP / non-domain hosts.
+    expect(screen.queryByTestId("preview-webauthn-badge")).toBeNull();
+
+    fireEvent.click(screen.getByTestId(`preview-tunnel-revoke-${createdId}`));
+    await waitFor(() => {
+      expect(screen.queryByTestId("preview-tunnel-count")).toBeNull();
+    });
+  });
+
+  it("shows WebAuthn badge when HTTPS domain is eligible and renders read-only live terminal peek", async () => {
+    const client = createPreviewClient();
+    client.getWebauthnStatus = vi.fn().mockResolvedValue({
+      eligible: true,
+      rpId: "mac-mini.tail1234.ts.net",
+      reason: "Biometric WebAuthn enabled for mac-mini.tail1234.ts.net.",
+    });
+    const store = createAppStore(client);
+    await store.getState().bootstrap();
+    store.setState({
+      terminals: [
+        {
+          id: "term-1",
+          projectId: "general",
+          sessionId: null,
+          subagentRunId: null,
+          scope: "project",
+          kind: "task",
+          label: "vite-dev",
+          title: "vite-dev",
+          shellId: "pwsh",
+          shellLabel: "PowerShell",
+          shellFamily: "power-shell",
+          initialCwd: "/workspace",
+          currentCwd: "/workspace",
+          command: "pnpm dev",
+          workerLabel: null,
+          worktreeBranch: null,
+          size: { cols: 120, rows: 36 },
+          lease: { kind: "user-owned", allowAgentObserve: true, leaseEpoch: 1 },
+          activity: { kind: "running", foregroundProcess: "node" },
+          altScreen: false,
+          exitCode: null,
+          startedAtMs: 1000,
+          finishedAtMs: null,
+          lastActivityAtMs: 1000,
+          outputBytes: 128,
+          unreadLines: 0,
+          tailPreview: "VITE ready",
+        },
+      ],
+    });
+
+    render(
+      <AppStoreContext.Provider value={store}>
+        <ComposerEnvironmentBar />
+      </AppStoreContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("preview-tunnel-btn"));
+
+    const badge = await screen.findByTestId("preview-webauthn-badge");
+    expect(badge.textContent).toContain("mac-mini.tail1234.ts.net");
+
+    fireEvent.click(await screen.findByTestId("preview-live-peek-btn-term-1"));
+    const output = await screen.findByTestId("preview-live-peek-output");
+    expect(output.textContent).toContain("VITE ready");
+  });
 });

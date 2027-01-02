@@ -5,7 +5,7 @@ use crate::models::GENERAL_PROJECT_ID;
 
 use super::now_ms;
 
-pub(super) const LATEST_SCHEMA_VERSION: i64 = 35;
+pub(super) const LATEST_SCHEMA_VERSION: i64 = 36;
 
 pub(super) const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS projects (
@@ -1100,6 +1100,27 @@ CREATE TABLE IF NOT EXISTS ssh_host_profiles (
 );
 "#;
 
+pub(super) const MIGRATION_V36_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS preview_tunnels (
+    id TEXT PRIMARY KEY NOT NULL,
+    session_id TEXT,
+    target_port INTEGER NOT NULL,
+    listen_port INTEGER NOT NULL,
+    label TEXT,
+    created_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    revoked_at_ms INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS webauthn_credentials (
+    device_id TEXT PRIMARY KEY NOT NULL REFERENCES paired_devices(id) ON DELETE CASCADE,
+    credential_id_b64 TEXT NOT NULL,
+    public_key_cose BLOB NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL
+);
+"#;
+
 pub(super) fn verify_fts5_available(conn: &Connection) -> Result<(), StorageError> {
     let enabled: i64 = conn.query_row(
         "SELECT sqlite_compileoption_used('ENABLE_FTS5')",
@@ -1399,6 +1420,14 @@ pub(super) fn run_migrations(conn: &mut Connection) -> Result<bool, StorageError
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V35_SQL)?;
         tx.pragma_update(None, "user_version", 35i64)?;
+        tx.commit()?;
+        migrated = true;
+    }
+
+    if current_version < 36 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V36_SQL)?;
+        tx.pragma_update(None, "user_version", 36i64)?;
         tx.commit()?;
         migrated = true;
     }

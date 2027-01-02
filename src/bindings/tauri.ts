@@ -298,6 +298,12 @@ export const commands = {
 	configureSshHost: (input: ConfigureSshHostInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SshHostOption_Serialize>("configure_ssh_host", { input }, options),
 	connectSshHost: (hostAlias: string, options?: InvokeOptions) => __TAURI_INVOKE<SshTunnelConnectionStatus_Serialize>("connect_ssh_host", { hostAlias }, options),
 	disconnectSshHost: (hostAlias: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("disconnect_ssh_host", { hostAlias }, options),
+	createPreviewTunnel: (input: CreatePreviewTunnelInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewTunnelView_Serialize>("create_preview_tunnel", { input }, options),
+	listPreviewTunnels: (options?: InvokeOptions) => __TAURI_INVOKE<PreviewTunnelView_Serialize[]>("list_preview_tunnels", undefined, options),
+	revokePreviewTunnel: (tunnelId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("revoke_preview_tunnel", { tunnelId }, options),
+	peekTerminalSnapshot: (terminalId: string, tailLines: number | null, options?: InvokeOptions) => __TAURI_INVOKE<TerminalPeekSnapshot>("peek_terminal_snapshot", { terminalId, tailLines }, options),
+	getWebauthnStatus: (options?: InvokeOptions) => __TAURI_INVOKE<WebAuthnStatusView_Serialize>("get_webauthn_status", undefined, options),
+	transcribeRemoteAudio: (audioB64: string, mimeType: string | null, filename: string | null, options?: InvokeOptions) => __TAURI_INVOKE<RemoteAudioTranscriptionView>("transcribe_remote_audio", { audioB64, mimeType, filename }, options),
 };
 
 /* Types */
@@ -1441,6 +1447,24 @@ export type CreateLocalEndpointInput = {
 	name: string,
 	preset: LocalPreset,
 	baseUrl: string,
+};
+
+export type CreatePreviewTunnelInput = CreatePreviewTunnelInput_Serialize | CreatePreviewTunnelInput_Deserialize;
+
+export type CreatePreviewTunnelInput_Deserialize = {
+	targetPort: number,
+	targetHost?: string | null,
+	sessionId?: string | null,
+	label?: string | null,
+	ttlSeconds?: number | null,
+};
+
+export type CreatePreviewTunnelInput_Serialize = {
+	targetPort: number,
+	targetHost: string | null,
+	sessionId: string | null,
+	label: string | null,
+	ttlSeconds: number | null,
 };
 
 export type CreateProjectInput = {
@@ -3217,6 +3241,32 @@ export type PolicyVersionRecord_Serialize = {
 	promotedAtMs: number,
 };
 
+export type PreviewTunnelView = PreviewTunnelView_Serialize | PreviewTunnelView_Deserialize;
+
+export type PreviewTunnelView_Deserialize = {
+	id: string,
+	sessionId?: string | null,
+	targetPort: number,
+	listenPort: number,
+	label?: string | null,
+	/**  Dedicated isolated-origin URLs (`http://<host>:<listen_port>/_seri_auth?ticket=...`). */
+	previewUrls: string[],
+	createdAtMs: number,
+	expiresAtMs: number,
+};
+
+export type PreviewTunnelView_Serialize = {
+	id: string,
+	sessionId: string | null,
+	targetPort: number,
+	listenPort: number,
+	label: string | null,
+	/**  Dedicated isolated-origin URLs (`http://<host>:<listen_port>/_seri_auth?ticket=...`). */
+	previewUrls: string[],
+	createdAtMs: number,
+	expiresAtMs: number,
+};
+
 export type Project = Project_Serialize | Project_Deserialize;
 
 export type ProjectDefaultRoute = ProjectDefaultRoute_Serialize | ProjectDefaultRoute_Deserialize;
@@ -3553,6 +3603,11 @@ export type ReflexSuggestion = {
 	sampleSessionId: string,
 	sampleSessionTitle: string,
 	lastSeenMs: number,
+};
+
+export type RemoteAudioTranscriptionView = {
+	text: string,
+	routeLabel: string,
 };
 
 export type RemoteBindMode = "lan" | "loopback";
@@ -4788,6 +4843,16 @@ export type TerminalMeta_Serialize = {
 	tailPreview: string,
 };
 
+export type TerminalPeekSnapshot = {
+	terminalId: string,
+	label: string,
+	currentCwd: string,
+	activityKind: string,
+	isSecretBlind: boolean,
+	text: string,
+	truncated: boolean,
+};
+
 export type TerminalScope = "session" | "project";
 
 export type TerminalSize = {
@@ -5384,6 +5449,20 @@ export type VoiceTranscriptionResult_Serialize = {
 export type WakeLockChangedPayload = {
 	active: boolean,
 	activeCount: number,
+};
+
+export type WebAuthnStatusView = WebAuthnStatusView_Serialize | WebAuthnStatusView_Deserialize;
+
+export type WebAuthnStatusView_Deserialize = {
+	eligible: boolean,
+	rpId?: string | null,
+	reason: string,
+};
+
+export type WebAuthnStatusView_Serialize = {
+	eligible: boolean,
+	rpId: string | null,
+	reason: string,
 };
 
 export type WebSearchConfigView = WebSearchConfigView_Serialize | WebSearchConfigView_Deserialize;
