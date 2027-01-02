@@ -425,6 +425,60 @@ describe("Settings: Providers, Subscriptions & Local Models", () => {
     expect(codexOption.querySelector('[data-provider-logo="openai"]')).not.toBeNull();
   });
 
+  it("disconnects the sole configured subscription account and blocks chatting when no accounts remain", async () => {
+    const { modal, store } = await openSettingsSection("subscriptions");
+
+    // Expand uninstalled official CLIs and connect ONLY Google Antigravity (no API keys, no local models).
+    fireEvent.click(within(modal).getByTestId("available-official-clis-toggle"));
+    fireEvent.click(within(modal).getByTestId("available-set-path-antigravity"));
+    fireEvent.change(within(modal).getByTestId("runtime-binary-input-antigravity"), {
+      target: { value: "/usr/local/bin/agy" },
+    });
+    fireEvent.click(within(modal).getByTestId("runtime-binary-save-antigravity"));
+
+    const agySection = await within(modal).findByTestId("external-runtime-antigravity");
+    // Before signing in, the sole unauthenticated system account has no disconnect button.
+    expect(
+      within(agySection).queryByTestId("runtime-remove-antigravity-default"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(within(agySection).getByTestId("runtime-login-antigravity-default"));
+    await waitFor(() => {
+      expect(within(agySection).getByTestId("runtime-status-antigravity")).toHaveTextContent(
+        "Connected",
+      );
+      expect(store.getState().selectedModel?.providerId).toBe("antigravity-acp");
+    });
+
+    // Once connected, the disconnect button is available even on a single-account runtime.
+    fireEvent.click(within(agySection).getByTestId("runtime-remove-antigravity-default"));
+    expect(
+      within(agySection).getByText("Disconnects from Seri (keeps local CLI files)."),
+    ).toBeInTheDocument();
+    fireEvent.click(within(agySection).getByTestId("confirm-runtime-remove-antigravity-default"));
+
+    await waitFor(() => {
+      expect(within(agySection).getByTestId("runtime-status-antigravity")).toHaveTextContent(
+        "Sign in required",
+      );
+      expect(within(agySection).getByTestId("runtime-feedback-antigravity")).toHaveTextContent(
+        'Disconnected "Default" from Google Antigravity.',
+      );
+      expect(store.getState().selectedModel).toBeNull();
+    });
+
+    // Close Settings and confirm chat composer blocks sending when 0 accounts remain.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("settings-modal")).not.toBeInTheDocument();
+    });
+
+    const input = screen.getByTestId("chat-input") as HTMLTextAreaElement;
+    expect(input.placeholder).toContain("Configure a model in Settings to start chatting");
+    fireEvent.change(input, { target: { value: "Try sending with zero accounts" } });
+    expect(screen.getByTestId("chat-send-btn")).toBeDisabled();
+  });
+
   it("adds Ollama preset and custom endpoint, renders discovery metadata, and saves & resets model overrides", async () => {
     const { modal, client } = await openSettingsSection("local", {
       localDiscoveries: {

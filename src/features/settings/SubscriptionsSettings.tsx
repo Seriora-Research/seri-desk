@@ -331,6 +331,7 @@ export function SubscriptionsSettings() {
     runtime: ExternalRuntimeStatus_Serialize,
     account: ExternalRuntimeAccountView_Serialize,
   ) => {
+    const isSystemDisconnect = account.usesDefaultHome && runtime.accounts.length === 1;
     const key = `remove:${runtime.runtimeId}:${account.id}`;
     setBusyKey(key);
     setRuntimeFeedback(runtime.runtimeId, null);
@@ -339,7 +340,9 @@ export function SubscriptionsSettings() {
       if (mountedRef.current) {
         setRuntimeFeedback(runtime.runtimeId, {
           tone: "success",
-          message: `Removed "${account.label}" from ${runtime.displayName}.`,
+          message: isSystemDisconnect
+            ? `Disconnected "${account.label}" from ${runtime.displayName}.`
+            : `Removed "${account.label}" from ${runtime.displayName}.`,
         });
       }
     } catch (err) {
@@ -759,11 +762,25 @@ export function SubscriptionsSettings() {
                       actionLabel
                     )}
                   </Button>
-                  {runtime.supportsMultipleAccounts &&
-                    (runtime.accounts.length > 1 || !account.usesDefaultHome) && (
+                  {(() => {
+                    const isSystemDisconnect =
+                      account.usesDefaultHome && runtime.accounts.length === 1;
+                    const canRemoveOrDisconnect =
+                      account.authenticated ||
+                      runtime.cachedModelCount > 0 ||
+                      (runtime.supportsMultipleAccounts &&
+                        (runtime.accounts.length > 1 || !account.usesDefaultHome));
+                    if (!canRemoveOrDisconnect) {
+                      return null;
+                    }
+                    return (
                       <InlineConfirm
-                        warning="Removes profile."
-                        confirmLabel="Remove"
+                        warning={
+                          isSystemDisconnect
+                            ? "Disconnects from Seri (keeps local CLI files)."
+                            : "Removes profile."
+                        }
+                        confirmLabel={isSystemDisconnect ? "Disconnect" : "Remove"}
                         confirmTestId={`confirm-runtime-remove-${runtime.runtimeId}-${account.id}`}
                         disabled={rowBusy || loginBusy}
                         onConfirm={() => void handleRemoveAccount(runtime, account)}
@@ -773,7 +790,11 @@ export function SubscriptionsSettings() {
                             variant="ghost"
                             size="sm"
                             disabled={disabled}
-                            aria-label={`Remove ${account.label}`}
+                            aria-label={
+                              isSystemDisconnect
+                                ? `Disconnect ${account.label}`
+                                : `Remove ${account.label}`
+                            }
                             data-testid={`runtime-remove-${runtime.runtimeId}-${account.id}`}
                             onClick={arm}
                           >
@@ -781,7 +802,8 @@ export function SubscriptionsSettings() {
                           </Button>
                         )}
                       </InlineConfirm>
-                    )}
+                    );
+                  })()}
                 </div>
               </div>
             );

@@ -1574,7 +1574,14 @@ impl ExternalRuntimeHub {
                 .lock()
                 .ok()
                 .and_then(|map| map.get(&key).cloned())
-                .is_some_and(|slot| slot.test_connector.lock().ok().is_some_and(|g| g.is_some()));
+                .is_some_and(|slot| {
+                    slot.test_connector.lock().ok().is_some_and(|g| g.is_some())
+                        || slot
+                            .test_auth_probe
+                            .lock()
+                            .ok()
+                            .is_some_and(|g| g.is_some())
+                });
         }
         let key = RuntimeSlotKey::new(runtime_id, target_acc);
         self.inner
@@ -2183,9 +2190,14 @@ impl ExternalRuntimeHub {
             .map(|(i, _)| i)
             .collect();
 
-        if remaining_for_runtime.is_empty() {
+        if remaining_for_runtime.is_empty()
+            || !remaining_for_runtime.iter().any(|&i| all[i].authenticated)
+        {
             Self::save_cached_models_for(&state.db, &desc, &[]);
-        } else if !remaining_for_runtime.iter().any(|&i| all[i].is_default) {
+        }
+        if !remaining_for_runtime.is_empty()
+            && !remaining_for_runtime.iter().any(|&i| all[i].is_default)
+        {
             all[remaining_for_runtime[0]].is_default = true;
         }
 
@@ -3596,5 +3608,88 @@ mod tests {
             .expect("commercial api_key must be allowed");
         assert_eq!(plan, "Commercial API");
         assert!(!hub.is_any_running());
+    }
+
+    #[tokio::test]
+    async fn removing_sole_or_last_authenticated_account_clears_cached_models_and_disconnects() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("seri.db")).unwrap();
+        let hub = ExternalRuntimeHub::new();
+
+        // Single-account runtime (Antigravity) connected -> remove_account disconnects and drops models.
+        let agy_desc =
+            ExternalRuntimeHub::resolve_runtime_by_id(&db, ANTIGRAVITY_RUNTIME_ID).unwrap();
+        ExternalRuntimeHub::save_cached_models_for(
+            &db,
+            &agy_desc,
+            &[acp_model_to_catalog_model_for(
+                &agy_desc,
+                AcpModelInfo {
+                    id: "gemini-3.1-pro".to_string(),
+                    name: "Gemini 3.1 Pro".to_string(),
+                    description: None,
+                },
+            )],
+        );
+        ExternalRuntimeHub::upsert_profile(
+            &db,
+            &agy_desc,
+            ExternalRuntimeProfileRecord {
+                id: DEFAULT_RUNTIME_ACCOUNT_ID.to_string(),
+                runtime_id: agy_desc.id.clone(),
+                label: "System account".to_string(),
+                use_default_home: true,
+                is_default: true,
+                email: None,
+                plan_type: None,
+                authenticated: true,
+                created_at_ms: 100,
+            },
+        )
+        .unwrap();
+
+        let before = hub.status_for(&db, ANTIGRAVITY_RUNTIME_ID).await.unwrap();
+        assert!(before.authenticated);
+        assert_eq!(before.cached_model_count, 1);
+
+        // Multi-account runtime with 1 authenticated + 1 unauthenticated account:
+        // removing the authenticated one must also clear cached models.
+        let codex_desc = ExternalRuntimeHub::resolve_runtime_by_id(&db, CODEX_RUNTIME_ID).unwrap();
+        let work = hub
+            .add_account(&db, dir.path(), CODEX_RUNTIME_ID, "Work")
+            .unwrap();
+        ExternalRuntimeHub::upsert_profile(
+            &db,
+            &codex_desc,
+            ExternalRuntimeProfileRecord {
+                id: DEFAULT_RUNTIME_ACCOUNT_ID.to_string(),
+                runtime_id: codex_desc.id.clone(),
+                label: "Personal".to_string(),
+                use_default_home: true,
+                is_default: true,
+                email: Some("me@example.com".to_string()),
+                plan_type: Some("plus".to_string()),
+                authenticated: true,
+                created_at_ms: 100,
+            },
+        )
+        .unwrap();
+        ExternalRuntimeHub::save_cached_models_for(
+            &db,
+            &codex_desc,
+            &[acp_model_to_catalog_model_for(
+                &codex_desc,
+                AcpModelInfo {
+                    id: "gpt-5.4".to_string(),
+                    name: "GPT-5.4".to_string(),
+                    description: None,
+                },
+            )],
+        );
+
+        let all_before = ExternalRuntimeHub::load_all_profiles(&db);
+        assert!(all_before
+            .iter()
+            .any(|p| p.id == work.id && !p.authenticated));
     }
 }
