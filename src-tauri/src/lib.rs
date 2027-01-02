@@ -25,6 +25,7 @@ pub mod extensions;
 pub mod mcp_apps;
 pub mod mesh;
 pub mod mode_runner;
+pub mod os_watchers;
 pub mod permissions;
 pub mod persistent;
 pub mod preview_tunnel;
@@ -344,6 +345,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::peek_terminal_snapshot,
             commands::get_webauthn_status,
             commands::transcribe_remote_audio,
+            commands::get_os_watcher_status,
+            commands::send_wake_on_lan,
+            commands::toggle_quick_overlay,
         ])
         .typ::<crate::reflex::ReflexRunEvent>()
         .typ::<seri_core::ModeProgressEvent>()
@@ -400,6 +404,16 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<seri_remote::WebAuthnStatusView>()
         .typ::<preview_tunnel::TerminalPeekSnapshot>()
         .typ::<preview_tunnel::RemoteAudioTranscriptionView>()
+        .typ::<seri_os::OsEventTriggerConfig>()
+        .typ::<seri_os::OsEventPayload>()
+        .typ::<seri_os::OsWatcherRuntimeStatus>()
+        .typ::<seri_os::OsWatcherStatusEntry>()
+        .typ::<seri_os::OsTriggerKind>()
+        .typ::<seri_os::ProcessTriggerCondition>()
+        .typ::<seri_os::PortTriggerCondition>()
+        .typ::<seri_os::ResourceMetricKind>()
+        .typ::<seri_os::WolResult>()
+        .typ::<seri_storage::models::ScheduleTriggerKind>()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -430,6 +444,7 @@ pub fn run() {
                 .with_handler(|app, _shortcut, event| {
                     if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         desktop::reveal_main_window(app);
+                        let _ = app.emit(os_watchers::QUICK_OVERLAY_TOGGLE_EVENT, true);
                     }
                 })
                 .build(),
@@ -454,6 +469,7 @@ pub fn run() {
                         let voice = state.voice.clone();
                         let remote = state.remote.clone();
                         let preview_tunnels = state.preview_tunnels.clone();
+                        let os_watchers = state.os_watchers.clone();
                         let ssh_tunnels = state.ssh_tunnels.clone();
                         let state_for_sync_shutdown = state.inner().clone();
                         let connectors_sup = state.connectors_supervisor();
@@ -471,6 +487,7 @@ pub fn run() {
                             }
                             remote.stop_server().await;
                             preview_tunnels.shutdown_all().await;
+                            os_watchers.shutdown_all().await;
                             ssh_tunnels.shutdown_all().await;
                             crate::sync::shutdown_p2p_node(&state_for_sync_shutdown).await;
                             voice.shutdown().await;
@@ -592,6 +609,7 @@ pub fn run() {
                     eprintln!("[seri-remote] startup listener error: {err}");
                 }
                 recovery_state.reconcile_connectors().await;
+                let _ = crate::os_watchers::reconcile_os_watchers_impl(&recovery_state).await;
                 crate::recovery::run_startup_recovery(recovery_state, Some(recovery_app)).await;
             });
             let state_for_updates = app_state.clone();

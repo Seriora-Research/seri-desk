@@ -2185,6 +2185,33 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (ctx) => {
       });
     },
 
+    async loadOsWatcherStatus() {
+      try {
+        const status = await client.getOsWatcherStatus();
+        set({ osWatcherStatus: status });
+        return status;
+      } catch {
+        return null;
+      }
+    },
+
+    async sendWakeOnLan(macAddress, broadcastAddr = null) {
+      try {
+        return await client.sendWakeOnLan(macAddress, broadcastAddr);
+      } catch (err) {
+        set({ error: formatError(err) });
+        return null;
+      }
+    },
+
+    setQuickOverlayOpen(open) {
+      set({ quickOverlayOpen: open });
+    },
+
+    toggleQuickOverlayOpen() {
+      set((state) => ({ quickOverlayOpen: !state.quickOverlayOpen }));
+    },
+
     async setConversationIsolationMode(mode) {
       const activeSessionId = get().activeSessionId;
       if (!activeSessionId) {

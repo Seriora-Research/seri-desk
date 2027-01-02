@@ -97,6 +97,8 @@ pub const ALLOWED_REMOTE_RPC_METHODS: &[&str] = &[
     "get_subagent_role_routes",
     "get_trajectory_config",
     "get_trajectory_stats",
+    "get_os_watcher_status",
+    "send_wake_on_lan",
 ];
 
 pub fn is_method_allowed_remotely(method: &str) -> bool {

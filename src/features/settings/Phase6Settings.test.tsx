@@ -16,6 +16,8 @@ const SAMPLE_SCHEDULE: ScheduleRecord_Serialize = {
   projectId: GENERAL_PROJECT_ID,
   name: "Nightly audit",
   prompt: "Check workspace status and report anomalies.",
+  triggerKind: "cron",
+  triggerConfigJson: null,
   targetKind: "prompt",
   reflexId: null,
   targetSessionId: null,

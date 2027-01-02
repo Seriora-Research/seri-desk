@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Search,
   Settings,
+  Sparkles,
   Square,
   Terminal,
   X,
@@ -87,6 +88,7 @@ export const ChatHeader = memo(function ChatHeader() {
   const pickFolders = useAppSelector((s) => s.pickFolders);
   const bindProjectLocalRoots = useAppSelector((s) => s.bindProjectLocalRoots);
   const toggleTerminalSplit = useAppSelector((s) => s.toggleTerminalSplit);
+  const toggleQuickOverlayOpen = useAppSelector((s) => s.toggleQuickOverlayOpen);
   const openTerminalSplit = useAppSelector((s) => s.openTerminalSplit);
   const selectProject = useAppSelector((s) => s.selectProject);
   const selectSession = useAppSelector((s) => s.selectSession);
@@ -1559,6 +1561,17 @@ export const ChatHeader = memo(function ChatHeader() {
 
         {runtimeMode !== "remote" && (
           <>
+            <button
+              type="button"
+              data-testid="quick-capture-trigger-btn"
+              aria-label="Quick Capture (Alt+Space)"
+              title="Quick Capture (Alt+Space)"
+              onClick={toggleQuickOverlayOpen}
+              className="ds-focus-ring inline-flex h-7 w-7 items-center justify-center rounded-[6px] text-[var(--ds-text-secondary)] transition-colors hover:bg-[var(--ds-bg-hover)] hover:text-[var(--ds-text-primary)]"
+            >
+              <Sparkles className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
+
             <div className="mx-1 h-3.5 w-px bg-[var(--ds-border-color)]" aria-hidden="true" />
 
             <button

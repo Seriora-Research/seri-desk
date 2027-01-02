@@ -31,6 +31,7 @@ import type {
   MeshProxyLocalModelResponse,
   MessageSearchHit,
   ModelTier,
+  OsWatcherRuntimeStatus,
   PermissionMode,
   PermissionPolicy_Serialize,
   PersistentRunView_Serialize,
@@ -72,6 +73,7 @@ import type {
   VoiceSessionState,
   WebAuthnStatusView_Serialize,
   WebSearchConfigView_Serialize,
+  WolResult,
 } from "../bindings/tauri";
 import type { DesktopClient } from "./ipc";
 
@@ -1022,6 +1024,10 @@ export function createRemoteClient(
         mimeType,
         filename,
       }),
+    getOsWatcherStatus: () => rpc<OsWatcherRuntimeStatus>("get_os_watcher_status"),
+    sendWakeOnLan: (macAddress, broadcastAddr = null) =>
+      rpc<WolResult>("send_wake_on_lan", { macAddress, broadcastAddr }),
+    toggleQuickOverlay: async () => {},
   };
 
   return client;

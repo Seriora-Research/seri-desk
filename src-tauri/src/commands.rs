@@ -2260,7 +2260,9 @@ pub async fn create_schedule(
     state: State<'_, AppState>,
     input: CreateScheduleInput,
 ) -> Result<ScheduleRecord, String> {
-    run_blocking(&state, move |state| create_schedule_impl(&state, input)).await
+    let created = run_blocking(&state, move |state| create_schedule_impl(&state, input)).await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(created)
 }
 
 #[tauri::command]
@@ -2270,16 +2272,20 @@ pub async fn update_schedule(
     id: String,
     input: UpdateScheduleInput,
 ) -> Result<ScheduleRecord, String> {
-    run_blocking(&state, move |state| {
+    let updated = run_blocking(&state, move |state| {
         update_schedule_impl(&state, &id, input)
     })
-    .await
+    .await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(updated)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_schedule(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    run_blocking(&state, move |state| delete_schedule_impl(&state, &id)).await
+    let deleted = run_blocking(&state, move |state| delete_schedule_impl(&state, &id)).await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -2289,10 +2295,12 @@ pub async fn pause_schedule(
     id: String,
     reason: Option<String>,
 ) -> Result<ScheduleRecord, String> {
-    run_blocking(&state, move |state| {
+    let paused = run_blocking(&state, move |state| {
         pause_schedule_impl(&state, &id, reason.as_deref())
     })
-    .await
+    .await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(paused)
 }
 
 #[tauri::command]
@@ -2301,7 +2309,9 @@ pub async fn resume_schedule(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<ScheduleRecord, String> {
-    run_blocking(&state, move |state| resume_schedule_impl(&state, &id)).await
+    let resumed = run_blocking(&state, move |state| resume_schedule_impl(&state, &id)).await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(resumed)
 }
 
 #[tauri::command]
@@ -4204,10 +4214,12 @@ pub async fn claim_schedule_ownership(
     state: State<'_, AppState>,
     schedule_id: String,
 ) -> Result<bool, String> {
-    run_blocking(&state, move |state| {
+    let claimed = run_blocking(&state, move |state| {
         crate::sync::claim_schedule_ownership_impl(&state, &schedule_id)
     })
-    .await
+    .await?;
+    let _ = crate::os_watchers::reconcile_os_watchers_impl(&state).await;
+    Ok(claimed)
 }
 
 #[tauri::command]
@@ -4533,6 +4545,36 @@ pub async fn transcribe_remote_audio(
         filename.as_deref(),
     )
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_os_watcher_status(
+    state: State<'_, AppState>,
+) -> Result<seri_os::OsWatcherRuntimeStatus, String> {
+    Ok(crate::os_watchers::get_os_watcher_status_impl(&state).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn send_wake_on_lan(
+    mac_address: String,
+    broadcast_addr: Option<String>,
+) -> Result<seri_os::WolResult, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::os_watchers::send_wake_on_lan_impl(&mac_address, broadcast_addr.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn toggle_quick_overlay(app: AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
+    crate::desktop::reveal_main_window(&app);
+    let _ = app.emit(crate::os_watchers::QUICK_OVERLAY_TOGGLE_EVENT, true);
+    Ok(())
 }
 
 fn now_ms() -> i64 {

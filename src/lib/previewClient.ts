@@ -61,6 +61,7 @@ import type {
   MessagePartView_Serialize,
   MessageSearchHit,
   ModelTier,
+  OsWatcherRuntimeStatus,
   PairedDeviceRecord_Serialize,
   PairingChallengeView_Serialize,
   PendingPairingCandidate_Serialize,
@@ -142,6 +143,7 @@ import type {
   VoiceTranscriptionResult_Serialize,
   WebAuthnStatusView_Serialize,
   WebSearchConfigView_Serialize,
+  WolResult,
   WorkspaceFilePreview,
   WorkspaceIsolationMode,
 } from "../bindings/tauri";
@@ -5959,11 +5961,14 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         input.cadenceKind === "interval" && Number(cadenceValue) < 1800
           ? ("skip-missed" as const)
           : ("catch-up-once" as const);
+      const triggerKind = input.triggerKind ?? "cron";
       const record: ScheduleRecord_Serialize = {
         id: nextId("sched"),
         projectId: input.projectId,
         name,
         prompt: targetKind === "reflex" ? prompt : prompt,
+        triggerKind,
+        triggerConfigJson: input.triggerConfigJson ?? null,
         targetKind,
         reflexId: targetKind === "reflex" ? reflexId : null,
         targetSessionId: null,
@@ -6026,6 +6031,11 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         ...existing,
         name: input.name != null ? input.name.trim() : existing.name,
         prompt: input.prompt != null ? input.prompt.trim() : existing.prompt,
+        triggerKind: input.triggerKind ?? existing.triggerKind,
+        triggerConfigJson:
+          input.triggerConfigJson !== undefined
+            ? input.triggerConfigJson
+            : existing.triggerConfigJson,
         targetKind: nextTargetKind,
         reflexId: nextReflexId,
         reflexParams:
@@ -10140,5 +10150,31 @@ export function createPreviewClient(seed: PreviewSeed = {}): DesktopClient {
         routeLabel: "Local · Whisper Tiny",
       };
     },
+    async getOsWatcherStatus(): Promise<OsWatcherRuntimeStatus> {
+      const osSchedules = Array.from(schedulesMap.values()).filter(
+        (s) => s.enabled && s.triggerKind === "os-event",
+      );
+      return {
+        activeWatcherCount: osSchedules.length,
+        totalFiredEvents: 0,
+        watchers: osSchedules.map((s) => ({
+          scheduleId: s.id,
+          name: s.name,
+          triggerKind: "fs-watch",
+          targetSummary: s.triggerConfigJson ?? "OS Event",
+          firesLastHour: 0,
+          maxFiresPerHour: 10,
+          circuitOpen: false,
+        })),
+      };
+    },
+    async sendWakeOnLan(macAddress, broadcastAddr = null): Promise<WolResult> {
+      return {
+        macAddress: macAddress.toUpperCase(),
+        broadcastAddr: `${broadcastAddr ?? "255.255.255.255"}:9`,
+        bytesSent: 102,
+      };
+    },
+    async toggleQuickOverlay(): Promise<void> {},
   };
 }

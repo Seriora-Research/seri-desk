@@ -90,6 +90,7 @@ import {
   type MeshProxyLocalModelResponse,
   type MessageSearchHit,
   type ModelTier,
+  type OsWatcherRuntimeStatus,
   type PairedDeviceRecord_Serialize,
   type PairingChallengeView_Serialize,
   type PendingPairingCandidate_Serialize,
@@ -190,6 +191,7 @@ import {
   type VoiceTranscriptionResult_Serialize,
   type WebAuthnStatusView_Serialize,
   type WebSearchConfigView_Serialize,
+  type WolResult,
   type WorkspaceFilePreview,
   type WorkspaceIsolationMode,
   type WorktreeApplyOutcome,
@@ -764,6 +766,9 @@ export interface DesktopClient {
     mimeType?: string | null,
     filename?: string | null,
   ): Promise<RemoteAudioTranscriptionView>;
+  getOsWatcherStatus(): Promise<OsWatcherRuntimeStatus>;
+  sendWakeOnLan(macAddress: string, broadcastAddr?: string | null): Promise<WolResult>;
+  toggleQuickOverlay(): Promise<void>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -1250,6 +1255,12 @@ export function createTauriClient(): DesktopClient {
     getWebauthnStatus: () => commands.getWebauthnStatus(),
     transcribeRemoteAudio: (audioB64, mimeType = null, filename = null) =>
       commands.transcribeRemoteAudio(audioB64, mimeType, filename),
+    getOsWatcherStatus: () => commands.getOsWatcherStatus(),
+    sendWakeOnLan: (macAddress, broadcastAddr = null) =>
+      commands.sendWakeOnLan(macAddress, broadcastAddr),
+    toggleQuickOverlay: async () => {
+      await commands.toggleQuickOverlay();
+    },
   };
 }
 

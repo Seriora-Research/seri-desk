@@ -1270,6 +1270,7 @@ mod tests {
                 delivery_targets: None,
                 notify_only_on_actionable: None,
                 reflex_params: None,
+                ..Default::default()
             })
             .unwrap();
         db.set_schedule_owner_device(&sched.id, Some("dev-mac-mini"))

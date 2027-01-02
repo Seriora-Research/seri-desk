@@ -12,6 +12,7 @@ members = [
   "crates/seri-connectors",
   "crates/seri-remote",
   "crates/seri-sync",
+  "crates/seri-os",
 ]
 
 [workspace.package]
@@ -39,6 +40,7 @@ hkdf = "0.12"
 hmac = "0.12"
 ignore = "0.4"
 iroh = "1"
+notify = "8"
 qrcode = { version = "0.14", default-features = false }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
@@ -50,6 +52,7 @@ sha2 = "0.10"
 similar = "2"
 specta = { version = "=2.0.0-rc.28", features = ["derive", "function", "serde_json"] }
 specta-typescript = "0.0.15"
+sysinfo = "0.33"
 tar = "0.4"
 tauri = { version = "2", features = ["specta", "tray-icon"] }
 tauri-build = { version = "2", features = [] }
@@ -107,6 +110,7 @@ serde_json.workspace = true
 seri-core = { path = "crates/seri-core" }
 seri-connectors = { path = "crates/seri-connectors" }
 seri-extensions = { path = "crates/seri-extensions" }
+seri-os = { path = "crates/seri-os" }
 seri-providers = { path = "crates/seri-providers" }
 seri-remote = { path = "crates/seri-remote" }
 seri-storage = { path = "crates/seri-storage" }
