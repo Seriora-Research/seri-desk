@@ -3500,7 +3500,12 @@ mod tests {
     #[test]
     fn path_discovery_ignores_relative_and_empty_path_entries() {
         let dir = tempdir().unwrap();
-        let valid_bin = dir.path().join("my-tool.exe");
+        let bin_name = if cfg!(windows) {
+            "my-tool.exe"
+        } else {
+            "my-tool"
+        };
+        let valid_bin = dir.path().join(bin_name);
         std::fs::write(&valid_bin, b"stub").unwrap();
 
         let rel_only = std::env::join_paths([Path::new("."), Path::new("relative/bin")]).unwrap();
